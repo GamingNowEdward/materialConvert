@@ -226,6 +226,27 @@ class AttributeConverter:
             self.log.warn(f"Failed to set emission weight on {target_mat}.{weight_attr}: {exc}", source=_SOURCE, nodes=(target_mat,))
             return False
 
+    def apply_alpha_luminance(self, target_mat, target_renderer, target_config):
+        """Apply the non-critical texture fix only after a successful SG commit."""
+        try:
+            alpha_failed, alpha_notes = self._fix_alpha_luminance(
+                target_mat, target_renderer, target_config)
+        except Exception as exc:
+            self.log.warn(
+                f"Failed to apply Alpha Is Luminance fix on {target_mat}: {exc}",
+                source=_SOURCE, nodes=(target_mat,),
+            )
+            return [f"alphaIsLuminance fix failed: {exc}"]
+        issues = [f"{failed}: alphaIsLuminance not enabled"
+                  for failed in alpha_failed]
+        issues.extend(alpha_notes)
+        if issues:
+            self.log.warn(
+                f"Non-critical transfer issue(s): {'; '.join(issues)}",
+                source=_SOURCE, nodes=(target_mat,),
+            )
+        return issues
+
     def transfer_all(self, target_mat, source_config, target_config, target_renderer,
                      attr_info, cc_cache, invert_attrs=None):
         invert_attrs = invert_attrs or set()
@@ -282,12 +303,6 @@ class AttributeConverter:
         if invert_attrs:
             for failed in self._apply_inversions(target_mat, source_config, target_config, invert_attrs):
                 report.issues.append(f"{failed}: inversion failed")
-
-        alpha_failed, alpha_notes = self._fix_alpha_luminance(
-            target_mat, target_renderer, target_config)
-        for failed in alpha_failed:
-            report.issues.append(f"{failed}: alphaIsLuminance not enabled")
-        report.issues.extend(alpha_notes)
 
         self.log.info(
             f"Attribute transfer finished: {transferred} transferred, {skipped} skipped, "

@@ -438,3 +438,66 @@ def test_parenthesised_marker_is_a_token(scan_dir):
 
     assert [m["name"] for m in result["materials"]] == ["concrete_05"]
     assert set(result["materials"][0]["channels"]) == {"baseColor", "specularRoughness"}
+
+
+def test_manual_ignore_survives_common_token_fallback(scan_dir):
+    """Manual Ignore stays enforced even when common tokens fall back."""
+    _write_set(scan_dir, ["rockA_METALNESS", "rockB_METALNESS", "rockC_METALNESS"])
+
+    result = TextureScanner(extra_ignores=["METALNESS"]).scan(str(scan_dir))
+
+    assert result["materials"] == []
+    assert len(result["unparsed"]) == 3
+
+
+def test_recursive_merge_keeps_conflicts_inside_and_across_dirs(scan_dir):
+    sub = scan_dir / "sub"
+    sub.mkdir()
+    (scan_dir / "rock_Roughness.png").write_text("", encoding="utf-8")
+    (scan_dir / "rock_Gloss.png").write_text("", encoding="utf-8")
+    (sub / "rock_Glossiness.png").write_text("", encoding="utf-8")
+    (sub / "rock_NRM16.png").write_text("", encoding="utf-8")
+    (sub / "rock_NRM.png").write_text("", encoding="utf-8")
+
+    result = TextureScanner().scan(str(scan_dir), recursive=True)
+
+    assert [material["name"] for material in result["materials"]] == ["rock"]
+    material = result["materials"][0]
+    by_attr = {item["common_attr"]: item for item in result["conflicts"]}
+    assert set(by_attr) == {"specularRoughness", "normal_bump"}
+    assert result["conflict_materials"] == ["rock"]
+
+    rough = by_attr["specularRoughness"]
+    assert Path(rough["kept"]).stem == "rock_Roughness"
+    assert material["channels"]["specularRoughness"]["path"] == rough["kept"]
+    assert len(rough["candidates"]) == len(set(rough["candidates"])) == 3
+    assert {Path(path).stem for path in rough["dropped"]} == {
+        "rock_Gloss", "rock_Glossiness"}
+
+    normal = by_attr["normal_bump"]
+    assert Path(normal["kept"]).stem == "rock_NRM16"
+    assert material["channels"]["normal_bump"]["path"] == normal["kept"]
+    assert len(normal["candidates"]) == len(set(normal["candidates"])) == 2
+    assert [Path(path).stem for path in normal["dropped"]] == ["rock_NRM"]
+
+
+def test_recursive_local_conflict_after_cross_directory_conflict(scan_dir):
+    for directory, stems in (("a", ["rock_Glossiness"]), ("b", ["rock_rough2k"]),
+                             ("c", ["rock_rough4k", "rock_Gloss"])):
+        folder = scan_dir / directory
+        folder.mkdir()
+        _write_set(folder, stems)
+
+    result = TextureScanner().scan(str(scan_dir), recursive=True)
+    conflict, = result["conflicts"]
+    assert Path(conflict["kept"]).stem == "rock_rough4k"
+    assert len(conflict["candidates"]) == 4
+    assert {Path(path).stem for path in conflict["dropped"]} == {
+        "rock_Glossiness", "rock_rough2k", "rock_Gloss"}
+
+
+def test_fallback_restores_only_automatic_keywords(scan_dir):
+    _write_set(scan_dir, ["a_rough_g025", "b_rough_g050", "c_rough_g075"])
+    result = TextureScanner(extra_ignores=["g"]).scan(str(scan_dir))
+    assert [m["name"] for m in result["materials"]] == ["a", "b", "c"]
+    assert all(set(m["channels"]) == {"specularRoughness"} for m in result["materials"])

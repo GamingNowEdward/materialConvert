@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-15
+
+### Fixed
+- **Failed conversions preserve shared texture settings.** The converter now enables `alphaIsLuminance` only after conversion succeeds and all required shading engine (SG) connections are in place. A failed SG snapshot, displacement setup or connection leaves the original setting intact. Successful conversions without an SG still get the fix.
+- **Batch Builder keeps all texture conflicts when Include Subfolders is on.** Each material and channel has one conflict record covering candidates both within and across directories. The preview shows the selected file and all rejected files, and **Skip Materials With Conflicts** also catches conflicts confined to one subfolder.
+- **Colorspace uses the same filename rules for Refresh and Apply.** Revalidation checks current channel aliases, manual `Ignore` entries and available OCIO spaces. **Apply Selected** considers sibling filenames when identifying shared keywords and only traces the selected shader networks. Changes that invalidate a recommendation still prevent the write.
+- **Batch Builder and Colorspace now keep manual `Ignore` entries during fallback.** Each directory falls back independently when ignoring shared keywords leaves no matches. A filename containing both `nrm` and `nrm16` counts only once toward the threshold for `nrm`.
+
 ## 2026-10-26
 
 ### Changed

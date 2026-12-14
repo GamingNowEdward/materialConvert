@@ -247,9 +247,9 @@ def test_channel_trace_depth_limit(monkeypatch):
 
 def _matcher(monkeypatch, available=("Utility - sRGB - Texture", "Utility - Raw"),
              paths=None, colorspaces=None, connections=None,
-             shader_types=("aiStandardSurface",)):
+             shader_types=("aiStandardSurface",), config_loader=None):
     log = Logger()
-    matcher = ColorSpaceMatcher(logger=log)
+    matcher = ColorSpaceMatcher(config_loader=config_loader, logger=log)
     paths = paths or {}
     colorspaces = colorspaces or {}
     connections = connections or {}
@@ -658,3 +658,147 @@ def test_scan_keeps_name_evidence_for_unrelated_sets(monkeypatch):
     # two files is too few for a "shared" keyword, so both stay name-matched
     assert results["file_wood"].prematch_colorspace == "Utility - sRGB - Texture"
     assert results["file_metal"].prematch_colorspace == "Utility - Raw"
+
+
+def test_scan_falls_back_common_keywords_per_directory(monkeypatch):
+    """A fallback directory does not disable common filter for another one."""
+    paths = {
+        "a1": "C:/tex/a/rockA_METALNESS.png",
+        "a2": "C:/tex/a/rockB_METALNESS.png",
+        "a3": "C:/tex/a/rockC_METALNESS.png",
+        "b1": "C:/tex/b/set_COL_METALNESS.png",
+        "b2": "C:/tex/b/set_ROUGHNESS_METALNESS.png",
+        "b3": "C:/tex/b/set_NRM_METALNESS.png",
+    }
+    matcher = _scan_matcher(monkeypatch, paths, {})
+
+    results = {result.file_node: result for result in matcher.scan()}
+
+    for node in ("a1", "a2", "a3"):
+        assert results[node].state == MatchState.MATCHED
+        assert results[node].name_driver_result.roles == ["raw"]
+    assert results["b1"].prematch_colorspace == "Utility - sRGB - Texture"
+    assert results["b2"].prematch_colorspace == "Utility - Raw"
+
+
+def test_scan_enforces_manual_ignore_during_common_fallback(monkeypatch):
+    from core.config_loader import ConfigLoader
+
+    loader = ConfigLoader()
+    loader.set_session_overrides(None, ["METALNESS"])
+    paths = {
+        "file_a": "C:/tex/rockA_METALNESS.png",
+        "file_b": "C:/tex/rockB_METALNESS.png",
+        "file_c": "C:/tex/rockC_METALNESS.png",
+    }
+    matcher = _matcher(monkeypatch, paths=paths, config_loader=loader)
+    monkeypatch.setattr(cs.cmds, "ls", lambda **kwargs: list(paths))
+
+    results = matcher.scan()
+
+    assert all(result.state == MatchState.UNMATCHED for result in results)
+    assert all(result.name_driver_result.status == DriverStatus.NO_MATCH
+               for result in results)
+
+
+def test_scan_picks_up_current_session_aliases(monkeypatch):
+    from core.config_loader import ConfigLoader
+
+    loader = ConfigLoader()
+    paths = {"file1": "C:/tex/rock_skin.png"}
+    matcher = _matcher(monkeypatch, paths=paths, config_loader=loader)
+    monkeypatch.setattr(cs.cmds, "ls", lambda **kwargs: list(paths))
+
+    loader.set_session_overrides({"BaseColor": ["skin"]}, None)
+    results = matcher.scan()
+
+    assert results[0].state == MatchState.MATCHED
+    assert results[0].prematch_colorspace == "Utility - sRGB - Texture"
+
+
+def _apply_stubs(monkeypatch):
+    set_attr_calls = []
+    monkeypatch.setattr(cs.cmds, "setAttr", lambda *a, **k: set_attr_calls.append(a))
+    monkeypatch.setattr(cs.cmds, "undoInfo", lambda **k: None)
+    return set_attr_calls
+
+
+def test_apply_matched_revalidation_considers_siblings(monkeypatch):
+    paths = {
+        "file_col": _SET_DIR + "set_COL_2K_METALNESS.png",
+        "file_rough": _SET_DIR + "set_ROUGHNESS_2K_METALNESS.png",
+        "file_nrm": _SET_DIR + "set_NRM16_2K_METALNESS.png",
+    }
+    matcher = _scan_matcher(monkeypatch, paths, {})
+    results = {result.file_node: result for result in matcher.scan()}
+    selected = results["file_col"]
+    assert selected.state == MatchState.MATCHED
+    set_attr_calls = _apply_stubs(monkeypatch)
+
+    traced = []
+    original = matcher.channel_driver.match
+
+    def trace(node):
+        traced.append(node)
+        return original(node)
+
+    monkeypatch.setattr(matcher.channel_driver, "match", trace)
+    outcome = matcher.apply_matched(iter([selected]), revalidate=True)
+
+    assert traced == ["file_col"]
+    assert outcome["stale"] == []
+    assert outcome["applied"] == [
+        ("file_col", "Utility - sRGB - Texture")]
+    assert [call[0] for call in set_attr_calls] == ["file_col.colorSpace"]
+
+    # Removing a sibling drops the directory below the common-keyword threshold.
+    del paths["file_nrm"]
+    set_attr_calls.clear()
+    outcome = matcher.apply_matched([selected], revalidate=True)
+    assert outcome["stale"] == ["file_col"]
+    assert set_attr_calls == []
+
+
+def test_apply_matched_revalidation_uses_manual_ignores(monkeypatch):
+    from core.config_loader import ConfigLoader
+
+    loader = ConfigLoader()
+    loader.set_session_overrides(None, ["metalness"])
+    paths = {"file1": "C:/tex/rock_COL_METALNESS.png"}
+    matcher = _matcher(monkeypatch, paths=paths, config_loader=loader)
+    monkeypatch.setattr(cs.cmds, "ls", lambda **kwargs: list(paths))
+    results = matcher.scan()
+    assert results[0].state == MatchState.MATCHED
+    set_attr_calls = _apply_stubs(monkeypatch)
+
+    outcome = matcher.apply_matched(results, revalidate=True)
+
+    assert outcome["stale"] == []
+    assert outcome["applied"] == [("file1", "Utility - sRGB - Texture")]
+
+    # Clearing the manual ignore changes the fresh result to AMBIGUOUS.
+    loader.set_session_overrides(None, [])
+    set_attr_calls.clear()
+    stale = matcher.apply_matched(results, revalidate=True)
+    assert stale["stale"] == ["file1"]
+    assert stale["applied"] == []
+    assert set_attr_calls == []
+
+
+def test_apply_matched_revalidation_uses_fresh_ocio_settings(monkeypatch):
+    paths = {"file1": "C:/tex/rock_baseColor.png"}
+    matcher = _matcher(monkeypatch, paths=paths)
+    monkeypatch.setattr(cs.cmds, "ls", lambda **kwargs: list(paths))
+    results = matcher.scan()
+    assert results[0].prematch_colorspace == "Utility - sRGB - Texture"
+    set_attr_calls = _apply_stubs(monkeypatch)
+
+    monkeypatch.setattr(
+        cs.cmds, "colorManagementPrefs",
+        lambda q=False, **kwargs: ["sRGB - Texture", "Utility - Raw"],
+    )
+    outcome = matcher.apply_matched(results, revalidate=True)
+
+    assert outcome["stale"] == ["file1"]
+    assert outcome["applied"] == []
+    assert set_attr_calls == []

@@ -94,6 +94,17 @@ def test_shared_keywords_boundary_and_numeric_suffixes():
         ["a_nrm16", "b_nrm", "c_nrm4k", "d_nrm", "e_nrm"], {"nrm"}) == {"nrm"}
 
 
+def test_shared_keywords_counts_once_per_stem_even_with_two_variants():
+    # Each of the first two stems contains both nrm and nrm16; that is still
+    # one matching file per stem, not four, so nrm is not shared by 60%.
+    stems = ["a_nrm_nrm16", "b_nrm_nrm16", "c_rough", "d_rough", "e_rough"]
+    assert shared_keywords(stems, {"nrm"}) == set()
+    # Three distinct stems containing a variant reach the threshold.
+    assert shared_keywords(
+        ["a_nrm_nrm16", "b_nrm16", "c_nrm", "d_rough", "e_rough"],
+        {"nrm"}) == {"nrm"}
+
+
 # --------------------------------------------------------------------------- #
 # ChannelMatcher
 # --------------------------------------------------------------------------- #

@@ -1,8 +1,9 @@
 from core import converter as converter_module
 from core.config_loader import ConfigLoader
 from core.converter import MaterialConverter
+from core.converters.attribute import TransferReport
 from core.logger import LogLevel, Logger
-from core.results import ConversionResult
+from core.results import ConversionResult, TransferOutcome
 
 
 def _converter(logger=None):
@@ -196,3 +197,113 @@ def test_rollback_does_not_disconnect_an_untouched_slot(monkeypatch):
     assert result.restored is True
     assert not any(dst == "sg1.displacementShader" for _src, dst in scene.disconnect_calls)
     assert scene.current["sg1.surfaceShader"] == "src.outColor"
+
+
+# --------------------------------------------------------------------------- #
+# Deferred Alpha Is Luminance fix
+# --------------------------------------------------------------------------- #
+
+class _DeferredAttr:
+    def __init__(self, alpha_issues=None, raise_alpha=None):
+        self.alpha_calls = []
+        self.alpha_issues = list(alpha_issues or [])
+        self.raise_alpha = raise_alpha
+        self.report = TransferReport()
+        self.report.issues.append("existing transfer issue")
+
+    def collect_attrs(self, mat, source_config):
+        return {}
+
+    def transfer_all(self, *args, **kwargs):
+        return self.report
+
+    def apply_alpha_luminance(self, target_mat, target_renderer, target_config):
+        self.alpha_calls.append((target_mat, target_renderer, target_config))
+        if self.raise_alpha is not None:
+            raise self.raise_alpha
+        return list(self.alpha_issues)
+
+
+def _convert_with_scene(monkeypatch, scene, total_sgs=1, alpha_issues=None,
+                        raise_alpha=None):
+    monkeypatch.setattr(converter_module.cmds, "listConnections", scene.listConnections)
+    monkeypatch.setattr(converter_module.cmds, "connectAttr", scene.connectAttr)
+    monkeypatch.setattr(converter_module.cmds, "disconnectAttr", scene.disconnectAttr)
+    monkeypatch.setattr(converter_module.node_utils, "identify_node_type",
+                        lambda *a, **k: "aiStandardSurface")
+    monkeypatch.setattr(converter_module.node_utils, "create_target_material",
+                        lambda *a, **k: "src_ai")
+    monkeypatch.setattr(converter_module, "apply_prerequisites",
+                        lambda *a, **k: True)
+
+    conv = _converter()
+    attr = _DeferredAttr(alpha_issues=alpha_issues, raise_alpha=raise_alpha)
+    conv.attr_converter = attr
+    conv.bump_converter.reset_index = lambda: None
+    conv.bump_converter.reuse_existing = lambda *a, **k: TransferOutcome(ok=True)
+    monkeypatch.setattr(
+        conv, "_find_shading_engines",
+        lambda *a, **k: (["sg1"] if total_sgs else [], True))
+    result = conv.convert("src", "aiOpenPBRSurface")
+    return result, attr
+
+
+def test_successful_conversion_applies_deferred_alpha_luminance(monkeypatch):
+    scene = FakeScene({"sg1.surfaceShader": "src.outColor"})
+    alpha_issue = "baseColor: Alpha Is Luminance enabled on tex1 for a non-opacity channel"
+    result, attr = _convert_with_scene(
+        monkeypatch, scene, alpha_issues=[alpha_issue])
+
+    assert result.converted is True
+    assert len(attr.alpha_calls) == 1
+    assert attr.alpha_calls[0][0] == "src_ai"
+    assert "existing transfer issue" in result.issues
+    assert alpha_issue in result.issues
+
+
+def test_floating_material_success_applies_deferred_alpha_luminance(monkeypatch):
+    scene = FakeScene({})
+    result, attr = _convert_with_scene(
+        monkeypatch, scene, total_sgs=0,
+        alpha_issues=["metallic: Alpha Is Luminance enabled on tex1 for a non-opacity channel"])
+
+    assert result.converted is True
+    assert result.wired == 0
+    assert len(attr.alpha_calls) == 1
+    assert any("Alpha Is Luminance" in issue for issue in result.issues)
+
+
+def test_failed_snapshot_does_not_apply_alpha_luminance(monkeypatch):
+    scene = FakeScene({"sg1.surfaceShader": "src.outColor"})
+    scene.list_errors.add("sg1.surfaceShader")
+    result, attr = _convert_with_scene(
+        monkeypatch, scene, alpha_issues=["should not appear"])
+
+    assert result.converted is False
+    assert result.reason == "failed to snapshot shading engine wiring"
+    assert attr.alpha_calls == []
+    assert result.issues == ["existing transfer issue"]
+
+
+def test_failed_sg_commit_does_not_apply_alpha_luminance(monkeypatch):
+    scene = FakeScene({"sg1.surfaceShader": "src.outColor"})
+    scene.connect_errors["sg1.surfaceShader"] = RuntimeError("locked")
+    result, attr = _convert_with_scene(
+        monkeypatch, scene, alpha_issues=["should not appear"])
+
+    assert result.converted is False
+    assert result.reason == "shading engine commit failed"
+    assert attr.alpha_calls == []
+    assert result.issues == ["existing transfer issue"]
+
+
+def test_deferred_alpha_luminance_exception_becomes_warning_issue(monkeypatch):
+    scene = FakeScene({"sg1.surfaceShader": "src.outColor"})
+    result, attr = _convert_with_scene(
+        monkeypatch, scene, raise_alpha=RuntimeError("alpha boom"))
+
+    assert result.converted is True
+    assert result.reason == ""
+    assert any("alphaIsLuminance fix failed: alpha boom" in issue
+               for issue in result.issues)
+    assert len(attr.alpha_calls) == 1

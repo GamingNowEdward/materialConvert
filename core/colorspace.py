@@ -17,7 +17,8 @@ from enum import Enum
 import maya.cmds as cmds
 
 from core.config_loader import ConfigLoader, normalize_keyword
-from core.filename_match import ChannelMatcher, normalize_stem, shared_keywords
+from core.filename_match import (ChannelMatcher, normalize_stem, shared_keywords,
+                                 token_matches)
 from core.logger import get_logger
 
 _SOURCE = "ColorSpaceCore"
@@ -160,8 +161,12 @@ class NameDriver:
         # Match the stem: a short alias (col/nrm/sss) at the very end would
         # otherwise be glued to the extension ("col.jpg") and never match.
         normalized = normalize_stem(os.path.splitext(filename)[0])
+        ignore = set(ignore_aliases or ())
         roles = []
-        for match in self._matcher.matches_normalized(normalized, ignore_aliases):
+        for match in self._matcher.matches_normalized(normalized, ignore):
+            token = normalized[match.span[0]:match.span[1]]
+            if any(token_matches(token, ignored) for ignored in ignore):
+                continue
             role = _role_for_channel_type(match.channel_type)
             if role not in roles:
                 roles.append(role)
@@ -363,6 +368,7 @@ class ColorSpaceResolver:
 
     def reset(self):
         self._available = None
+        self.cs_config = self.config.get_color_space_config()
 
     def available_spaces(self):
         if self._available is None:
@@ -420,58 +426,46 @@ class ColorSpaceMatcher:
     def available_spaces(self):
         return self.resolver.available_spaces()
 
-    def scan(self):
-        file_nodes = cmds.ls(type="file") or []
+    def _fresh_matches(self, candidates=None):
+        """Use all sibling filenames but trace only requested shader networks."""
+        self.reload_name_driver()
         self.reset()
-
-        paths = {node: self._read_path_quiet(node) for node in file_nodes}
-        shared = self._shared_name_keywords(paths)
-        for directory in sorted(shared):
-            self.log.info(
-                f"Ignoring common filename keyword(s) in {directory}: "
-                f"{', '.join(sorted(shared[directory]))}",
-                source=_SOURCE,
-            )
-        session_ignores = set(self.name_driver.config.get_session_ignores())
-
-        results = [
-            self.match(node,
-                       ignore_aliases=(set(shared.get(os.path.dirname(paths[node]), ()))
-                                       | session_ignores))
-            for node in file_nodes
-        ]
-        if shared and not any(
-                result.name_driver_result.status == DriverStatus.MATCH for result in results):
-            # Nothing was classified from the file name once the set-wide keywords
-            # were ignored (e.g. a directory holding only metallic maps), so they
-            # really were the evidence: scan again without the filter.
-            self.log.info(
-                "No filename role resolved with the common keywords ignored; "
-                "scanning again without the common-keyword filter",
-                source=_SOURCE,
-            )
-            results = [
-                self.match(node, ignore_aliases=session_ignores)
-                for node in file_nodes
-            ]
-        return results
-
-    def _shared_name_keywords(self, paths):
-        """Per-directory filename keywords shared by most files of that set."""
-        stems_by_directory = {}
+        scene_nodes = cmds.ls(type="file") or []
+        nodes = scene_nodes if candidates is None else candidates
+        paths = {node: self._read_path_quiet(node)
+                 for node in dict.fromkeys([*scene_nodes, *nodes])}
+        directories = {os.path.dirname(paths[node]) for node in nodes}
+        siblings = {}
         for path in paths.values():
-            if not path:
-                continue
-            directory = os.path.dirname(path)
-            stems_by_directory.setdefault(directory, []).append(
-                os.path.splitext(os.path.basename(path))[0])
+            if path and os.path.dirname(path) in directories:
+                siblings.setdefault(os.path.dirname(path), []).append(path)
 
-        shared = {}
-        for directory, stems in stems_by_directory.items():
-            common = shared_keywords(stems, self.name_driver.aliases)
-            if common:
-                shared[directory] = common
-        return shared
+        manual = {normalize_stem(token) for token in self.name_driver.config.get_session_ignores()}
+        ignored = {}
+        for directory, files in siblings.items():
+            stems = [os.path.splitext(os.path.basename(path))[0] for path in files]
+            common = shared_keywords(stems, self.name_driver.aliases) - manual
+            if not common:
+                continue
+            # Restore automatic keywords only if no filename in this directory
+            # resolves without them. Explicit user ignores always take precedence.
+            combined = common | manual
+            if any(self.name_driver.match(path, combined).status == DriverStatus.MATCH
+                   for path in files):
+                ignored[directory] = combined
+                self.log.info(
+                    f"Ignoring common filename keyword(s) in {directory}: "
+                    f"{', '.join(sorted(common))}", source=_SOURCE)
+            else:
+                self.log.info(
+                    f"No filename role resolved in {directory} with common keywords "
+                    f"ignored; using only manual ignores", source=_SOURCE)
+
+        return {node: self.match(node, ignore_aliases=ignored.get(
+            os.path.dirname(paths[node]), manual)) for node in nodes}
+
+    def scan(self):
+        return list(self._fresh_matches().values())
 
     def apply_matched(self, results, revalidate=False):
         """Apply prematch colorspaces for MATCHED ``MatchResult`` entries only.
@@ -485,12 +479,17 @@ class ColorSpaceMatcher:
         assignments = []
         skip_count = 0
         stale = []
+        if revalidate:
+            results = list(results)
+            candidates = [result.file_node for result in results
+                          if result.state == MatchState.MATCHED]
+            fresh_map = self._fresh_matches(candidates) if candidates else {}
         for result in results:
             if result.state != MatchState.MATCHED:
                 skip_count += 1
                 continue
             if revalidate:
-                fresh = self.match(result.file_node)
+                fresh = fresh_map[result.file_node]
                 if (fresh.state != MatchState.MATCHED
                         or fresh.prematch_colorspace != result.prematch_colorspace):
                     stale.append(result.file_node)

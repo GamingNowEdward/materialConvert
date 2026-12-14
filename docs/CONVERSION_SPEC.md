@@ -77,7 +77,7 @@ These universal attributes are **not** processed in the main transfer loop — t
 ### 1.3 Value Transfer Rules
 
 - **Texture connections**: Migrated via `_smart_connect()` — tries direct connection first, falls back to `outColor` then `outAlpha` for type incompatibility
-- **Alpha Is Luminance**: After attribute transfer, scans target material connections using the **actual attribute names** from the target config and **recursively traces upstream** (through intermediate nodes like CC/ramp/layeredTexture/bump); if an `outAlpha` output is found in the chain, automatically enables `alphaIsLuminance` on the source texture node (skipped for Redshift; `opacity` channel is exempt to avoid enabling luminance on genuine alpha maps). A **non-opacity** channel hit records an `issue`, since enabling it changes the texture's semantics and must stay visible
+- **Alpha Is Luminance** runs only after successful conversion, including any required SG rewiring. It scans target material connections using the **actual attribute names** from the target config and **recursively traces upstream** (through intermediate nodes like CC/ramp/layeredTexture/bump); if an `outAlpha` output is found in the chain, automatically enables `alphaIsLuminance` on the source texture node (skipped for Redshift; `opacity` channel is exempt to avoid enabling luminance on genuine alpha maps). A **non-opacity** channel hit records an `issue`, since enabling it changes the texture's semantics and must stay visible
 - **Numeric values**: Copied directly (float/int); **non-finite** values (NaN / Inf) are refused and recorded as an `issue` (Maya accepts NaN silently, producing render artefacts); if the target attribute is `float3`/`double3` (e.g., Arnold `opacity`/`subsurfaceRadius`, V-Ray `opacityMap`, Redshift `ms_radius`), the value is broadcast to all three channels `(v, v, v)`
 - **Color values**: Copied directly (tuple/list, length >= 3); if target attribute is float, falls back to first channel value
 - **Source inversion**: If the source config declares a common attribute under `material.invert`, it is inverted as `1 - x` — scalars in place; texture/CC connections get a Maya `reverse` node inserted on the edge into the target plug (source network untouched)
@@ -380,7 +380,7 @@ for **every** SG is reported as failed (not a silent success), because the
 scene would still render the old material. When the SG wiring **snapshot is
 incomplete** (any slot failed to read) the conversion aborts **before** rewiring:
 `reason` becomes `failed to snapshot shading engine wiring`, the unreadable slots
-are listed in `sg_failures`, and the scene is left untouched (the result counts as
+are listed in `sg_failures`, and the original SG wiring and texture luminance settings stay intact. The new material remains in the scene (the result counts as
 `unwired`: created but never wired). Because the commit is transactional (any
 failure rolls back), `wired` is only `0` or `total_sgs`; `partial_wired` is a
 reserved capability and currently unreachable, while the pre-rollback count is

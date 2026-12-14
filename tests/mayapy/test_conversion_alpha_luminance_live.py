@@ -36,6 +36,31 @@ class AlphaLuminanceLive(support.MayaTestCase):
         self._convert(mat, "aiStandardSurface")
         self.assertTrue(cmds.getAttr(tex + ".alphaIsLuminance"))
 
+    def test_failed_sg_commit_preserves_shared_file_luminance(self):
+        from core.converter import MaterialConverter
+
+        if not support.is_plugin_loaded("vrayformaya") or not support.is_plugin_loaded("mtoa"):
+            self.skipTest("V-Ray and Arnold required")
+        cmds.file(new=True, force=True)
+        src = support.create_material("VRayMtl", "alpha_src")
+        other = support.create_material("VRayMtl", "alpha_other")
+        tex = cmds.shadingNode("file", asTexture=True, name="alpha_shared")
+        cmds.setAttr(tex + ".alphaIsLuminance", False)
+        for mat in (src, other):
+            cmds.setAttr(mat + ".useRoughness", 0)
+            cmds.connectAttr(tex + ".outAlpha", mat + ".reflectionGlossiness", force=True)
+        sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name="lockedSG")
+        cmds.connectAttr(src + ".outColor", sg + ".surfaceShader", force=True)
+        cmds.setAttr(sg + ".surfaceShader", lock=True)
+
+        result = MaterialConverter(config=self.loader).convert(src, "aiStandardSurface")
+
+        self.assertFalse(result.converted)
+        self.assertEqual(result.reason, "shading engine commit failed")
+        self.assertFalse(cmds.getAttr(tex + ".alphaIsLuminance"))
+        self.assertEqual(support.upstream_plug(sg + ".surfaceShader"), src + ".outColor")
+        self.assertEqual(support.upstream_plug(other + ".reflectionGlossiness"), tex + ".outAlpha")
+
     def test_opacity_channel_is_exempt(self):
         if self.loader.get_material_config("aiOpenPBRSurface") is None:
             self.skipTest("aiOpenPBRSurface missing")

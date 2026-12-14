@@ -184,9 +184,25 @@ class MaterialConverter:
                 result.reason = f"conversion failed: {exc}"
                 return result
 
-            return self._commit_shading_engines(
+            committed = self._commit_shading_engines(
                 result, source_mat, new_mat, sgs, disp_plan,
                 output_attr=target_config.material_output)
+            if committed.converted:
+                # The Alpha Is Luminance fix mutates shared source texture
+                # nodes, so it must run only after the conversion and SG commit
+                # succeeded (including floating materials with no SGs).
+                try:
+                    alpha_issues = self.attr_converter.apply_alpha_luminance(
+                        new_mat, target_renderer, target_config)
+                except Exception as exc:
+                    self.logger.warn(
+                        f"Failed to apply Alpha Is Luminance fix for {new_mat}: {exc}",
+                        nodes=(new_mat,),
+                    )
+                    alpha_issues = [f"alphaIsLuminance fix failed: {exc}"]
+                if alpha_issues:
+                    committed.issues.extend(alpha_issues)
+            return committed
 
     def _commit_shading_engines(self, result, source_mat, new_mat, sgs, disp_plan=None,
                                 output_attr="outColor"):

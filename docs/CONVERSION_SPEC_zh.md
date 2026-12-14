@@ -77,7 +77,7 @@
 ### 1.3 值传递规则
 
 - **纹理连接**：通过 `_smart_connect()` 迁移，先尝试直连，失败则依次回退到 `outColor`、`outAlpha`，解决类型不兼容
-- **Alpha Is Luminance**：属性传递完成后，按目标配置的**实际属性名**扫描目标材质所有连接，并**递归追踪上游**（穿越 CC/ramp/layeredTexture/bump 等中间节点），若发现链条中使用 `outAlpha` 输出，自动开启源纹理节点的 `alphaIsLuminance`（Redshift 跳过；opacity 透明度通道豁免，避免误开真实 alpha 贴图）。**非 opacity 通道**命中时会在结果 `issues` 中记录一条提示（开启会改变贴图语义，必须让用户可见）
+- **Alpha Is Luminance** 仅在材质转换成功后执行。有 SG 时，须先完成全部 SG 接线。工具按目标配置的**实际属性名**扫描目标材质所有连接，并**递归追踪上游**（穿越 CC/ramp/layeredTexture/bump 等中间节点），若发现链条中使用 `outAlpha` 输出，自动开启源纹理节点的 `alphaIsLuminance`（Redshift 跳过；opacity 透明度通道豁免，避免误开真实 alpha 贴图）。**非 opacity 通道**命中时会在结果 `issues` 中记录一条提示（开启会改变贴图语义，必须让用户可见）
 - **数值**：直接复制（float/int）；**非有限值**（NaN / Inf）拒写并记入 `issues`（Maya 会静默接受 NaN，导致黑斑/渲染伪影）；若目标属性为 `float3`/`double3`（如 Arnold `opacity`/`subsurfaceRadius`、V-Ray `opacityMap`、Redshift `ms_radius`），自动广播为 (v, v, v)
 - **颜色值**：直接复制（tuple/list，长度 >= 3）；若目标属性为 float，自动回退取第一个通道值
 - **源属性反转**：若源配置在 `material.invert` 声明某通用属性，则按 `1 - x` 反转——数值直接反转，贴图/CC 连接在连向目标插槽的边上串入 Maya `reverse` 节点（不改动源链）
@@ -358,7 +358,7 @@ UI 支持同时批量转换多个材质：
 （`created` / `converted` / `wired` / `total_sgs` / `skipped` / `reason`）。
 **所有** SG 接线均失败的转换计为失败（而非静默成功）——因为场景仍在使用旧材质。
 **SG 接线快照不完整**（任一槽读取失败）时，在改接**之前**即中止：`reason` 设为
-`failed to snapshot shading engine wiring`、不可读槽记入 `sg_failures`、场景零改动，结果计入 `unwired`
+`failed to snapshot shading engine wiring`、不可读槽记入 `sg_failures`。原 SG 接线和贴图的亮度设置保持不变，新材质保留在场景中，结果计入 `unwired`
 （已创建但未接线）。因提交是事务性的（任一失败即回滚），`wired` 只可能是 `0` 或 `total_sgs`；
 `partial_wired` 为保留能力、当前不可达，回滚前的成功接线数由 `wired_before_rollback` 上报。
 `convert_all(..., on_progress=...)` 会在批量过程中逐材质向 UI 汇报进度，

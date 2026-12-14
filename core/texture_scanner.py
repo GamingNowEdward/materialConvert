@@ -197,7 +197,7 @@ class TextureScanner:
         """Scan a single directory (non-recursive)."""
         materials = {}
         unparsed = []
-        conflicts = []
+        conflicts = {}
 
         try:
             files = sorted(os.listdir(directory))
@@ -233,7 +233,8 @@ class TextureScanner:
             candidates.append((filename, full_path, stem))
 
         stems = [stem for _filename, _path, stem in candidates]
-        noise = self._noise_aliases(stems) | self.extra_ignore_aliases
+        common = self._noise_aliases(stems) - self.extra_ignore_aliases
+        noise = common | self.extra_ignore_aliases
         if noise:
             self.log.info(
                 f"Ignoring common alias token(s) shared by the texture set: "
@@ -242,16 +243,17 @@ class TextureScanner:
             )
 
         parsed_files = self._parse_candidates(candidates, noise)
-        if noise and not any(parsed is not None for parsed in parsed_files):
+        if common and not any(parsed is not None for parsed in parsed_files):
             # Nothing resolved with the common tokens ignored, so they really were
             # the channel markers (e.g. a directory holding only metallic maps):
-            # fall back to the plain behaviour.
+            # fall back to plain parsing while keeping manual Ignore tokens active.
             self.log.info(
-                f"No channel resolved with {', '.join(sorted(noise))} ignored; "
+                f"No channel resolved with {', '.join(sorted(common))} ignored; "
                 f"scanning without the common-token filter",
                 source=_SOURCE,
             )
-            parsed_files = self._parse_candidates(candidates, set())
+            parsed_files = self._parse_candidates(
+                candidates, self.extra_ignore_aliases)
 
         for (filename, full_path, stem), parsed in zip(candidates, parsed_files):
             if not parsed:
@@ -304,8 +306,8 @@ class TextureScanner:
         result = {
             "materials": list(materials.values()),
             "unparsed": unparsed,
-            "conflicts": conflicts,
-            "conflict_materials": sorted({item["material"] for item in conflicts}),
+            "conflicts": list(conflicts.values()),
+            "conflict_materials": sorted({name for name, _attr in conflicts}),
         }
         self.log.info(
             f"Texture scan finished: {len(result['materials'])} material(s), "
@@ -318,9 +320,19 @@ class TextureScanner:
         """Merge per-directory scans for a recursive scan."""
         materials = {}
         unparsed = []
-        conflicts = []
+        conflicts = {}
         for result in results:
             unparsed.extend(result["unparsed"])
+            # Both local and cross-directory conflicts share the same key.
+            # Merge every candidate before comparing this directory's winners.
+            for item in result["conflicts"]:
+                key = (item["material"], item["common_attr"])
+                if key not in conflicts:
+                    conflicts[key] = dict(item, candidates=list(item["candidates"]))
+                else:
+                    candidates = conflicts[key]["candidates"]
+                    candidates.extend(path for path in item["candidates"] if path not in candidates)
+
             for material in result["materials"]:
                 target = materials.setdefault(
                     material["name"], {"name": material["name"], "channels": {}})
@@ -330,8 +342,8 @@ class TextureScanner:
         merged = {
             "materials": list(materials.values()),
             "unparsed": unparsed,
-            "conflicts": conflicts,
-            "conflict_materials": sorted({item["material"] for item in conflicts}),
+            "conflicts": list(conflicts.values()),
+            "conflict_materials": sorted({name for name, _attr in conflicts}),
         }
         self.log.info(
             f"Recursive texture scan finished: {len(merged['materials'])} material(s), "
@@ -390,19 +402,17 @@ class TextureScanner:
         wins).  ``dropped`` always mirrors ``candidates`` minus ``kept``, so the
         UI shows the real outcome instead of an arbitrary choice.
         """
-        for item in conflicts:
-            if item["material"] == material_name and item["common_attr"] == common_attr:
-                for path in (dropped_path, kept_path):
-                    if path not in item["candidates"]:
-                        item["candidates"].append(path)
-                item["kept"] = kept_path
-                item["dropped"] = [path for path in item["candidates"] if path != kept_path]
-                return
-        conflicts.append({
-            "material": material_name,
-            "common_attr": common_attr,
-            "existing": kept_path,
-            "kept": kept_path,
-            "candidates": [kept_path, dropped_path],
-            "dropped": [dropped_path],
-        })
+        key = (material_name, common_attr)
+        if key not in conflicts:
+            conflicts[key] = {
+                "material": material_name,
+                "common_attr": common_attr,
+                "existing": kept_path,
+                "candidates": [kept_path, dropped_path],
+            }
+        item = conflicts[key]
+        for path in (dropped_path, kept_path):
+            if path not in item["candidates"]:
+                item["candidates"].append(path)
+        item["kept"] = kept_path
+        item["dropped"] = [path for path in item["candidates"] if path != kept_path]

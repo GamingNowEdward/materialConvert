@@ -148,10 +148,13 @@ def shared_keywords(stems, keywords, ratio=_COMMON_TOKEN_RATIO,
 
     counts = {}
     for stem in stems:
+        matched = set()
         for token in set(normalize_stem(stem).split("_")):
             for keyword in keywords:
-                if token_matches(token, keyword):
-                    counts[keyword] = counts.get(keyword, 0) + 1
+                if keyword not in matched and token_matches(token, keyword):
+                    matched.add(keyword)
+        for keyword in matched:
+            counts[keyword] = counts.get(keyword, 0) + 1
 
     threshold = max(min_files, math.ceil(ratio * total))
     return {keyword for keyword, count in counts.items() if count >= threshold}

@@ -373,3 +373,46 @@ def test_found_alpha_source_is_still_logged(monkeypatch):
     assert any("Alpha source found" in m for m in messages)
     assert any("Enabled Alpha Is Luminance on tex1" in m for m in messages)
     assert not any("no alpha source" in m for m in messages)
+
+
+def test_transfer_all_defers_alpha_luminance_and_apply_preserves_issues(monkeypatch):
+    loader = ConfigLoader()
+    log = Logger()
+    conv = AttributeConverter(loader, FakeUtils(), FakeCC(), log)
+    source = loader.get_material_config("aiStandardSurface")
+    target = loader.get_material_config("aiOpenPBRSurface")
+    calls = []
+
+    def fix(target_mat, target_renderer, target_config):
+        calls.append((target_mat, target_renderer))
+        return (["baseColor"], ["baseColor: Alpha Is Luminance enabled on tex1 "
+                                "for a non-opacity channel"])
+
+    monkeypatch.setattr(conv, "_fix_alpha_luminance", fix)
+    report = conv.transfer_all("mat1", source, target, "arnold", {}, {})
+    assert calls == []
+    assert report.ok is True
+
+    issues = conv.apply_alpha_luminance("mat1", "arnold", target)
+    assert calls == [("mat1", "arnold")]
+    assert issues == [
+        "baseColor: alphaIsLuminance not enabled",
+        "baseColor: Alpha Is Luminance enabled on tex1 for a non-opacity channel",
+    ]
+
+
+def test_apply_alpha_luminance_exception_is_a_warning_issue(monkeypatch):
+    loader = ConfigLoader()
+    log = Logger()
+    conv = AttributeConverter(loader, FakeUtils(), FakeCC(), log)
+    target = loader.get_material_config("aiOpenPBRSurface")
+
+    def fail(*args):
+        raise RuntimeError("alpha boom")
+
+    monkeypatch.setattr(conv, "_fix_alpha_luminance", fail)
+    issues = conv.apply_alpha_luminance("mat1", "arnold", target)
+
+    assert issues == ["alphaIsLuminance fix failed: alpha boom"]
+    warns = [r for r in log.poll(0) if r.level == LogLevel.WARN]
+    assert any("alpha boom" in r.message for r in warns)
