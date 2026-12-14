@@ -2,7 +2,14 @@
 
 ## 2026-12-15
 
+### Added
+- **Batch Builder keeps each texture candidate's channel settings.** Choosing Glossiness enables inversion and switching back to Roughness clears it. Normal and Bump candidates also retain their own connection modes.
+- **Review and resolve texture conflicts before building.** Search or filter unresolved, unparsed and edited files. Confirm a recommendation, choose another texture, reassign a channel, ignore or restore a file, rename a material or undo an edit. **Skip Materials With Conflicts** now skips only groups with unresolved choices. A missing chosen file skips the affected group without substituting another texture.
+- **Separate by Directory** keeps same-named materials in different folders distinct. **Group Resolution Variants** brings files such as `rock_BaseColor_2K` and `rock_BaseColor_4K` into one channel. Both options default to off. Recommendations use filename markers for bit depth and resolution, then channel priority and stable file order.
+- **Preview Conversion** displays a read-only preflight below **Conversion Settings**, with a material checklist on the left and details on the right. Results are grouped by `Ready`, `Warning`, `Blocked` and `Skipped` status. Only `Ready` items are checked by default. Review warnings and opt in individually. **Convert Selected** rechecks each material and logs why any stale items were skipped. **Convert All Materials** remains available without a preview.
+
 ### Fixed
+- **Conversion Preview and conversion no longer trigger unknown node type warnings for unloaded renderers.** Bump and normal detection now follows the material's incoming connections, so Arnold conversions work without querying unavailable Redshift node types.
 - **Failed conversions preserve shared texture settings.** The converter now enables `alphaIsLuminance` only after conversion succeeds and all required shading engine (SG) connections are in place. A failed SG snapshot, displacement setup or connection leaves the original setting intact. Successful conversions without an SG still get the fix.
 - **Batch Builder keeps all texture conflicts when Include Subfolders is on.** Each material and channel has one conflict record covering candidates both within and across directories. The preview shows the selected file and all rejected files, and **Skip Materials With Conflicts** also catches conflicts confined to one subfolder.
 - **Colorspace uses the same filename rules for Refresh and Apply.** Revalidation checks current channel aliases, manual `Ignore` entries and available OCIO spaces. **Apply Selected** considers sibling filenames when identifying shared keywords and only traces the selected shader networks. Changes that invalidate a recommendation still prevent the write.

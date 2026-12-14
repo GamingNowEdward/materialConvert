@@ -119,4 +119,25 @@ QHeaderView::section {
     border-right: 1px solid #333; padding: 4px 6px; font-weight: bold;
 }
 
+QWidget#batchBuilderTab QPushButton { padding: 4px 7px; }
+QWidget#batchBuilderTab QPushButton:checked {
+    background-color: #205747; color: #91efcb;
+}
+QPushButton#previewBtn, QPushButton#convertBtn, QPushButton#refreshBtn,
+QGroupBox#conversionPreview QPushButton { padding: 6px 12px; }
+QWidget#batchBuilderTab QPushButton:disabled, QGroupBox#conversionPreview QPushButton:disabled,
+QPushButton#previewBtn:disabled { background-color: #30353b; color: #878f99; }
+QTableWidget#textureCandidates, QTableWidget#previewTable, QTextBrowser#previewDetails {
+    color: #dcdcdc; background-color: #181818; border: 1px solid #393939;
+    gridline-color: #383838; selection-background-color: #295572;
+    selection-color: white;
+}
+QGroupBox#conversionPreview QPushButton#executePreviewBtn:enabled {
+    background-color: #2b5c46; color: #8de8b8;
+}
+QGroupBox#conversionPreview QPushButton#executePreviewBtn:hover:enabled {
+    background-color: #3b7c5e; color: #00ffad;
+}
+QTextBrowser#previewDetails { padding: 6px; }
+QLabel#previewInvalidationLabel { color: #ffc580; }
 """

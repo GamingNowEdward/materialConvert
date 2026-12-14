@@ -22,6 +22,30 @@ _SOURCE = "node_utils"
 def _log_or_default(logger):
     return logger or get_logger()
 
+
+def find_connected_bn_node(material, config, cmds_module, logger):
+    """Find a configured bump/normal output feeding any input on this material.
+
+    Query actual connections only. Listing nodes by configured type makes Maya
+    emit warnings for renderer plugins that are not loaded.
+    """
+    inputs = cmds_module.listConnections(
+        material, source=True, destination=False) or []
+    for node in dict.fromkeys(inputs):
+        try:
+            _, cfg = config.find_bn_renderer(cmds_module.nodeType(node))
+            if not cfg or not cfg.output:
+                continue
+            destinations = cmds_module.listConnections(
+                f"{node}.{cfg.output}", source=False, destination=True) or []
+            if material in destinations:
+                return node
+        except Exception as exc:
+            logger.warn(f"Cannot inspect bump/normal input {node}: {exc}",
+                        source=_SOURCE, nodes=(material, node))
+    return None
+
+
 def node_name_from_plug(plug):
     """Return the node portion of a Maya plug string.
 

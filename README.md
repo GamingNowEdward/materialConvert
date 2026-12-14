@@ -45,6 +45,8 @@ Double-click `copy_launch.bat` to copy the launch command to clipboard, then pas
 
 - Batch convert PBR materials between Arnold / Redshift / V-Ray
 - Auto-detect material types, one-click convert all
+- **Preview Conversion** shows a read-only preflight below **Conversion Settings**. Select a row on the left to inspect its details on the right. Drag the divider to adjust the column widths. It checks shading engine wiring, shared textures, channel settings and plugin availability without loading plugins, changing selection or writing to the scene. Some checks require a real conversion.
+- **Convert Selected** starts with only `Ready` checked. Review the details before opting in to a `Warning`. Fix `Blocked` items and preview again. `Skipped` materials already match the target. Execution rechecks each source and skips stale items with a reason in the log. **Convert All Materials** remains available without preview.
 - Supports bump/normal nodes, color correction nodes, and displacement nodes
 - Preserves roughness semantics: source channels stored as glossiness (e.g. V-Ray `reflectionGlossiness`) are inverted automatically
 - Preserves normal-space semantics: object-space normal maps keep their space on targets that expose a switch, and unsupported targets are reported instead of silently downgraded
@@ -68,12 +70,11 @@ Double-click `copy_launch.bat` to copy the launch command to clipboard, then pas
 
 ![Batch Builder tab](docs/images/batchBuilder_tab.webp)
 
-- Scan a directory (optionally with `Include Subfolders`; each subdirectory is scanned on its own) and auto-parse PBR texture sets by filename (`config/texture_channels.json`); a channel token shared by most files of a set (e.g. a `_METALNESS` suffix on every file) is treated as a set-wide suffix rather than the channel, and a numeric suffix glued to the token (`nrm16`, `disp16`) still matches; artwork/preview files whose name carries an `ignore_keywords` token (`preview`, `thumb`, `render`, …) are skipped entirely
-- Group textures into materials and preview which materials will be created (`Materials to Build`)
-- Show parsed channels, unparsed files **and every texture conflict** in one table with a sortable Status column (`OK` / `CONFLICT (kept)` / `CONFLICT` / `UNPARSED`); the first file in sorted order is kept and every rejected candidate stays visible
-- Optional `Skip Materials With Conflicts` toggle (off by default) so an unresolved channel conflict never silently builds with an arbitrary file
-- Duplicate channel: the file with the **higher bit depth / resolution** wins (`NRM16` over `NRM`, `nrm4k` over `nrm`), then the channel `priority` (`Roughness` over `Glossiness`, `Normal` over `Bump`), then the first file in name order; the table marks the kept file `CONFLICT (kept)` (amber), each dropped duplicate `CONFLICT` (red) and unrecognised files `UNPARSED` (grey), with a legend below the table
-- Batch build all / selected materials to any supported renderer
+- **Include Subfolders** scans each directory for textures using `config/texture_channels.json`. Ignore keywords exclude artwork and previews. By default, materials with the same name merge across directories. **Separate by Directory** keeps them distinct and gives duplicates editable, directory-based names.
+- **Group Resolution Variants** puts `rock_BaseColor_2K` and `rock_BaseColor_4K` in one channel. By default they stay separate. Recommendations rank filename markers for bit depth, then resolution, then channel priority and stable file order. The scanner reads no image metadata. `nrm16` and `16bit` declare depth. An isolated `_16` stays in the asset name unless listed under **Standalone bit-depth tokens**.
+- Search or filter **Unresolved**, **Unparsed** or **Edited** rows. **Use This Texture** confirms a recommendation or an alternative. Choosing Glossiness enables inversion, and switching back to Roughness clears it. **Assign Channel** can move a file into an existing or new group. A duplicate becomes a candidate and needs confirmation.
+- **Ignore**, **Restore**, **Reset Channel**, **Rename Material** and **Undo Edit** affect only the current scan. Changing the folder, rules or grouping requires a rescan. You can cancel before discarding edits.
+- **Build Selected** and **Build All** use the choices shown in **Materials to Build**. Unresolved channels use their recommendations by default. Enable **Skip Materials With Conflicts** to omit those groups. Missing chosen files skip only the affected groups. Use Maya Undo to undo the batch.
 - Toggle full Builder pipeline (colorCorrect + layeredTexture + ramp, **Roughness channel only**) or simple direct connection
 - Supports BaseColor / Roughness / Glossiness (inverted) / Metallic / Normal / Bump / Displacement / Opacity / Transmission / Reflection / Sheen / SSS (Translucency + Scattering) / Emission
 

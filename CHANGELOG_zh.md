@@ -2,7 +2,14 @@
 
 ## 2026-12-15
 
+### 新增
+- **Batch Builder 为每张候选贴图保留独立的通道设置**。选择 Glossiness 会启用反相，切回 Roughness 会取消反相。Normal 和 Bump 也会沿用各自的接线模式。
+- **构建前可检查并解决贴图冲突**。支持搜索和筛选未解决、未识别或已编辑的文件，可确认推荐项、改选贴图、重新指派通道、忽略或恢复文件、重命名材质和撤销编辑。**Skip Materials With Conflicts** 只跳过仍有冲突的材质组。选定的文件缺失时，仅跳过受影响的组，不会自动换用其他贴图。
+- **Separate by Directory** 可将不同目录下的同名材质分开。**Group Resolution Variants** 可将 `rock_BaseColor_2K` 和 `rock_BaseColor_4K` 等不同分辨率的文件归入同一通道。两项默认关闭。自动推荐依次比较文件名标注的位深、分辨率、通道优先级和稳定的文件顺序。
+- **Preview Conversion 提供只读转换预检**。结果直接显示在转换设置下方，左侧勾选材质，右侧查看详情。结果分为 `Ready`、`Warning`、`Blocked` 和 `Skipped` 四种状态，默认只勾选 `Ready`，查看风险详情后可逐项勾选 `Warning`。**Convert Selected** 会在执行前逐项复核，跳过失效项并记录原因。仍可用 **Convert All Materials** 直接转换。
+
 ### 修复
+- **修复材质预检和转换时出现的未知节点类型警告**。凹凸和法线检测只检查当前材质的上游连接。未加载 Redshift 时，Arnold 材质之间的转换不再触发 `RedshiftBumpMap` 和 `RedshiftNormalMap` 警告。
 - **转换失败时保留共享贴图的原始设置**。转换器仅在材质转换成功且所有着色组（SG）接线完成后开启 `alphaIsLuminance`。读取 SG 快照、准备置换或接线失败时，原值保持不变。没有 SG 的材质转换成功后仍会执行这项修正。
 - **Batch Builder 开启 Include Subfolders 后保留全部贴图冲突**。同一材质、同一通道的目录内和跨目录冲突合并为一条记录，预览会列出最终采用的文件及所有落选文件。即使冲突只发生在一个子目录内，**Skip Materials With Conflicts** 也能正确跳过该材质。
 - **Colorspace 的 Refresh 和 Apply 使用相同的文件名匹配规则**。应用前会重新检查当前通道别名、手动 `Ignore` 设置和可用的 OCIO 色彩空间。**Apply Selected** 会参考同目录其他文件名判断共有关键词，仅追踪选中项的材质网络。已失效的建议仍会跳过。

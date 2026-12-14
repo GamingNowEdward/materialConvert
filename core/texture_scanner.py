@@ -1,10 +1,16 @@
 import json
 import os
 import re
+from collections import Counter
 
-from core.filename_match import (ChannelMatcher, normalize_stem, quality_key,
-                                 shared_keywords, token_matches)
+from core.filename_match import (ChannelMatcher, normalize_stem, quality_info,
+                                 quality_key, shared_keywords,
+                                 strip_bit_depth_markers,
+                                 strip_resolution_markers, token_matches)
 from core.logger import get_logger
+from core.texture_candidates import (TextureCandidate, TextureMaterialGroup,
+                                     TextureScanResult, channel_config_snapshot,
+                                     channel_options)
 
 _SOURCE = "TextureScanner"
 
@@ -12,7 +18,7 @@ _SOURCE = "TextureScanner"
 class TextureScanner:
 
     def __init__(self, config_path=None, logger=None, extra_aliases=None,
-                 extra_ignores=None):
+                 extra_ignores=None, standalone_bit_depths=None):
         if config_path is None:
             config_path = os.path.join(
                 os.path.dirname(os.path.dirname(__file__)),
@@ -26,6 +32,8 @@ class TextureScanner:
         }
         self.channels = self._with_extra_aliases(
             self.config.get("channels", {}), extra_aliases)
+        self.standalone_bit_depths = self._normalize_bit_depths(
+            standalone_bit_depths)
         #: File names carrying one of these tokens are artwork/previews, not
         #: textures: they are skipped entirely instead of reported as unparsed.
         self.ignore_keywords = {
@@ -72,6 +80,18 @@ class TextureScanner:
     @staticmethod
     def _normalize(name):
         return normalize_stem(name)
+
+    @staticmethod
+    def _normalize_bit_depths(values):
+        result = []
+        for value in values or ():
+            text = str(value).strip()
+            if not text.isdigit():
+                continue
+            number = int(text)
+            if number in (8, 16, 32) and number not in result:
+                result.append(number)
+        return tuple(sorted(result))
 
     @staticmethod
     def _clean_base_name(name):
@@ -131,7 +151,8 @@ class TextureScanner:
                 drop[index] = True
         return "".join(char for index, char in enumerate(text) if not drop[index])
 
-    def _parse(self, stem, noise=()):
+    def _parse_details(self, stem, noise=()):
+        """Parse a stem while preserving the candidate's matching details."""
         normalized = self._normalize(stem)
         noise_spans = []
         if noise:
@@ -152,19 +173,30 @@ class TextureScanner:
 
         for match in matches:
             channel_data = self._matcher.channels.get(match.channel, {})
-            options = {}
-            if channel_data.get("invert"):
-                options["invert"] = True
-            if match.channel_type in ("normal", "bump"):
-                options["mode"] = match.channel_type
+            options = channel_options(channel_data)
 
             common_attr = match.common_attr
             if not common_attr:
                 self.log.warn(f"Texture channel {match.channel} has no common_attr", source=_SOURCE)
                 continue
-            return match.channel, common_attr, base_name, options
+            return {
+                "channel": match.channel,
+                "common_attr": common_attr,
+                "base_name": base_name,
+                "options": options,
+                "alias": match.alias,
+                "channel_type": match.channel_type,
+                "span": match.span,
+            }
 
         return None
+
+    def _parse(self, stem, noise=()):
+        details = self._parse_details(stem, noise)
+        if details is None:
+            return None
+        return (details["channel"], details["common_attr"],
+                details["base_name"], details["options"])
 
     def scan(self, directory, recursive=False):
         """Scan a directory and group textures by material name.
@@ -183,6 +215,209 @@ class TextureScanner:
         results = [self._scan_one(path) for path in self._iter_scan_dirs(directory)]
         return self._merge_results(results)
 
+    def scan_candidates(self, directory, recursive=False,
+                        separate_by_directory=False,
+                        group_resolution_variants=False,
+                        standalone_bit_depths=None):
+        """Scan with stable identifiers, full candidate semantics and grouping.
+
+        The legacy :meth:`scan` dict output is intentionally left untouched;
+        this method feeds the editable Batch Builder model.  Candidate ids use
+        the scan-root relative path plus a source component, and group ids use
+        the grouping key, never row numbers or editable names.
+        """
+        bit_depths = (self.standalone_bit_depths
+                      if standalone_bit_depths is None
+                      else self._normalize_bit_depths(standalone_bit_depths))
+        empty = TextureScanResult(
+            root=directory or "",
+            recursive=bool(recursive),
+            separate_by_directory=bool(separate_by_directory),
+            group_resolution_variants=bool(group_resolution_variants),
+            standalone_bit_depths=bit_depths,
+            channels=channel_config_snapshot(self.channels),
+        )
+        if not directory or not os.path.isdir(directory):
+            self.log.warn(
+                f"Texture scan skipped: invalid directory {directory!r}",
+                source=_SOURCE,
+            )
+            return empty
+
+        root_abs = os.path.abspath(directory)
+        directories = ([root_abs] if not recursive
+                       else self._iter_scan_dirs(root_abs))
+        candidates = {}
+        unparsed_ids = []
+        group_drafts = {}
+        order = 0
+
+        for dir_path in directories:
+            rel_dir_raw = os.path.relpath(dir_path, root_abs)
+            relative_dir = ("" if rel_dir_raw == "."
+                            else rel_dir_raw.replace(os.sep, "/"))
+            for (filename, full_path, stem), parsed in self._directory_entries(dir_path):
+                relative_path = os.path.relpath(
+                    full_path, root_abs).replace(os.sep, "/")
+                component = "0"
+                candidate_id = f"{relative_path}#{component}"
+                quality = quality_info(
+                    stem,
+                    standalone_bit_depths=bit_depths,
+                    known_aliases=self._matcher.aliases,
+                )
+                if not parsed:
+                    self.log.debug(
+                        f"{filename}: no texture channel matched", source=_SOURCE)
+                    hint = self._clean_base_name(stem) or "Material"
+                    candidates[candidate_id] = TextureCandidate(
+                        id=candidate_id,
+                        path=full_path,
+                        source_dir=dir_path,
+                        relative_dir=relative_dir,
+                        relative_path=relative_path,
+                        filename=filename,
+                        stem=stem,
+                        bit_depth=quality.bit_depth,
+                        resolution=quality.resolution,
+                        bit_depth_declared=quality.bit_depth_declared,
+                        resolution_declared=quality.resolution_declared,
+                        order=order,
+                        source_component=component,
+                        base_name_hint=hint,
+                    )
+                    unparsed_ids.append(candidate_id)
+                    order += 1
+                    continue
+
+                channel_name = parsed["channel"]
+                common_attr = parsed["common_attr"]
+                group_base = self._clean_base_name(
+                    strip_bit_depth_markers(parsed["base_name"], bit_depths)
+                ) or "Material"
+                if group_resolution_variants:
+                    group_base = self._clean_base_name(
+                        strip_resolution_markers(group_base)) or "Material"
+                if separate_by_directory:
+                    group_id = (f"dir:{relative_dir}/{group_base}"
+                                if relative_dir else f"dir:/{group_base}")
+                else:
+                    group_id = f"merge:{group_base}"
+                candidate = TextureCandidate(
+                    id=candidate_id,
+                    path=full_path,
+                    source_dir=dir_path,
+                    relative_dir=relative_dir,
+                    relative_path=relative_path,
+                    filename=filename,
+                    stem=stem,
+                    channel=channel_name,
+                    common_attr=common_attr,
+                    options=dict(parsed["options"]),
+                    match_alias=parsed["alias"],
+                    match_basis=(f"filename alias '{parsed['alias']}' -> "
+                                 f"{channel_name}"),
+                    channel_type=parsed["channel_type"],
+                    bit_depth=quality.bit_depth,
+                    resolution=quality.resolution,
+                    bit_depth_declared=quality.bit_depth_declared,
+                    resolution_declared=quality.resolution_declared,
+                    priority=self._priority(channel_name),
+                    order=order,
+                    source_component=component,
+                    group_id=group_id,
+                    base_name_hint=group_base,
+                )
+                candidates[candidate_id] = candidate
+                order += 1
+                draft = group_drafts.get(group_id)
+                if draft is None:
+                    draft = {
+                        "id": group_id,
+                        "base_name": group_base,
+                        "relative_dir": relative_dir,
+                        "candidate_ids": [],
+                    }
+                    group_drafts[group_id] = draft
+                draft["candidate_ids"].append(candidate_id)
+
+        groups = self._build_rich_groups(
+            list(group_drafts.values()), separate_by_directory)
+        result = TextureScanResult(
+            root=root_abs,
+            recursive=bool(recursive),
+            separate_by_directory=bool(separate_by_directory),
+            group_resolution_variants=bool(group_resolution_variants),
+            standalone_bit_depths=bit_depths,
+            candidates=candidates,
+            groups=groups,
+            unparsed_ids=unparsed_ids,
+            channels=channel_config_snapshot(self.channels),
+        )
+        self.log.info(
+            f"Texture scan finished: {len(groups)} material group(s), "
+            f"{len(unparsed_ids)} unparsed, {len(candidates)} candidate(s)",
+            source=_SOURCE,
+        )
+        return result
+
+    def _build_rich_groups(self, drafts, separate_by_directory):
+        prefixes = {}
+        if separate_by_directory:
+            by_base = {}
+            for draft in drafts:
+                by_base.setdefault(draft["base_name"], []).append(draft)
+            for items in by_base.values():
+                if len(items) < 2:
+                    continue
+                paths = [tuple(item["relative_dir"].split("/"))
+                         if item["relative_dir"] else () for item in items]
+                counts = Counter(parts[-depth:] for parts in paths
+                                 for depth in range(1, len(parts) + 1))
+                for item, parts in zip(items, paths):
+                    if not parts:
+                        continue
+                    for depth in range(1, len(parts) + 1):
+                        if counts[parts[-depth:]] == 1:
+                            break
+                    prefix = self._clean_base_name("_".join(parts[-depth:]))
+                    prefixes[item["id"]] = prefix or "Dir"
+
+        # Reserve unprefixed names, including those in the root directory.
+        reserved = {d["base_name"].casefold() for d in drafts if d["id"] not in prefixes}
+        used = set()
+        suffixes = {}
+        groups = []
+        for draft in drafts:
+            base_name = draft["base_name"]
+            relative_dir = draft["relative_dir"]
+            if separate_by_directory:
+                display_name = (f"{relative_dir}/{base_name}"
+                                if relative_dir else base_name)
+                prefix = prefixes.get(draft["id"], "")
+                target_name = f"{prefix}_{base_name}" if prefix else base_name
+            else:
+                display_name = base_name
+                target_name = base_name
+            key = target_name.casefold()
+            if key in used or (draft["id"] in prefixes and key in reserved):
+                number = suffixes.get(key, 2)
+                while f"{key}_{number}" in used or f"{key}_{number}" in reserved:
+                    number += 1
+                suffixes[key] = number + 1
+                target_name = f"{target_name}_{number}"
+            used.add(target_name.casefold())
+            groups.append(TextureMaterialGroup(
+                id=draft["id"],
+                base_name=base_name,
+                display_name=display_name,
+                target_name=target_name,
+                relative_dir=relative_dir if separate_by_directory else "",
+                candidate_ids=tuple(draft["candidate_ids"]),
+                is_original=True,
+            ))
+        return groups
+
     @staticmethod
     def _iter_scan_dirs(directory):
         """*directory* followed by every subdirectory (depth first, sorted)."""
@@ -193,17 +428,13 @@ class TextureScanner:
                 directories.append(os.path.join(root, name))
         return directories
 
-    def _scan_one(self, directory):
-        """Scan a single directory (non-recursive)."""
-        materials = {}
-        unparsed = []
-        conflicts = {}
-
+    def _directory_entries(self, directory):
+        """Resolve aliases and common tokens once per directory for both scan APIs."""
         try:
             files = sorted(os.listdir(directory))
         except Exception as exc:
             self.log.error(f"Failed to list texture directory {directory}: {exc}", source=_SOURCE)
-            return {"materials": [], "unparsed": [], "conflicts": [], "conflict_materials": []}
+            return ()
 
         self.log.debug(f"Scanning {len(files)} file(s) in {directory}", source=_SOURCE)
 
@@ -255,13 +486,24 @@ class TextureScanner:
             parsed_files = self._parse_candidates(
                 candidates, self.extra_ignore_aliases)
 
-        for (filename, full_path, stem), parsed in zip(candidates, parsed_files):
+        return zip(candidates, parsed_files)
+
+    def _scan_one(self, directory):
+        """Scan a single directory (non-recursive)."""
+        materials = {}
+        unparsed = []
+        conflicts = {}
+
+        for (filename, full_path, stem), parsed in self._directory_entries(directory):
             if not parsed:
                 self.log.debug(f"{filename}: no texture channel matched", source=_SOURCE)
                 unparsed.append(full_path)
                 continue
 
-            channel_name, common_attr, base_name, options = parsed
+            channel_name = parsed["channel"]
+            common_attr = parsed["common_attr"]
+            base_name = parsed["base_name"]
+            options = parsed["options"]
             self.log.debug(
                 f"{filename}: parsed as {channel_name} -> {common_attr} (material={base_name})",
                 source=_SOURCE,
@@ -375,8 +617,10 @@ class TextureScanner:
         Higher bit depth / resolution first, then the configured channel
         priority (e.g. Roughness over Glossiness), then the name order.
         """
-        return (quality_key(stem), self._priority(channel)) > (
-            quality_key(other_stem), self._priority(other_channel))
+        return (quality_key(stem, self.standalone_bit_depths, self._matcher.aliases),
+                self._priority(channel)) > (
+            quality_key(other_stem, self.standalone_bit_depths, self._matcher.aliases),
+            self._priority(other_channel))
 
     def _priority(self, channel_name):
         return self.channels.get(channel_name, {}).get("priority", 0)
@@ -390,7 +634,7 @@ class TextureScanner:
 
     def _parse_candidates(self, candidates, noise):
         """Parse every candidate stem, ignoring the given common alias tokens."""
-        return [self._parse(stem, noise) for _filename, _path, stem in candidates]
+        return [self._parse_details(stem, noise) for _filename, _path, stem in candidates]
 
     @staticmethod
     def _record_conflict(conflicts, material_name, common_attr, kept_path, dropped_path):

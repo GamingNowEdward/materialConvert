@@ -45,6 +45,8 @@ exec(open(r"你的路径\materialConvert\main.py").read())
 
 - 在 Arnold / Redshift / V-Ray 间批量转换 PBR 材质
 - 自动识别材质类型，一键全部转换
+- 点击 **Preview Conversion** 后，预检结果直接显示在 **Conversion Settings** 下方。点选左侧材质行可查看右侧详情，拖动分隔条可调整宽度。只读预检会检查着色组接线、共享贴图、通道设置和插件可用性。预检不会加载插件、修改场景或改变选择，部分接线仍需在实际转换时验证。
+- **Convert Selected** 默认只勾选 `Ready`。查看详情后可逐项勾选 `Warning`。修复 `Blocked` 后需重新预检，`Skipped` 表示已是目标类型。执行前逐项复核，跳过失效项并记录原因。也可继续用 **Convert All Materials** 直接转换。
 - 支持 bump/normal 节点、颜色校正节点、置换节点的连带转换
 - 保留粗糙度语义：源材质以 glossiness 存储的通道（如 V-Ray `reflectionGlossiness`）自动反转
 - 保留法线空间语义：object-space 法线在带空间开关的目标上保持 object，目标不支持时显式上报而不静默降级
@@ -68,12 +70,11 @@ exec(open(r"你的路径\materialConvert\main.py").read())
 
 ![Batch Builder 页](images/batchBuilder_tab.webp)
 
-- 选择目录（可选 `Include Subfolders`，每个子目录**独立**扫描）并自动按文件名解析 PBR 贴图（规则参考 `config/texture_channels.json`）；某通道词若被整套文件共有（如每个文件都以 `_METALNESS` 结尾）会被视为**整套共有后缀**而非该文件的通道，粘在通道词后的数字（`nrm16`、`disp16`）仍能识别；文件名含 `ignore_keywords` 词（`preview`、`thumb`、`render` 等）的预览/图册文件**直接跳过**
-- 将贴图分组为材质，并预览将要创建的材质列表（Materials to Build）
-- 已解析通道、未解析文件**与全部贴图冲突**合并在同一表格展示，Status 列支持排序（`OK` / `CONFLICT (kept)` / `CONFLICT` / `UNPARSED`）；按字母序保留第一个文件，其余候选全部可见
-- 可选 `Skip Materials With Conflicts` 开关（默认关闭），未解决的通道冲突不会被悄悄按任意文件构建
-- 通道重复：先比**位深/分辨率**（`NRM16` 胜 `NRM`、`nrm4k` 胜 `nrm`），再比通道 `priority`（`Roughness` 胜 `Glossiness`、`Normal` 胜 `Bump`），最后才看名字序；表格中被采用的文件标 `CONFLICT (kept)`（琥珀色）、被丢弃的标 `CONFLICT`（红色）、无法识别的标 `UNPARSED`（灰色），表格下方有图例说明
-- 批量构建全部 / 选中材质到任意支持的渲染器
+- 勾选 **Include Subfolders** 可递归扫描目录，按 `config/texture_channels.json` 解析文件名并跳过含忽略词的预览图。默认跨目录合并同名材质。开启 **Separate by Directory** 后按目录分组，同名材质会加上可区分的目录前缀，构建名可编辑。
+- 默认将 `rock_BaseColor_2K` 和 `rock_BaseColor_4K` 分开。启用 **Group Resolution Variants** 可将两者归入同一通道。推荐依次比较文件名标注的位深、分辨率、通道优先级和稳定的文件顺序，不读取图片元数据。`nrm16` 和 `16bit` 会识别为位深，孤立的 `_16` 默认保留为资产编号，可在 **Standalone bit-depth tokens** 里显式指定。
+- 可搜索或筛选 **Unresolved**、**Unparsed** 和 **Edited**。用 **Use This Texture** 确认推荐项或改选其他文件。选 Glossiness 会启用反相，切回 Roughness 会取消反相。用 **Assign Channel** 指派通道，可选已有组或新建组，遇到重复通道需重新确认。
+- **Ignore**、**Restore**、**Reset Channel**、**Rename Material** 和 **Undo Edit** 只影响本次扫描。修改目录、规则或分组后需重新扫描，可在放弃编辑前取消。
+- **Build Selected** 和 **Build All** 共用 **Materials to Build** 中的决定。默认使用未解决通道的推荐项，勾选 **Skip Materials With Conflicts** 后会跳过仍有冲突的组。选定的文件丢失时仅跳过受影响的组。构建后可用 Maya 撤销整个批次。
 - 可切换完整 Builder 流程（colorCorrect + layeredTexture + ramp，**仅 Roughness 通道**）或简单直连
 - 支持 BaseColor / Roughness / Glossiness（自动反相）/ Metallic / Normal / Bump / Displacement / Opacity / Transmission / Reflection / Sheen / SSS（Translucency + Scattering）/ Emission
 

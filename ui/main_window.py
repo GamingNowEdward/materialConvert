@@ -74,6 +74,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.logger.debug("Operation in progress: cross-tab actions locked",
                               source="MainWindow")
         else:
+            self.batch_builder_tab.restore_action_states()
             self.logger.debug("Operation finished: cross-tab actions unlocked",
                               source="MainWindow")
 

@@ -1,7 +1,7 @@
 import maya.cmds as cmds
 
 from core.logger import get_logger
-from core.node_utils import RENDERER_SHORT, P2D_CONNECTIONS
+from core.node_utils import RENDERER_SHORT, P2D_CONNECTIONS, find_connected_bn_node
 from core.results import TransferOutcome
 
 _SOURCE = "BumpConverter"
@@ -19,27 +19,10 @@ class BumpConverter:
         self.utils = utils
         self.log = logger or get_logger()
         self._file_index = None
-        self._bn_type_nodes = None
 
     def reset_index(self):
-        """Drop the batch-scoped scene indexes (``file`` / bump-normal nodes)."""
+        """Drop the batch-scoped file index used for legacy normal maps."""
         self._file_index = None
-        self._bn_type_nodes = None
-
-    def _bn_nodes(self):
-        """Batch-scoped list of all configured bump/normal nodes in the scene."""
-        if self._bn_type_nodes is None:
-            nodes = []
-            for node_type in self.config.get_all_bn_types():
-                try:
-                    nodes.extend(cmds.ls(type=node_type) or [])
-                except Exception as exc:
-                    self.log.warn(
-                        f"Failed to list bump/normal nodes of type {node_type}: {exc}",
-                        source=_SOURCE,
-                    )
-            self._bn_type_nodes = nodes
-        return self._bn_type_nodes
 
     def convert(self, source_mat, target_mat, source_renderer, target_renderer):
         """Convert bump/normal.
@@ -627,35 +610,12 @@ class BumpConverter:
                         nodes=(material,),
                     )
 
-        all_nodes = self._bn_nodes()
-
-        self.log.debug(f"Scanning {len(all_nodes)} bump/normal node(s) for {material}", source=_SOURCE, nodes=tuple(all_nodes))
-        for node in all_nodes:
-            try:
-                node_type = cmds.nodeType(node)
-            except Exception as exc:
-                self.log.warn(f"Failed to identify node type for {node}: {exc}", source=_SOURCE, nodes=(node,))
-                continue
-            _, node_cfg = self.config.find_bn_renderer(node_type)
-            if node_cfg is None or not node_cfg.output:
-                continue
-            try:
-                out_conns = cmds.listConnections(f"{node}.{node_cfg.output}",
-                                                 destination=True, source=False) or []
-            except Exception as exc:
-                self.log.warn(
-                    f"Failed to list outputs for {node}.{node_cfg.output}: {exc}",
-                    source=_SOURCE,
-                    nodes=(node,),
-                )
-                continue
-            for conn in out_conns:
-                if conn == material:
-                    self.log.debug(f"Found bump/normal node {node} feeding {material}", source=_SOURCE, nodes=(node, material))
-                    return node
-
-        self.log.debug(f"No bump/normal node found for {material}", source=_SOURCE, nodes=(material,))
-        return None
+        try:
+            return find_connected_bn_node(material, self.config, cmds, self.log)
+        except Exception as exc:
+            self.log.warn(f"Cannot inspect inputs on {material}: {exc}",
+                          source=_SOURCE, nodes=(material,))
+            return None
 
     def _detect_bn_modes(self, bn_node, node_actual_type, bn_renderer, default_mode):
         """``(is_normal, space)`` for a bump/normal node.
