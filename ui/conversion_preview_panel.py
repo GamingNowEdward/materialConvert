@@ -7,6 +7,7 @@ class ConversionPreviewPanel(QtWidgets.QGroupBox):
     """Shows preview statuses/reasons and lets users pick Ready/Warning rows."""
 
     executeRequested = QtCore.Signal(list)
+    viewLogRequested = QtCore.Signal(str, str)
 
     def __init__(self, report, parent=None):
         super().__init__("Conversion Preview", parent)
@@ -64,6 +65,11 @@ class ConversionPreviewPanel(QtWidgets.QGroupBox):
         hint.setObjectName("debugStatus")
         button_row.addWidget(hint)
         button_row.addStretch()
+        self.view_log_button = QtWidgets.QPushButton("View in Log")
+        self.view_log_button.setObjectName("viewInLogBtn")
+        self.view_log_button.setEnabled(False)
+        self.view_log_button.clicked.connect(self._on_view_log_clicked)
+        button_row.addWidget(self.view_log_button)
         self.execute_button = QtWidgets.QPushButton("Convert Selected")
         self.execute_button.setObjectName("executePreviewBtn")
         self.execute_button.clicked.connect(self._on_execute_clicked)
@@ -169,12 +175,19 @@ class ConversionPreviewPanel(QtWidgets.QGroupBox):
         if not self._invalidated:
             self.execute_button.setEnabled(bool(selected))
 
-    def _update_details(self):
+    def _current_item(self):
         row = self.table.currentRow()
         if row < 0 or row >= len(self._items):
+            return None
+        return self._items[row]
+
+    def _update_details(self):
+        item = self._current_item()
+        has_run_id = bool(getattr(self.report, "run_id", ""))
+        self.view_log_button.setEnabled(bool(item is not None and has_run_id))
+        if item is None:
             self.details.setPlainText("No material selected.")
             return
-        item = self._items[row]
         lines = [
             f"Material: {item.material}",
             f"Source type: {item.source_type or 'unknown'}",
@@ -209,6 +222,14 @@ class ConversionPreviewPanel(QtWidgets.QGroupBox):
         if item.uuid:
             lines.extend(["", f"UUID: {item.uuid}"])
         self.details.setPlainText("\n".join(lines))
+
+    def _on_view_log_clicked(self, checked=False):
+        del checked
+        item = self._current_item()
+        run_id = getattr(self.report, "run_id", "")
+        if item is None or not run_id:
+            return
+        self.viewLogRequested.emit(str(run_id), item.material)
 
     def _on_execute_clicked(self, checked=False):
         del checked

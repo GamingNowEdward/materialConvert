@@ -47,6 +47,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for _tab in (self.converter_tab, self.builder_tab, self.batch_builder_tab,
                      self.colorspace_tab, self.node_tools_tab, self.log_tab):
             _tab.on_busy_change = self._set_busy
+        self.converter_tab.on_view_in_log = self.view_dry_run_in_log
 
         self.setObjectName(self.WINDOW_NAME)
         self.setWindowTitle(self.WINDOW_TITLE)
@@ -105,6 +106,10 @@ class MainWindow(QtWidgets.QMainWindow):
     def _on_tab_changed(self, index):
         active = self.tab_widget.widget(index) is self.log_tab_widget
         self.log_tab.set_active(active)
+
+    def view_dry_run_in_log(self, run_id, material):
+        self.tab_widget.setCurrentWidget(self.log_tab_widget)
+        return self.log_tab.view_dry_run(run_id, material)
 
 
 #: Attribute name used to stash the live window on the QApplication instance so

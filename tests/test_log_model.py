@@ -189,6 +189,105 @@ def test_log_viewer_select_nodes_calls_cmds_select(app, monkeypatch):
     viewer.deleteLater()
 
 
+def test_log_viewer_focus_dry_run_drains_resets_filters_and_keeps_nodes(app, monkeypatch):
+    from core.logger import Logger
+    from ui import log_panel
+
+    logger = Logger(max_records=100)
+    logger.info("unrelated old", source="Other")
+    viewer = log_panel.LogViewer(logger)
+    viewer._drain_logs()
+    viewer._set_levels({LogLevel.ERROR})
+    viewer._refresh_filters()
+    viewer.search_edit.setText("does-not-match")
+    viewer._select_source("Other")
+
+    run_id = "dryrun-run-1"
+    target = "aiOpenPBRSurface"
+    logger.info("DryRun start: run_id=dryrun-run-1", source="DryRun",
+                run_id=run_id, target=target, event="start")
+    logger.info("DryRun Ready: wood", source="DryRun", run_id=run_id,
+                material="wood", target=target, status="Ready",
+                event="material", nodes=("wood",))
+    logger.warn("DryRun Warning: paint", source="DryRun", run_id=run_id,
+                material="paint", target=target, status="Warning",
+                event="material", nodes=("paint", "file12"))
+    logger.error("DryRun Blocked: stone", source="DryRun", run_id=run_id,
+                 material="stone", target=target, status="Blocked",
+                 event="material", nodes=("stone", "stoneSG"))
+    logger.skip("DryRun Skipped: metal", source="DryRun", run_id=run_id,
+                material="metal", target=target, status="Skipped",
+                event="material", nodes=("metal",))
+    logger.info("DryRun summary: run_id=dryrun-run-1", source="DryRun",
+                run_id=run_id, target=target, event="summary")
+    assert viewer.model.rowCount() == 1
+
+    selects = []
+    monkeypatch.setattr(
+        log_panel.cmds, "select",
+        lambda nodes, replace=True, noExpand=True:
+        selects.append((list(nodes), replace, noExpand)),
+    )
+
+    assert viewer.focus_dry_run(run_id, "paint") is True
+    assert viewer.model.rowCount() == 7
+    assert viewer.source_combo.currentData() == "DryRun"
+    assert sum(1 for i in range(viewer.source_combo.count())
+               if viewer.source_combo.itemData(i) == "DryRun") == 1
+    assert viewer.search_edit.text() == ""
+    assert viewer.preset_combo.currentData() == "dry_run"
+    assert all(cb.isChecked() for cb in viewer._filters.values())
+    assert viewer.proxy.rowCount() == 6
+
+    current = viewer._record_at_table_index(viewer.table.currentIndex())
+    assert current is not None
+    assert current.level == LogLevel.WARN
+    assert current.context["run_id"] == run_id
+    assert current.context["material"] == "paint"
+    assert current.nodes == ("paint", "file12")
+    assert selects == []
+
+    viewer._select_record_nodes(list(current.nodes))
+    assert selects == [(["paint", "file12"], True, True)]
+
+    logger.info("new other", source="Other")
+    viewer._drain_logs()
+    assert viewer.model.rowCount() == 8
+    current = viewer._record_at_table_index(viewer.table.currentIndex())
+    assert current is not None
+    assert current.context["material"] == "paint"
+    assert any(viewer.model.record_at(i).message == "unrelated old"
+               for i in range(viewer.model.rowCount()))
+    logger.warn("later preview", source="DryRun", run_id="another-run",
+                material="paint", event="material")
+    assert viewer.focus_dry_run(run_id, "paint")
+    assert viewer._record_at_table_index(viewer.table.currentIndex()).seq == current.seq
+    viewer.clear_logs()
+    assert not viewer.focus_dry_run(run_id, "paint")
+    viewer.refresh()
+    assert "no longer" in viewer.status_label.text()
+    assert not viewer.table.currentIndex().isValid()
+    viewer.deleteLater()
+
+
+def test_log_viewer_dry_run_source_preset_filters_source(app):
+    from core.logger import Logger
+    from ui import log_panel
+
+    logger = Logger()
+    logger.info("ordinary", source="ConverterTab")
+    logger.info("DryRun Ready: wood", source="DryRun", run_id="r1",
+                material="wood", target="aiOpenPBRSurface")
+    viewer = log_panel.LogViewer(logger)
+    viewer._drain_logs()
+    viewer.apply_preset("DryRun")
+    assert viewer.source_combo.currentData() == "DryRun"
+    assert viewer.proxy.rowCount() == 1
+    record = viewer._record_at_table_index(viewer.proxy.index(0, 0))
+    assert record.source == "DryRun"
+    viewer.deleteLater()
+
+
 def test_model_mirror_preserves_nodes_after_drain(app):
     from core.logger import Logger
 

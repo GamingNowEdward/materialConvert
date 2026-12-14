@@ -168,6 +168,9 @@ Single letters (`d`/`b`/`s`/`g`…) have no built-in table because their meaning
 ![Log tab](docs/images/log_tab.webp)
 
 - Global structured log viewer with level, source, and text filters
+- Select a row in **Conversion Preview** and click **View in Log**. The Log tab clears the text search, switches to the **Dry Run** preset and highlights the first entry for that material in this run. The checkboxes control conversion only.
+- Choose **Dry Run** under **View** or `DryRun` under **Source** to review earlier previews still in the session log. If the entry was cleared or expired, run **Preview Conversion** again.
+- Opening the log leaves the Maya selection unchanged. To select the nodes involved in a particular finding, right-click its log entry and choose **Select Node**.
 - Config Validation controls for checking all JSON config spelling against actual Maya node types (materials / `bumpNormal.json` / `colorCorrection.json`)
 - Creates temporary nodes to check `node_type` and every mapped attribute (incl. prerequisites, invert and displacement), then cleans up
 - Renderers without an installed plugin are auto-loaded when possible, otherwise skipped entirely (never misreported as spelling errors)

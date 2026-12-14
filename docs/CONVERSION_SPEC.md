@@ -24,6 +24,21 @@ Source material attributes → [Source config] → Universal format → [Target 
 | Redshift | `RedshiftStandardMaterial` | `_rsStdMat` |
 | V-Ray | `VRayMtl` | `_vray` |
 
+## Conversion preview and log navigation
+
+**Preview Conversion** reads the scene without loading plugins, creating nodes, changing the selection or opening an undo chunk. **Convert Selected** rechecks each chosen material before applying changes. **Convert All Materials** remains available without a preview.
+
+| Preview status | Log level | Conversion |
+|---|---|---|
+| Ready | INFO | Checked by default |
+| Warning | WARN | Review the findings and opt in |
+| Blocked | ERROR | Resolve the issue and preview again |
+| Skipped | SKIP | Already the target type |
+
+The core writes one start record and one summary per `DryRun`. Each distinct material gets a status entry with its first finding. Additional findings have separate entries with their own severity and node links. The summary counts materials by status and issues separately.
+
+**View in Log** matches both `run_id` and `material`, so repeating a preview cannot redirect the user to an older run. History uses the existing bounded session log. Only an explicit node selection from the context menu changes the Maya selection.
+
 ---
 
 ## 1. Main Material Attributes

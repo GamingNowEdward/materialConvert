@@ -7,6 +7,7 @@
 - **构建前可检查并解决贴图冲突**。支持搜索和筛选未解决、未识别或已编辑的文件，可确认推荐项、改选贴图、重新指派通道、忽略或恢复文件、重命名材质和撤销编辑。**Skip Materials With Conflicts** 只跳过仍有冲突的材质组。选定的文件缺失时，仅跳过受影响的组，不会自动换用其他贴图。
 - **Separate by Directory** 可将不同目录下的同名材质分开。**Group Resolution Variants** 可将 `rock_BaseColor_2K` 和 `rock_BaseColor_4K` 等不同分辨率的文件归入同一通道。两项默认关闭。自动推荐依次比较文件名标注的位深、分辨率、通道优先级和稳定的文件顺序。
 - **Preview Conversion 提供只读转换预检**。结果直接显示在转换设置下方，左侧勾选材质，右侧查看详情。结果分为 `Ready`、`Warning`、`Blocked` 和 `Skipped` 四种状态，默认只勾选 `Ready`，查看风险详情后可逐项勾选 `Warning`。**Convert Selected** 会在执行前逐项复核，跳过失效项并记录原因。仍可用 **Convert All Materials** 直接转换。
+- **View in Log** 可从预检面板跳转到当前材质在本次预检中的日志。`DryRun` 来源记录逐材质状态、风险详情和关联节点，每次预检只写入一条汇总。
 
 ### 修复
 - **修复材质预检和转换时出现的未知节点类型警告**。凹凸和法线检测只检查当前材质的上游连接。未加载 Redshift 时，Arnold 材质之间的转换不再触发 `RedshiftBumpMap` 和 `RedshiftNormalMap` 警告。

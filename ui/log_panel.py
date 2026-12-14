@@ -126,6 +126,8 @@ class LogModel(QtCore.QAbstractTableModel):
             if col == 2:
                 return record.source
             if col == 3:
+                if record.source == "DryRun":
+                    return record.context.get("material") or record.context.get("target", "")
                 if not record.context:
                     return ""
                 return " ".join(f"{k}={v}" for k, v in record.context.items())
@@ -228,9 +230,13 @@ class LogViewer(QtWidgets.QWidget):
         self._last_seq = 0
         self._active = False
         self._pending_sources = set()
+        self._focused_seq = None
 
         self.setObjectName("logViewer")
         self._build_ui()
+        self.proxy.rowsInserted.connect(self._update_status)
+        self.proxy.rowsRemoved.connect(self._update_status)
+        self.proxy.modelReset.connect(self._update_status)
 
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(self.POLL_INTERVAL_MS)
@@ -265,6 +271,7 @@ class LogViewer(QtWidgets.QWidget):
         self.preset_combo.addItem("All", "all")
         self.preset_combo.addItem("Validation", "validation")
         self.preset_combo.addItem("Errors Only", "errors")
+        self.preset_combo.addItem("Dry Run", "dry_run")
         self.preset_combo.currentIndexChanged.connect(self._on_preset_changed)
         tool_row.addWidget(self.preset_combo)
 
@@ -309,9 +316,9 @@ class LogViewer(QtWidgets.QWidget):
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setColumnWidth(0, 78)
+        self.table.setColumnWidth(0, 104)
         self.table.setColumnWidth(1, 58)
-        self.table.setColumnWidth(2, 118)
+        self.table.setColumnWidth(2, 110)
         self.table.setColumnWidth(3, 130)
         self.table.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._on_table_context_menu)
@@ -333,8 +340,14 @@ class LogViewer(QtWidgets.QWidget):
             self._timer.stop()
 
     def apply_preset(self, preset_name):
-        idx = self.preset_combo.findData(preset_name)
-        if idx >= 0:
+        aliases = {
+            "DryRun": "dry_run",
+            "dryrun": "dry_run",
+            "dry-run": "dry_run",
+        }
+        name = aliases.get(preset_name, preset_name)
+        idx = self.preset_combo.findData(name)
+        if idx >= 0 and idx != self.preset_combo.currentIndex():
             self.preset_combo.setCurrentIndex(idx)
         else:
             self._on_preset_changed()
@@ -347,17 +360,21 @@ class LogViewer(QtWidgets.QWidget):
     # Filtering
     # ------------------------------------------------------------------
     def _refresh_filters(self):
+        self._focused_seq = None
         self.proxy.set_levels(
             level for level, cb in self._filters.items() if cb.isChecked()
         )
 
     def _on_search_changed(self, text):
+        self._focused_seq = None
         self.proxy.set_text(text)
 
     def _on_source_changed(self):
+        self._focused_seq = None
         self.proxy.set_source(self.source_combo.currentData() or "")
 
     def _on_preset_changed(self):
+        self._focused_seq = None
         preset = self.preset_combo.currentData()
         if preset == "validation":
             self._set_levels(_VALIDATION_LEVELS)
@@ -365,6 +382,9 @@ class LogViewer(QtWidgets.QWidget):
         elif preset == "errors":
             self._set_levels(_ERRORS_ONLY_LEVELS)
             self._select_source("")
+        elif preset == "dry_run":
+            self._set_levels(set(_FILTER_ORDER))
+            self._select_source("DryRun")
         else:
             self._set_levels(set(_FILTER_ORDER))
             self._select_source("")
@@ -376,14 +396,20 @@ class LogViewer(QtWidgets.QWidget):
             cb.setChecked(level in levels)
             cb.blockSignals(False)
 
-    def _select_source(self, source):
-        if not source:
-            self.source_combo.setCurrentIndex(0)
-            return
+    def _ensure_source(self, source):
         idx = self.source_combo.findData(source)
         if idx < 0:
             self.source_combo.addItem(source, source)
             idx = self.source_combo.findData(source)
+        if source:
+            self._pending_sources.add(source)
+        return idx
+
+    def _select_source(self, source):
+        if not source:
+            self.source_combo.setCurrentIndex(0)
+            return
+        idx = self._ensure_source(source)
         self.source_combo.setCurrentIndex(idx)
 
     # ------------------------------------------------------------------
@@ -391,12 +417,12 @@ class LogViewer(QtWidgets.QWidget):
     # ------------------------------------------------------------------
     def _drain_logs(self):
         result = self.logger.drain(self._last_seq)
+        changed = False
         if result.reset:
             self._last_seq = self.logger.last_seq
             self.model.replace_records(result.records)
             self._update_source_combo(result.records)
-            if self.auto_scroll.isChecked():
-                self._scroll_to_bottom()
+            changed = True
         else:
             if result.evicted_seqs:
                 self.model.remove_by_seqs(result.evicted_seqs)
@@ -404,9 +430,14 @@ class LogViewer(QtWidgets.QWidget):
                 self._last_seq = result.records[-1].seq
                 self.model.append_records(result.records)
                 self._update_source_combo(result.records)
-                if self.auto_scroll.isChecked():
-                    self._scroll_to_bottom()
-        self._update_status()
+                changed = True
+        if changed or result.evicted_seqs:
+            self._update_status()
+        if changed and self.auto_scroll.isChecked():
+            current = self._record_at_table_index(self.table.currentIndex())
+            if not current or current.seq != self._focused_seq:
+                self._focused_seq = None
+                self._scroll_to_bottom()
 
     def _update_source_combo(self, records):
         current = self.source_combo.currentData() or ""
@@ -414,12 +445,40 @@ class LogViewer(QtWidgets.QWidget):
         for record in records:
             if record.source and record.source not in self._pending_sources:
                 self._pending_sources.add(record.source)
-                self.source_combo.addItem(record.source, record.source)
+                if self.source_combo.findData(record.source) < 0:
+                    self.source_combo.addItem(record.source, record.source)
                 changed = True
         if changed and current:
             idx = self.source_combo.findData(current)
-            if idx >= 0:
+            if idx >= 0 and self.source_combo.currentIndex() != idx:
                 self.source_combo.setCurrentIndex(idx)
+
+    def focus_dry_run(self, run_id, material):
+        """Locate the exact run and material even when earlier filters hid it."""
+        if not run_id or not material:
+            return False
+        self._focused_seq = None
+        self.search_edit.clear()
+        self.apply_preset("dry_run")
+        self.table.clearSelection()
+        self.table.setCurrentIndex(QtCore.QModelIndex())
+        self._update_status()
+        for row in range(self.model.rowCount()):
+            record = self.model.record_at(row)
+            if (record.source != "DryRun"
+                    or record.context.get("run_id") != run_id
+                    or record.context.get("material") != material):
+                continue
+            index = self.proxy.mapFromSource(self.model.index(row, 0))
+            if index.isValid():
+                self.table.setCurrentIndex(index)
+                self.table.selectRow(index.row())
+                self.table.scrollTo(index, QtWidgets.QAbstractItemView.PositionAtCenter)
+                self._focused_seq = record.seq
+                return True
+        self.status_label.setText(
+            "Preview entry no longer in log history. Run Preview Conversion again.")
+        return False
 
     def _scroll_to_bottom(self):
         if self.proxy.rowCount():
@@ -442,6 +501,7 @@ class LogViewer(QtWidgets.QWidget):
     # Actions
     # ------------------------------------------------------------------
     def clear_logs(self):
+        self._focused_seq = None
         self.logger.clear()
         self.model.clear()
         self._last_seq = self.logger.last_seq

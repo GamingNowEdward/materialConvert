@@ -13,6 +13,7 @@ conversion.
 """
 
 import time
+import uuid
 from dataclasses import dataclass, field
 
 import maya.cmds as cmds
@@ -22,11 +23,19 @@ from core.logger import get_logger
 from core.node_utils import find_connected_bn_node
 
 _SOURCE = "ConversionPreview"
+DRY_RUN_SOURCE = "DryRun"
 
 STATUS_READY = "Ready"
 STATUS_WARNING = "Warning"
 STATUS_BLOCKED = "Blocked"
 STATUS_SKIPPED = "Skipped"
+
+_DRY_RUN_LEVELS = {
+    STATUS_READY: "info",
+    STATUS_WARNING: "warn",
+    STATUS_BLOCKED: "error",
+    STATUS_SKIPPED: "skip",
+}
 
 SEVERITY_BLOCKED = "blocked"
 SEVERITY_WARNING = "warning"
@@ -97,6 +106,10 @@ class MaterialPreview:
                 if reason.severity == SEVERITY_BLOCKED]
 
 
+def _new_run_id():
+    return "dryrun-" + uuid.uuid4().hex
+
+
 @dataclass
 class ConversionPreviewReport:
     """Preview report for one material queue and one target type."""
@@ -105,6 +118,7 @@ class ConversionPreviewReport:
     materials: list = field(default_factory=list)
     scene_signature: dict = field(default_factory=dict)
     created_at: float = field(default_factory=time.time)
+    run_id: str = field(default_factory=_new_run_id)
 
     def get(self, material):
         for item in self.materials:
@@ -1411,18 +1425,52 @@ class ConversionPreviewer:
         item.state = state
         return item
 
+    def _log_dry_run_material(self, report, item):
+        # The first row is also the navigation anchor. Additional findings
+        # keep their own severity and node links, even for blocked materials.
+        context = dict(material=item.material, target=report.target,
+                       run_id=report.run_id, status=item.status)
+        for index, finding in enumerate(item.reasons or [None]):
+            level = _DRY_RUN_LEVELS.get(item.status, "info")
+            message = item.summary or "No issues found"
+            nodes = [item.material]
+            detail = {}
+            if finding:
+                if index:
+                    level = {SEVERITY_BLOCKED: "error", SEVERITY_WARNING: "warn",
+                             SEVERITY_SKIP: "skip"}.get(finding.severity, "info")
+                message = finding.message
+                if finding.channel:
+                    message = f"{finding.channel}: {message}"
+                if finding.suggestion:
+                    message += f" | {finding.suggestion}"
+                detail = dict(code=finding.code, channel=finding.channel,
+                              severity=finding.severity)
+                message += f" [{finding.code}]"
+                nodes.extend(finding.nodes or ())
+            label = item.status if not index else finding.severity.capitalize()
+            self.log.log(
+                level, f"{label}: {item.material} - {message}",
+                source=DRY_RUN_SOURCE, nodes=tuple(dict.fromkeys(nodes)),
+                event="finding" if index else "material", **context, **detail)
+
     def preview(self, materials, target_node_type):
         report = ConversionPreviewReport(target=target_node_type or "")
+        material_list = list(dict.fromkeys(materials or ()))
+        self.log.info(
+            f"Preview started: {len(material_list)} material(s) -> {report.target}",
+            source=DRY_RUN_SOURCE,
+            run_id=report.run_id,
+            target=report.target,
+            event="start",
+            material_count=len(material_list),
+        )
         report.scene_signature = self._scene_signature()
-        seen = set()
-        for material in materials or []:
-            if material in seen:
-                continue
-            seen.add(material)
+        for material in material_list:
             try:
                 item = self.analyze_material(material, target_node_type)
             except Exception as exc:
-                self.log.error(f"Preview failed for {material}: {exc}",
+                self.log.debug(f"Preview analysis raised {type(exc).__name__} on {material}",
                                source=_SOURCE, nodes=(material,))
                 item = self._blocked_item(
                     material, target_node_type or "", "preview_check_failed",
@@ -1430,12 +1478,23 @@ class ConversionPreviewer:
                     nodes=[material],
                     suggestion="Fix the scene read error and preview again.")
             report.materials.append(item)
+            self._log_dry_run_material(report, item)
         summary = report.summary()
         self.log.info(
-            f"Conversion preview: {summary['ready']} ready, "
-            f"{summary['warning']} warning, {summary['blocked']} blocked, "
-            f"{summary['skipped']} skipped; {summary['issues']} issue(s)",
-            source=_SOURCE,
+            "Preview summary: "
+            f"{summary['ready']} ready, {summary['warning']} warning, "
+            f"{summary['blocked']} blocked, {summary['skipped']} skipped; "
+            f"{summary['issues']} issue(s)",
+            source=DRY_RUN_SOURCE,
+            run_id=report.run_id,
+            target=report.target,
+            event="summary",
+            total=summary["total"],
+            ready=summary["ready"],
+            warning=summary["warning"],
+            blocked=summary["blocked"],
+            skipped=summary["skipped"],
+            issues=summary["issues"],
         )
         return report
 

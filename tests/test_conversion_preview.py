@@ -13,7 +13,7 @@ from core.conversion_preview import (
     revalidate_preview_material,
 )
 from core.converter import MaterialConverter
-from core.logger import Logger
+from core.logger import Logger, LogLevel
 from core.results import ConversionResult
 
 
@@ -283,6 +283,91 @@ def test_ready_material_preview_is_read_only_and_reports_sg():
     }
     assert scene.write_calls == []
     assert scene.undo_calls == []
+
+
+def test_preview_logs_dry_run_lifecycle_and_linked_material_details():
+    scene = _ready_scene("wood")
+    scene.add_node("paint", "aiStandardSurface")
+    scene.add_node("stone", "aiStandardSurface")
+    scene.add_node("stoneSG", "shadingEngine")
+    scene.add_edge("stone.outColor", "stoneSG.surfaceShader")
+    scene.locks["stoneSG.surfaceShader"] = True
+    scene.add_node("metal", "aiOpenPBRSurface")
+    log = Logger()
+    log.info("before preview", source="Other")
+
+    report = _previewer(scene, logger=log).preview(
+        ["wood", "paint", "stone", "metal"], "aiOpenPBRSurface")
+    dry = [r for r in log.poll(0) if r.source == "DryRun"]
+
+    assert len(dry) == 6
+    assert dry[0].level == LogLevel.INFO
+    assert "start" in dry[0].message.lower()
+    assert dry[-1].level == LogLevel.INFO
+    assert "summary" in dry[-1].message.lower()
+    assert all(r.context.get("run_id") == report.run_id for r in dry)
+    assert all(r.context.get("target") == "aiOpenPBRSurface" for r in dry)
+
+    by_material = {
+        r.context.get("material"): r
+        for r in dry if r.context.get("material")
+    }
+    assert set(by_material) == {"wood", "paint", "stone", "metal"}
+    assert by_material["wood"].level == LogLevel.INFO
+    assert by_material["paint"].level == LogLevel.WARN
+    assert by_material["stone"].level == LogLevel.ERROR
+    assert by_material["metal"].level == LogLevel.SKIP
+
+    warning = by_material["paint"]
+    assert "no_shading_engine" in warning.message
+    assert "paint" in warning.nodes
+    assert warning.context["status"] == STATUS_WARNING
+    blocked = by_material["stone"]
+    assert "sg_wiring_locked" in blocked.message
+    assert "stoneSG" in blocked.nodes
+    assert "stone" in blocked.nodes
+    assert blocked.context["status"] == STATUS_BLOCKED
+    skipped = by_material["metal"]
+    assert "already_target" in skipped.message
+    assert "metal" in skipped.nodes
+    assert skipped.context["status"] == STATUS_SKIPPED
+
+    summary = dry[-1]
+    assert summary.context["total"] == 4
+    assert summary.context["ready"] == 1
+    assert summary.context["warning"] == 1
+    assert summary.context["blocked"] == 1
+    assert summary.context["skipped"] == 1
+    assert any(r.source == "Other" and r.message == "before preview"
+               for r in log.poll(0))
+    assert scene.write_calls == []
+
+    second = _previewer(scene, logger=log).preview(["wood"], "aiOpenPBRSurface")
+    assert second.run_id != report.run_id
+    assert any(r.context.get("run_id") == second.run_id
+               for r in log.poll(0) if r.source == "DryRun")
+
+
+def test_dry_run_logs_respect_existing_logger_limit_and_history():
+    scene = _ready_scene("wood")
+    log = Logger(max_records=4)
+    log.info("old", source="Other")
+
+    report = _previewer(scene, logger=log).preview(
+        ["wood"], "aiOpenPBRSurface")
+
+    assert log.max_records == 4
+    records = log.poll(0)
+    assert len(records) == 4
+    assert any(r.source == "Other" and r.message == "old" for r in records)
+    assert any(r.source == "DryRun" and r.context.get("run_id") == report.run_id
+               for r in records)
+
+    log.info("new", source="Other")
+    records = log.poll(0)
+    assert len(records) == 4
+    assert not any(r.message == "old" for r in records)
+    assert any(r.message == "new" for r in records)
 
 
 def test_two_sgs_are_both_snapshotted():

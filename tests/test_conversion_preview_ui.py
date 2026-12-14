@@ -153,6 +153,116 @@ def test_panel_only_preselects_ready_and_enables_individual_warning_checks(qapp)
     panel.close()
 
 
+def test_panel_view_in_log_emits_exact_run_and_selected_material(qapp):
+    report = _report()
+    panel = ConversionPreviewPanel(report)
+    panel.setParent(qapp._test_holder)
+    received = []
+    panel.viewLogRequested.connect(
+        lambda run_id, material: received.append((run_id, material)))
+
+    panel.table.selectRow(panel.row_for("paint"))
+    assert panel.view_log_button.isEnabled()
+    panel.view_log_button.click()
+
+    assert received == [(report.run_id, "paint")]
+    panel.close()
+
+
+def test_preview_tab_does_not_duplicate_core_dry_run_summary(qapp, monkeypatch):
+    tab = _tab(qapp)
+    _select_target(tab, "aiOpenPBRSurface")
+    from core.conversion_preview import ConversionPreviewer
+    sample = _report()
+    monkeypatch.setattr(ConversionPreviewer, "_scene_signature", lambda self: {})
+    monkeypatch.setattr(ConversionPreviewer, "analyze_material",
+                        lambda self, material, target: sample.get(material))
+    tab._preview_conversion()
+    records = tab.log.poll(0)
+    dry = [r for r in records if r.source == "DryRun"]
+    assert [r.context["event"] for r in dry].count("summary") == 1
+    paint = [r for r in dry if r.context.get("material") == "paint"]
+    assert [r.context["code"] for r in paint] == [
+        "inversion_required", "alpha_luminance_shared"]
+    assert "file12" not in paint[0].nodes
+    assert "file12" in paint[1].nodes
+    assert "Review every material" in paint[1].message
+    assert not any(
+        r.source == "ConverterTab" and "Conversion preview:" in r.message
+        for r in records)
+    panel = tab.preview_panel
+    panel.close()
+
+
+def test_preview_tab_forwards_view_in_log_to_configured_handler(qapp, monkeypatch):
+    tab = _tab(qapp)
+    _select_target(tab, "aiOpenPBRSurface")
+    panel, _calls = _preview_tab(tab, monkeypatch)
+    received = []
+    tab.on_view_in_log = lambda run_id, material: received.append((run_id, material)) or True
+    panel.table.selectRow(panel.row_for("stone"))
+    panel.view_log_button.click()
+    assert received == [(tab.preview_report.run_id, "stone")]
+    panel.close()
+
+
+def test_main_window_view_in_log_drains_pending_records_and_selects_material(
+        qapp, monkeypatch):
+    from ui import log_panel
+    from ui import main_window as main_window_module
+
+    logger = Logger()
+    monkeypatch.setattr(main_window_module, "get_logger", lambda: logger)
+    window = main_window_module.MainWindow()
+    window.setParent(qapp._test_holder)
+    try:
+        tab = window.converter_tab
+        tab.current_materials = ["wood", "paint", "stone", "metal"]
+        _select_target(tab, "aiOpenPBRSurface")
+        report = _report()
+        monkeypatch.setattr(
+            tab.converter_obj, "preview_conversion",
+            lambda materials, target: report)
+        tab._preview_conversion()
+        panel = tab.preview_panel
+        viewer = window.log_tab.viewer
+        viewer.apply_preset("errors")
+        viewer.search_edit.setText("matches-nothing")
+        logger.info("DryRun start", source="DryRun", run_id=report.run_id,
+                    target=report.target, event="start")
+        logger.info("DryRun Ready: wood", source="DryRun",
+                    run_id=report.run_id, material="wood",
+                    target=report.target, event="material")
+        logger.warn("DryRun Warning: paint", source="DryRun",
+                    run_id=report.run_id, material="paint",
+                    target=report.target, event="material",
+                    nodes=("paint", "file12"))
+        logger.info("DryRun summary", source="DryRun", run_id=report.run_id,
+                    target=report.target, event="summary")
+        selects = []
+        monkeypatch.setattr(
+            log_panel.cmds, "select",
+            lambda *args, **kwargs: selects.append((args, kwargs)))
+
+        panel.table.selectRow(panel.row_for("paint"))
+        panel.view_log_button.click()
+
+        assert window.tab_widget.currentWidget() is window.log_tab_widget
+        assert viewer.source_combo.currentData() == "DryRun"
+        assert viewer.search_edit.text() == ""
+        current = viewer._record_at_table_index(viewer.table.currentIndex())
+        assert current is not None
+        assert current.context.get("run_id") == report.run_id
+        assert current.context.get("material") == "paint"
+        assert current.nodes == ("paint", "file12")
+        assert selects == []
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+        qapp.processEvents()
+
+
 def test_panel_shows_reasoning_issues_suggestion_and_unverified_notes(qapp):
     panel = ConversionPreviewPanel(_report())
     panel.setParent(qapp._test_holder)

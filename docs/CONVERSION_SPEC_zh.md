@@ -24,6 +24,21 @@
 | Redshift | `RedshiftStandardMaterial` | `_rsStdMat` |
 | V-Ray | `VRayMtl` | `_vray` |
 
+## 转换预检与日志定位
+
+**Preview Conversion** 只读取场景，不加载插件、不创建节点、不改变选择，也不创建撤销块。**Convert Selected** 在执行前逐项复核所选材质。仍可通过 **Convert All Materials** 直接转换。
+
+| 预检状态 | 日志级别 | 转换方式 |
+|---|---|---|
+| Ready | INFO | 默认勾选 |
+| Warning | WARN | 查看风险后手动勾选 |
+| Blocked | ERROR | 修复问题后重新预检 |
+| Skipped | SKIP | 已是目标材质类型 |
+
+每次预检由核心模块向 `DryRun` 来源写入一条开始记录和一条汇总。每个材质只统计一次，状态记录包含首个问题。其余问题逐条记录，各自保留严重级别和关联节点。汇总分别统计各状态的材质数和问题数。
+
+**View in Log** 同时匹配预检批次 `run_id` 和材质名 `material`，多次预检同一材质也能定位到对应批次。历史记录沿用当前会话的日志容量限制。只有主动从右键菜单选择节点时，才会改变 Maya 中的选择。
+
 ---
 
 ## 一、主材质属性

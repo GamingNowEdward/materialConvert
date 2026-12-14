@@ -28,6 +28,7 @@ class ConverterTab:
         self.preview_btn = None
         self.preview_report = None
         self.preview_panel = None
+        self.on_view_in_log = None
         self.guard = OperationGuard(logger=self.log, source=_SOURCE)
         self._busy_widgets = []
 
@@ -209,20 +210,28 @@ class ConverterTab:
             return
         self._close_preview_panel()
         self.preview_report = report
-        summary = report.summary()
-        self.log.info(
-            f"Conversion preview: {summary['ready']} ready, "
-            f"{summary['warning']} warning, {summary['blocked']} blocked, "
-            f"{summary['skipped']} skipped; {summary['issues']} issue(s)",
-            source=_SOURCE,
-        )
         panel = ConversionPreviewPanel(report, self._preview_layout.parentWidget())
         panel.executeRequested.connect(self._execute_preview_selection)
+        panel.viewLogRequested.connect(self._on_view_log_requested)
         self.preview_panel = panel
         self._preview_layout.addWidget(panel)
         self._busy_widgets.append(panel)
         if "scene_name" in report.scene_signature:
             self._scene_timer.start(1000)
+
+    def _on_view_log_requested(self, run_id, material):
+        callback = self.on_view_in_log
+        if callback is None:
+            self.log.debug(
+                "No log navigation handler is configured for preview logs.",
+                source=_SOURCE)
+            return None
+        try:
+            return callback(run_id, material)
+        except Exception as exc:
+            self.log.warn(
+                f"Failed to open preview run in Log: {exc}", source=_SOURCE)
+            return None
 
     def _check_preview_scene(self):
         report = self.preview_report

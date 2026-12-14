@@ -167,6 +167,9 @@ concrete-45_s050-g025.jpg   -> 需要同时处理 s050 和 g025
 ![Log 页](images/log_tab.webp)
 
 - 全局结构化日志查看器，支持按级别、来源和文本过滤
+- 在 **Conversion Preview** 中点选材质行，点击 **View in Log**。Log 页会清空搜索框，切换到 **Dry Run** 视图并高亮该材质在本次预检中的第一条记录。勾选框只控制哪些材质参与转换。
+- 在 **View** 中选择 **Dry Run**，或在 **Source** 中选择 `DryRun`，可查看当前会话仍保留的历史预检。若记录已清空或超出日志容量，请重新点击 **Preview Conversion**。
+- 跳转不会改变 Maya 中的选择。要定位某个问题涉及的节点，右键点击对应日志，选择 **Select Node**。
 - 面板顶部提供 Config Validation，可在 Maya 中校验全部 JSON 配置的拼写（材质 / `bumpNormal.json` / `colorCorrection.json`）
 - 创建临时节点校验 `node_type` 与每个映射属性（含 prerequisites、invert 与 displacement），结束后自动清理
 - 未安装插件的渲染器尽可能自动加载，加载失败则整组跳过（绝不误报为拼写错误）
