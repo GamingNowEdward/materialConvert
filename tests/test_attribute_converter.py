@@ -1,7 +1,9 @@
-from core.config_loader import ConfigLoader
-from core.converters import attribute as attribute_module
-from core.converters.attribute import AttributeConverter
-from core.logger import LogLevel, Logger
+import pytest
+
+from material_convert.core.config_loader import ConfigLoader, MaterialConfig
+from material_convert.core.converters import attribute as attribute_module
+from material_convert.core.converters.attribute import AttributeConverter
+from material_convert.core.logger import LogLevel, Logger
 
 
 class FakeUtils:
@@ -26,7 +28,7 @@ class FakeUtils:
 
 class FakeCC:
     def transfer(self, *args, **kwargs):
-        from core.results import TransferOutcome
+        from material_convert.core.results import TransferOutcome
 
         return TransferOutcome()
 
@@ -159,44 +161,90 @@ def test_transfer_missing_target_plug(monkeypatch):
     assert "does not exist" in warns[0].message
 
 
-def test_fix_vray_emission_triggers(monkeypatch):
-    loader = ConfigLoader()
+@pytest.mark.parametrize("color,expected", [
+    ({"value": (1, 0, 0)}, 1),
+    ({"value": (0, 0, 0)}, 0),
+    ({"connection": {"node": "light", "plug": "light.outColor"}}, 1),
+])
+def test_folded_source_sets_explicit_target_weight(monkeypatch, color, expected):
     conv = _conv()
-    src = loader.get_material_config("VRayMtl")
-    target = loader.get_material_config("RedshiftMaterial")
-    attr_info = {"illumColor": {"value": (1, 0, 0), "connection": None,
-                                "plug": "m.illumColor"}}
-    calls = []
+    source = conv.config.get_material_config("VRayMtl")
+    target = conv.config.get_material_config("RedshiftMaterial")
+    writes = {}
+    monkeypatch.setattr(attribute_module.cmds, "objExists", lambda plug: True)
     monkeypatch.setattr(attribute_module.cmds, "setAttr",
-                        lambda plug, v: calls.append((plug, v)))
-    conv._fix_vray_emission(attr_info, src, "mat1", target)
-    assert calls == [("mat1.emission_weight", 1)]
+                        lambda plug, *v: writes.update({plug: v}))
+    result = conv.transfer_all("mat1", source, target, target.renderer,
+                               {"illumColor": color}, {})
+    assert result.ok and not result.issues
+    assert writes["mat1.emission_weight"] == (expected,)
 
 
-def test_fix_vray_emission_skips_when_source_has_weight(monkeypatch):
-    loader = ConfigLoader()
+@pytest.mark.parametrize("source_mode,target_mode,expected_color,expected_weight", [
+    ("split", "split", (1, 0.4, 0.2), (0.5,)),
+    ("split", "folded", (0.5, 0.2, 0.1), None),
+    ("folded", "split", (1, 0.4, 0.2), (1,)),
+    ("folded", "folded", (1, 0.4, 0.2), None),
+    ("folded", "weight_only", None, None),
+    ("split", "unmapped", (1, 0.4, 0.2), None),
+    ("unmapped", "split", (1, 0.4, 0.2), None),
+])
+def test_coat_weight_depends_on_config_not_renderer_or_empty_plug(
+        monkeypatch, source_mode, target_mode, expected_color, expected_weight):
+    def material(name, mode):
+        return MaterialConfig({
+            "material": {"node_type": name, "renderer": "fictional",
+                         "fold_weight": ["coatColor"] if mode == "folded" else []},
+            "coat": {"coatColor": "varnish" if mode != "weight_only" else "",
+                     "coatWeight": "amount" if mode in ("split", "weight_only") else ""},
+        }, name + ".json")
+
     conv = _conv()
-    src = loader.get_material_config("aiStandardSurface")
-    target = loader.get_material_config("RedshiftMaterial")
-    calls = []
+    src = material("PaintA", source_mode)
+    dst = material("PaintB", target_mode)
+    writes = {}
+    monkeypatch.setattr(attribute_module.cmds, "objExists", lambda plug: True)
+    monkeypatch.setattr(attribute_module.cmds, "getAttr", lambda *a, **kw: "float")
     monkeypatch.setattr(attribute_module.cmds, "setAttr",
-                        lambda plug, v: calls.append((plug, v)))
-    conv._fix_vray_emission({}, src, "mat1", target)
-    assert calls == []
+                        lambda plug, *v: writes.update({plug: v}))
+    data = {"varnish": {"value": (1, 0.4, 0.2)}}
+    if source_mode == "split":
+        data["amount"] = {"value": 0.5}
+    report = conv.transfer_all("dest", src, dst, dst.renderer, data, {})
+    assert report.ok and not report.issues
+    assert writes.get("dest.varnish") == expected_color
+    assert writes.get("dest.amount") == expected_weight
 
 
-def test_fix_vray_emission_black_without_connection_skips(monkeypatch):
-    loader = ConfigLoader()
-    conv = _conv()
-    src = loader.get_material_config("VRayMtl")
-    target = loader.get_material_config("RedshiftMaterial")
-    attr_info = {"illumColor": {"value": (0, 0, 0), "connection": None,
-                                "plug": "m.illumColor"}}
-    calls = []
-    monkeypatch.setattr(attribute_module.cmds, "setAttr",
-                        lambda plug, v: calls.append((plug, v)))
-    conv._fix_vray_emission(attr_info, src, "mat1", target)
-    assert calls == []
+@pytest.mark.parametrize("fail", [False, True])
+def test_derived_weight_respects_target_prerequisite(monkeypatch, fail):
+    source = MaterialConfig({
+        "material": {"fold_weight": ["coatColor"]},
+        "coat": {"coatColor": "varnish"},
+    }, "PaintA.json")
+    target = MaterialConfig({
+        "coat": {"coatColor": "varnish", "coatWeight": "amount",
+                 "prerequisites": {"coatWeight": {"attribute": "enabled", "value": 1}}},
+    }, "PaintB.json")
+    writes = []
+
+    def write(plug, *values):
+        writes.append((plug, values))
+        if fail and plug == "dest.enabled":
+            raise RuntimeError("locked")
+
+    monkeypatch.setattr(attribute_module.cmds, "objExists", lambda plug: True)
+    monkeypatch.setattr(attribute_module.cmds, "getAttr", lambda *a, **kw: "float")
+    monkeypatch.setattr(attribute_module.cmds, "setAttr", write)
+    report = _conv().transfer_all("dest", source, target, "fictional",
+                                  {"varnish": {"value": (1, 0, 0)}}, {})
+    assert ("dest.enabled", (1,)) in writes
+    if fail:
+        assert report.critical and "coatWeight" in report.critical[0]
+        assert all(plug != "dest.amount" for plug, _ in writes)
+    else:
+        assert report.ok and not report.issues
+        assert writes.index(("dest.enabled", (1,))) < writes.index(("dest.amount", (1,)))
 
 
 def test_transfer_scalar_invert(monkeypatch):
@@ -416,3 +464,107 @@ def test_apply_alpha_luminance_exception_is_a_warning_issue(monkeypatch):
     assert issues == ["alphaIsLuminance fix failed: alpha boom"]
     warns = [r for r in log.poll(0) if r.level == LogLevel.WARN]
     assert any("alpha boom" in r.message for r in warns)
+
+
+# Weighted source -> VRayMtl emission fold
+
+@pytest.fixture
+def vray_emission(monkeypatch):
+    conv = _conv()
+    source = conv.config.get_material_config("aiStandardSurface")
+    target = conv.config.get_material_config("VRayMtl")
+    cmds = attribute_module.cmds
+    writes, outputs, deleted = {}, [], []
+    monkeypatch.setattr(cmds, "objExists", lambda plug: True)
+    monkeypatch.setattr(cmds, "shadingNode", lambda kind, **kw: "mul" if kind == "multiplyDivide" else None)
+    monkeypatch.setattr(cmds, "setAttr", lambda plug, *values: writes.update({plug: values}))
+    monkeypatch.setattr(cmds, "delete", deleted.append)
+    monkeypatch.setattr(cmds, "connectAttr", lambda src, dst, force: outputs.append((src, dst)))
+    monkeypatch.setattr(cmds, "listConnections", lambda plug, **kw: [
+        src for _, src, dst in conv.utils.calls if dst == plug])
+
+    def transfer(color, weight, cc_cache=None):
+        data = {"emissionColor": color}
+        if weight is not None:
+            data["emission"] = weight
+        return conv.transfer_all("mat1", source, target, "vray", data, cc_cache or {})
+
+    return transfer, conv, writes, outputs, deleted
+
+
+def _connected(plug):
+    return {"connection": {"node": plug.split(".")[0], "plug": plug}}
+
+
+@pytest.mark.parametrize("weight", [0, 0.25, 1, 2.5])
+def test_weighted_vray_static_emission(vray_emission, weight):
+    transfer, _, writes, outputs, _ = vray_emission
+    rgb = (0.4, 0.6, 0.8)
+    report = transfer({"value": rgb}, {"value": weight})
+    assert report.ok and not report.issues
+    assert writes == {"mat1.illumColor": tuple(x * weight for x in rgb)}
+    assert not outputs
+
+
+@pytest.mark.parametrize("weight", [0, 0.5, 1])
+def test_weighted_vray_emission_texture(vray_emission, weight):
+    transfer, conv, writes, outputs, _ = vray_emission
+    report = transfer(_connected("file1.outColor"), {"value": weight})
+    assert report.ok and not report.issues
+    if weight == 0:
+        assert writes == {"mat1.illumColor": (0, 0, 0)}
+        assert not outputs and not conv.utils.calls
+    elif weight == 1:
+        assert conv.utils.calls == [("smart_connect", "file1.outColor", "mat1.illumColor")]
+        assert not writes and not outputs
+    else:
+        assert conv.utils.calls == [("smart_connect", "file1.outColor", "mul.input1")]
+        assert writes == {"mul.input2": (0.5, 0.5, 0.5)}
+        assert outputs == [("mul.output", "mat1.illumColor")]
+
+
+def test_dynamic_weight_uses_all_channels_and_preserves_converted_cc(vray_emission, monkeypatch):
+    from material_convert.core.results import TransferOutcome
+    transfer, conv, writes, outputs, _ = vray_emission
+    calls = []
+
+    def convert_cc(entry, target, renderer):
+        calls.append((entry, target, renderer))
+        return TransferOutcome()
+
+    monkeypatch.setattr(conv.cc_converter, "transfer", convert_cc)
+    entry = {"cc_node_name": "cc1"}
+    report = transfer(_connected("cc1.outColor"), _connected("remap.outValue"),
+                      {"emissionColor": entry})
+    assert report.ok and not report.issues
+    assert calls == [(entry, "mul.input1", "vray")]
+    assert conv.utils.calls == [("smart_connect", "remap.outValue", "mul.input2X")]
+    assert outputs == [("remap.outValue", "mul.input2Y"), ("remap.outValue", "mul.input2Z"),
+                       ("mul.output", "mat1.illumColor")]
+    assert not writes
+
+
+@pytest.mark.parametrize("weight", [None, {"value": None}, {"value": float("nan")},
+                                     {"value": float("inf")}, {"value": "bad"}])
+def test_invalid_weight_warns_and_falls_back_to_black(vray_emission, weight):
+    transfer, conv, writes, outputs, _ = vray_emission
+    report = transfer({"value": (1, 1, 1)}, weight)
+    assert report.issues and not outputs
+    assert writes == {"mat1.illumColor": (0, 0, 0)}
+    assert any(r.level == LogLevel.WARN and "emissionWeight" in r.message
+               for r in conv.log.poll(0))
+
+
+@pytest.mark.parametrize("fail_on", ["shadingNode", "connectAttr"])
+def test_emission_helper_failure_cleans_up_and_stays_dark(vray_emission, monkeypatch, fail_on):
+    transfer, _, writes, outputs, deleted = vray_emission
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("node boom")
+
+    monkeypatch.setattr(attribute_module.cmds, fail_on, fail)
+    report = transfer(_connected("file1.outColor"), {"value": 0.5})
+    assert any("node boom" in issue for issue in report.issues)
+    assert writes["mat1.illumColor"] == (0, 0, 0)
+    assert deleted == (["mul"] if fail_on == "connectAttr" else [])
+    assert not outputs

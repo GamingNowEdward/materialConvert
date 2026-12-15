@@ -72,7 +72,7 @@ class PerfBaseline(support.MayaTestCase):
             use_full_chain=False,
         )
 
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         counter = CallCounter()
         originals = counter.install(cmds)
@@ -105,7 +105,7 @@ class PerfBaseline(support.MayaTestCase):
             for index in range(5)
         ]
 
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         counter = CallCounter()
         originals = counter.install(cmds)
@@ -124,8 +124,8 @@ class PerfBaseline(support.MayaTestCase):
               % (elapsed, counter.total, counter.calls))
 
     def test_scanner_alias_baseline(self):
-        from core.logger import Logger
-        from core.texture_scanner import TextureScanner
+        from material_convert.core.logger import Logger
+        from material_convert.core.texture_scanner import TextureScanner
 
         scanner = TextureScanner(logger=Logger())
         stems = []

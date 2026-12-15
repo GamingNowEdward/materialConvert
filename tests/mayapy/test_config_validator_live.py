@@ -21,8 +21,8 @@ class ConfigValidatorLive(support.MayaTestCase):
         cls.loader = support.make_loader()
 
     def test_validate_all_reports_no_errors_or_warnings(self):
-        from core.config_validator import ConfigValidator
-        from core.logger import LogLevel
+        from material_convert.core.config_validator import ConfigValidator
+        from material_convert.core.logger import LogLevel
 
         unavailable = [c.node_type for c in support.unavailable_material_configs(self.loader)]
         if unavailable:

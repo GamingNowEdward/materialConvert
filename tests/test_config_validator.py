@@ -1,6 +1,6 @@
-from core.config_loader import ConfigLoader
-from core.config_validator import ConfigValidator
-from core.logger import LogLevel, Logger
+from material_convert.core.config_loader import ConfigLoader
+from material_convert.core.config_validator import ConfigValidator
+from material_convert.core.logger import LogLevel, Logger
 
 
 def make_fake_cmds(plugin_loaded=False, plugin_error=None,

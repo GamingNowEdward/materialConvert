@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from core.filename_match import quality_info, quality_key
-from core.texture_model import NEW_GROUP, TextureScanModel
-from core.texture_scanner import TextureScanner
+from material_convert.core.filename_match import quality_info, quality_key
+from material_convert.core.texture_model import NEW_GROUP, TextureScanModel
+from material_convert.core.texture_scanner import TextureScanner
 
 
 def _write(root, relative):

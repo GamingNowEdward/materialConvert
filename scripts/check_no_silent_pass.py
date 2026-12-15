@@ -89,7 +89,7 @@ def check_python_file(path):
 def main():
     failed = False
     for base in ("core", "ui"):
-        for path in sorted((ROOT / base).rglob("*.py")):
+        for path in sorted((ROOT / "material_convert" / base).rglob("*.py")):
             if "__pycache__" in path.parts:
                 continue
             for problem in check_python_file(path):

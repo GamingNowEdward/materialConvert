@@ -91,6 +91,8 @@
 
 ### 1.3 值传递规则
 
+- **V-Ray 自发光**按 `illumColor = emissionColor × emissionWeight` 转换。固定权重为 0 时，即使原颜色有贴图也输出黑色。权重为 1 时保留颜色输入。其他常量直接相乘。权重由接线驱动或贴图需要缩放时，在目标侧使用 `multiplyDivide`。转回时保留实际发光效果，仅凭合成后的颜色无法还原原始颜色、独立权重或已关闭的贴图。
+- **V-Ray SSS** 可转换颜色和权重。`VRayMtl` 未映射 `subsurfaceRadius` 和 `subsurfaceScale`，从 V-Ray 转出时这两项使用目标默认值。即使 SSS 关闭，预检和转换日志也会提示这一限制。SSS 权重非零、权重有接线或未映射的半径或缩放参数有接线时，日志会标出对应材质并警告。转换器不会另外创建 FastSSS 材质。
 - **纹理连接**：通过 `_smart_connect()` 迁移，先尝试直连，失败则依次回退到 `outColor`、`outAlpha`，解决类型不兼容
 - **Alpha Is Luminance** 仅在材质转换成功后执行。有 SG 时，须先完成全部 SG 接线。工具按目标配置的**实际属性名**扫描目标材质所有连接，并**递归追踪上游**（穿越 CC/ramp/layeredTexture/bump 等中间节点），若发现链条中使用 `outAlpha` 输出，自动开启源纹理节点的 `alphaIsLuminance`（Redshift 跳过；opacity 透明度通道豁免，避免误开真实 alpha 贴图）。**非 opacity 通道**命中时会在结果 `issues` 中记录一条提示（开启会改变贴图语义，必须让用户可见）
 - **数值**：直接复制（float/int）；**非有限值**（NaN / Inf）拒写并记入 `issues`（Maya 会静默接受 NaN，导致黑斑/渲染伪影）；若目标属性为 `float3`/`double3`（如 Arnold `opacity`/`subsurfaceRadius`、V-Ray `opacityMap`、Redshift `ms_radius`），自动广播为 (v, v, v)
@@ -145,6 +147,36 @@
 
 ---
 
+### 1.6 权重与通道规则
+
+预检和实际转换共用 `material` 下的两个可选字段。以下内容摘自 `config/material/VRayMtl.json`。
+
+```json
+{
+  "fold_weight": ["emissionColor"],
+  "limitations": [
+    {
+      "channel": "subsurface",
+      "attributes": ["subsurfaceRadius", "subsurfaceScale"],
+      "active_when": "subsurfaceWeight",
+      "message": "Limited SSS support. Review scattering settings."
+    }
+  ]
+}
+```
+
+`fold_weight` 填写通用颜色属性名。每项必须在 `common.json` 的 `color_weight_pairs` 中有唯一的配对权重。材质需要映射颜色，权重留空。仅将映射留空不会启用合并。
+
+| 源材质 | 目标材质 | 转换方式 |
+|---|---|---|
+| 颜色和权重分开 | 合并 | 按第 1.3 节的规则计算颜色与权重的乘积 |
+| 合并 | 颜色和权重分开 | 传递颜色。静态纯黑设权重为 0，非黑色或有接线时设为 1 |
+| 两端表示方式相同 | 与源相同 | 直接传递已映射的输入 |
+
+`limitations` 的每项对应一个通用通道组。用 `attributes` 列出缺少的参数，用 `active_when` 指定判断是否启用的已映射属性。只报告两端映射有差异的参数。日志包含转换方向、受影响的参数和配置中的 `message`。关闭时每批记录一次提示。启用、有驱动或即将丢失的参数有接线时，按材质警告。配置校验会指出未知引用、重复声明和相互冲突的映射。
+
+---
+
 ## 二、凹凸/法线转换
 
 ### 2.1 转换流程
@@ -182,6 +214,8 @@
 - `nrm_Material` → Arnold normal → `nrm_Material_aiNrm`
 
 ### 2.6 跨渲染器 Bump 识别
+
+预检与转换共用只读采集逻辑，按实际连接的节点类型选择配置，共用同一节点类型时再按当前模式区分凹凸和法线。强度会写入预检快照，包括零值。若强度无法读取，预检会记录 `normal_scale_unreadable` 警告并关联源节点。若执行前强度变化或变得不可读，请检查被跳过的材质并重新预检。
 
 转换器可识别**所有**渲染器的 bump/normal 节点，不限于源材质类型。连接在 Arnold 材质上的 Maya `bump2d` 节点会被正确识别，并用 Maya 配置读取属性。
 
@@ -369,7 +403,7 @@ UI 支持同时批量转换多个材质：
 4. 其余材质依次转换
 5. 转换完成后自动选中新创建的材质
 
-**结果语义**（见 `core/results.py`）：每个材质产出一个 `ConversionResult`
+**结果语义**（见 `material_convert/core/results.py`）：每个材质产出一个 `ConversionResult`
 （`created` / `converted` / `wired` / `total_sgs` / `skipped` / `reason`）。
 **所有** SG 接线均失败的转换计为失败（而非静默成功）——因为场景仍在使用旧材质。
 **SG 接线快照不完整**（任一槽读取失败）时，在改接**之前**即中止：`reason` 设为

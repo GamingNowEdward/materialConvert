@@ -4,9 +4,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 
-from core.logger import DEFAULT_MAX_RECORDS, LogLevel, LogRecord
-from ui import QtCore, QtWidgets
-from ui.log_panel import LogFilterProxy, LogModel
+from material_convert.core.logger import DEFAULT_MAX_RECORDS, LogLevel, LogRecord
+from material_convert.ui import QtCore, QtWidgets
+from material_convert.ui.log_panel import LogFilterProxy, LogModel
 
 
 @pytest.fixture(scope="module")
@@ -72,7 +72,7 @@ def test_model_default_matches_logger_limit(app):
 
 
 def test_model_polling_after_logger_rollover(app):
-    from core.logger import Logger
+    from material_convert.core.logger import Logger
 
     logger = Logger(max_records=3)
     model = LogModel(max_records=3)
@@ -94,7 +94,7 @@ def test_model_polling_after_logger_rollover(app):
     assert len(messages) == len(set(messages))
 
 def test_model_mirrors_logger_with_critical_eviction(app):
-    from core.logger import Logger
+    from material_convert.core.logger import Logger
 
     logger = Logger(max_records=3)
     model = LogModel(max_records=3)
@@ -172,8 +172,8 @@ def test_proxy_maps_filtered_row_to_source_record(app):
 
 
 def test_log_viewer_select_nodes_calls_cmds_select(app, monkeypatch):
-    from core.logger import Logger
-    from ui import log_panel
+    from material_convert.core.logger import Logger
+    from material_convert.ui import log_panel
 
     viewer = log_panel.LogViewer(Logger())
     calls = []
@@ -190,8 +190,8 @@ def test_log_viewer_select_nodes_calls_cmds_select(app, monkeypatch):
 
 
 def test_log_viewer_focus_dry_run_drains_resets_filters_and_keeps_nodes(app, monkeypatch):
-    from core.logger import Logger
-    from ui import log_panel
+    from material_convert.core.logger import Logger
+    from material_convert.ui import log_panel
 
     logger = Logger(max_records=100)
     logger.info("unrelated old", source="Other")
@@ -271,8 +271,8 @@ def test_log_viewer_focus_dry_run_drains_resets_filters_and_keeps_nodes(app, mon
 
 
 def test_log_viewer_dry_run_source_preset_filters_source(app):
-    from core.logger import Logger
-    from ui import log_panel
+    from material_convert.core.logger import Logger
+    from material_convert.ui import log_panel
 
     logger = Logger()
     logger.info("ordinary", source="ConverterTab")
@@ -289,7 +289,7 @@ def test_log_viewer_dry_run_source_preset_filters_source(app):
 
 
 def test_model_mirror_preserves_nodes_after_drain(app):
-    from core.logger import Logger
+    from material_convert.core.logger import Logger
 
     logger = Logger(max_records=3)
     model = LogModel(max_records=3)

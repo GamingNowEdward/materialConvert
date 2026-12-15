@@ -33,8 +33,8 @@ class MaterialBuilderLive(support.MayaTestCase):
         for cfg in self.configs:
             with self.subTest(material=cfg.node_type):
                 cmds.file(new=True, force=True)
-                from core.builder_context import BuilderContext
-                from core.material_builder import MaterialBuilder
+                from material_convert.core.builder_context import BuilderContext
+                from material_convert.core.material_builder import MaterialBuilder
                 ctx = BuilderContext(config_loader=self.loader)
                 mat = MaterialBuilder(ctx, config=self.loader).build(
                     cfg.node_type, "bld", self._paths_for(cfg),
@@ -140,8 +140,8 @@ class MaterialBuilderLive(support.MayaTestCase):
         if self.loader.get_material_config("aiStandardSurface") is None:
             self.skipTest("arnold config missing")
         cmds.file(new=True, force=True)
-        from core.builder_context import BuilderContext
-        from core.material_builder import MaterialBuilder
+        from material_convert.core.builder_context import BuilderContext
+        from material_convert.core.material_builder import MaterialBuilder
 
         ctx = BuilderContext(config_loader=self.loader)
         mat = MaterialBuilder(ctx, config=self.loader).build(

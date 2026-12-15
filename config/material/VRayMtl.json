@@ -2,6 +2,15 @@
   "material": {
     "node_type": "VRayMtl",
     "plugin": "vrayformaya",
+    "fold_weight": ["emissionColor"],
+    "limitations": [
+      {
+        "channel": "subsurface",
+        "attributes": ["subsurfaceRadius", "subsurfaceScale"],
+        "active_when": "subsurfaceWeight",
+        "message": "Limited SSS support. Review scattering settings."
+      }
+    ],
     "prerequisites": {
       "roughness_mode": {
         "attribute": "useRoughness",

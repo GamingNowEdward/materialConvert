@@ -6,10 +6,10 @@ converter must carry the source space into the target and report targets that
 cannot express it.
 """
 
-from core.config_loader import ConfigLoader
-from core.converters import bump as bump_module
-from core.converters.bump import BumpConverter
-from core.logger import Logger
+from material_convert.core.config_loader import ConfigLoader
+from material_convert.core.converters import bump as bump_module
+from material_convert.core.converters.bump import BumpConverter
+from material_convert.core.logger import Logger
 
 
 class FakeUtils:

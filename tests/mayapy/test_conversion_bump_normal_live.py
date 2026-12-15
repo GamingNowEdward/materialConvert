@@ -36,7 +36,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
         self.assertGreater(checked, 0)
 
     def _check(self, src, tgt, is_normal):
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mode = "normal" if is_normal else "bump"
@@ -76,7 +76,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
         if self.loader.get_material_config("aiStandardSurface") is None:
             self.skipTest("arnold config missing")
 
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cases = (
             ("RedshiftMaterial", "inputType", "node"),
@@ -113,7 +113,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
             self.skipTest("redshift4maya not available")
         if not support.is_plugin_loaded("vrayformaya"):
             self.skipTest("vrayformaya not available")
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         src_cfg = self.loader.get_material_config("RedshiftMaterial")
@@ -138,7 +138,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
             self.skipTest("redshift4maya not available")
         if not support.is_plugin_loaded("mtoa"):
             self.skipTest("mtoa not available")
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         src_cfg = self.loader.get_material_config("RedshiftMaterial")
@@ -188,7 +188,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
 
     def test_legacy_normal_map_converts_to_arnold(self):
         self._require_legacy_renderers()
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         tex = "C:/tex/legacy_nrm.png"
@@ -215,7 +215,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
             self.skipTest("redshift4maya not available")
         if not support.is_plugin_loaded("vrayformaya"):
             self.skipTest("vrayformaya not available")
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         tex = "C:/tex/legacy_nrm.png"
@@ -239,7 +239,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
 
     def test_legacy_normal_map_reuses_existing_p2d(self):
         self._require_legacy_renderers()
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mat, nm, p2d = self._build_legacy_normal_source(
@@ -257,7 +257,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
 
     def test_legacy_normal_map_creates_p2d_when_absent(self):
         self._require_legacy_renderers()
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mat, nm, _ = self._build_legacy_normal_source(tex_path="C:/tex/legacy_nrm.png")
@@ -271,7 +271,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
 
     def test_legacy_normal_map_empty_path_is_skipped(self):
         self._require_legacy_renderers()
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mat, nm, _ = self._build_legacy_normal_source(tex_path=None)
@@ -289,7 +289,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
     def test_legacy_normal_map_same_renderer_reconnect(self):
         if not support.is_plugin_loaded("redshift4maya"):
             self.skipTest("redshift4maya not available")
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mat, nm, _ = self._build_legacy_normal_source(tex_path="C:/tex/legacy_nrm.png")
@@ -303,7 +303,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
 
     def test_legacy_normal_map_does_not_duplicate_file(self):
         self._require_legacy_renderers()
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mat, nm, _ = self._build_legacy_normal_source(tex_path="C:/tex/legacy_nrm.png")
@@ -317,8 +317,8 @@ class BumpNormalConversionLive(support.MayaTestCase):
 
     def test_legacy_materialization_failure_fails_conversion(self):
         self._require_legacy_renderers()
-        from core.converter import MaterialConverter
-        from core.converters.bump import BumpConverter
+        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.converters.bump import BumpConverter
 
         cmds.file(new=True, force=True)
         mat, nm, _ = self._build_legacy_normal_source(tex_path="C:/tex/legacy_nrm.png")
@@ -339,7 +339,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
 
     def test_legacy_p2d_connection_failure_fails_conversion(self):
         self._require_legacy_renderers()
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mat, nm, _ = self._build_legacy_normal_source(tex_path="C:/tex/legacy_nrm.png")
@@ -365,8 +365,8 @@ class BumpNormalConversionLive(support.MayaTestCase):
     def test_legacy_p2d_creation_failure_fails_conversion(self):
         """Regression guard: a failed P2D creation is critical, never a success."""
         self._require_legacy_renderers()
-        from core.converter import MaterialConverter
-        from core.converters.bump import BumpConverter
+        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.converters.bump import BumpConverter
 
         cmds.file(new=True, force=True)
         mat, nm, _ = self._build_legacy_normal_source(tex_path="C:/tex/legacy_nrm.png")
@@ -387,7 +387,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
     def test_legacy_partial_uv_failure_is_repaired_on_retry(self):
         """Regression guard: a failed artefact is repaired on retry, not recreated."""
         self._require_legacy_renderers()
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mat, nm, _ = self._build_legacy_normal_source(tex_path="C:/tex/legacy_nrm.png")
@@ -421,7 +421,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
     def test_legacy_manual_file_with_same_name_is_not_reused(self):
         """Regression guard: a manual file with the same name/path but no UV chain is not reused."""
         self._require_legacy_renderers()
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mat, nm, _ = self._build_legacy_normal_source(tex_path="C:/tex/legacy_nrm.png")
@@ -441,7 +441,7 @@ class BumpNormalConversionLive(support.MayaTestCase):
     def test_legacy_reused_file_is_tagged_with_its_source(self):
         """A materialized artefact carries an origin tag, so reuse never guesses by name."""
         self._require_legacy_renderers()
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mat, nm, _ = self._build_legacy_normal_source(tex_path="C:/tex/legacy_nrm.png")

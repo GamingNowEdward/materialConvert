@@ -91,6 +91,8 @@ These universal attributes are **not** processed in the main transfer loop — t
 
 ### 1.3 Value Transfer Rules
 
+- **V-Ray emission** uses `illumColor = emissionColor × emissionWeight`. A constant zero weight produces black even with a texture. A weight of one preserves the color input. Other static values are multiplied directly. A driven weight or a texture with a fractional weight uses a target-side `multiplyDivide`. Converting back preserves effective emission, but the original separate factors and any muted texture cannot be recovered from the color alone.
+- **V-Ray SSS** transfers color and weight. The `VRayMtl` mapping omits `subsurfaceRadius` and `subsurfaceScale`, so conversions from V-Ray use the target defaults. Preview and conversion log this limitation even when scattering is off. An active or driven SSS weight or a connected unmapped radius or scale triggers a material warning. The converter does not create a separate FastSSS material.
 - **Texture connections**: Migrated via `_smart_connect()` — tries direct connection first, falls back to `outColor` then `outAlpha` for type incompatibility
 - **Alpha Is Luminance** runs only after successful conversion, including any required SG rewiring. It scans target material connections using the **actual attribute names** from the target config and **recursively traces upstream** (through intermediate nodes like CC/ramp/layeredTexture/bump); if an `outAlpha` output is found in the chain, automatically enables `alphaIsLuminance` on the source texture node (skipped for Redshift; `opacity` channel is exempt to avoid enabling luminance on genuine alpha maps). A **non-opacity** channel hit records an `issue`, since enabling it changes the texture's semantics and must stay visible
 - **Numeric values**: Copied directly (float/int); **non-finite** values (NaN / Inf) are refused and recorded as an `issue` (Maya accepts NaN silently, producing render artefacts); if the target attribute is `float3`/`double3` (e.g., Arnold `opacity`/`subsurfaceRadius`, V-Ray `opacityMap`, Redshift `ms_radius`), the value is broadcast to all three channels `(v, v, v)`
@@ -150,6 +152,36 @@ On the **source material** side, glossiness→roughness inversion is declared vi
 
 ---
 
+### 1.6 Weight and channel rules
+
+Preview and conversion read the same optional fields under `material`. The following excerpt comes from `config/material/VRayMtl.json`.
+
+```json
+{
+  "fold_weight": ["emissionColor"],
+  "limitations": [
+    {
+      "channel": "subsurface",
+      "attributes": ["subsurfaceRadius", "subsurfaceScale"],
+      "active_when": "subsurfaceWeight",
+      "message": "Limited SSS support. Review scattering settings."
+    }
+  ]
+}
+```
+
+`fold_weight` lists common color keys. Each needs a unique partner in `common.json` → `color_weight_pairs`. Map the color and leave the weight unmapped. An empty mapping alone never enables folding.
+
+| Source | Target | Transfer |
+|---|---|---|
+| Separate | Folded | Multiply the color by its weight as described in §1.3 |
+| Folded | Separate | Copy the color. Set weight to 0 for a constant black color and 1 for a connected or nonblack color |
+| Both use the same representation | Same as source | Transfer mapped inputs directly |
+
+Each `limitations` entry names one common channel group. List only missing controls in `attributes` and a mapped control in `active_when`. Only differences between the two materials are reported. The log includes the direction, affected controls and configured `message`. Inactive limits produce one informational note per batch. Active or driven controls and connected inputs that would be lost produce a material warning. The schema rejects unknown references, duplicate declarations and contradictory mappings.
+
+---
+
 ## 2. Bump/Normal Conversion
 
 ### 2.1 Conversion Flow
@@ -187,6 +219,8 @@ New bump/normal node naming: `{source_node_name}_{renderer_short}{Bump|Nrm}`
 - `nrm_Material` → Arnold normal → `nrm_Material_aiNrm`
 
 ### 2.6 Cross-Renderer Bump Detection
+
+Preview and conversion share a read-only input reader. It selects the mapping by the connected node type and, for shared types, the active mode. The preview snapshot includes strength, including zero. An unreadable strength produces a `normal_scale_unreadable` warning linked to the source node. If the strength changes or becomes unreadable before execution, rerun **Preview Conversion** for the skipped material.
 
 The converter can detect bump/normal nodes from **all** renderers, not limited to the source material type. A Maya `bump2d` node connected to an Arnold material will be correctly detected and read using the Maya configuration.
 
@@ -388,7 +422,7 @@ UI supports batch conversion of multiple materials:
 4. Remaining materials are converted sequentially
 5. Newly created materials are automatically selected after conversion
 
-**Result semantics** (see `core/results.py`): each material produces a
+**Result semantics** (see `material_convert/core/results.py`): each material produces a
 `ConversionResult` (`created` / `converted` / `wired` / `total_sgs` /
 `skipped` / `reason`). A conversion whose shading-engine reconnection failed
 for **every** SG is reported as failed (not a silent success), because the

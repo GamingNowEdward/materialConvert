@@ -1,10 +1,10 @@
 import pytest
 
-from core.builder_context import BuilderContext
-from core.config_loader import ConfigLoader
-from core.logger import LogLevel, Logger
-from core.material_builder import MaterialBuilder
-from core.prerequisites import PrerequisiteOutcome
+from material_convert.core.builder_context import BuilderContext
+from material_convert.core.config_loader import ConfigLoader
+from material_convert.core.logger import LogLevel, Logger
+from material_convert.core.material_builder import MaterialBuilder
+from material_convert.core.prerequisites import PrerequisiteOutcome
 
 
 def _make_builder(log):
@@ -87,7 +87,7 @@ def test_apply_material_prereqs_records_failures(monkeypatch):
     builder = _make_builder(log)
     config = ConfigLoader().get_material_config("VRayMtl")
     monkeypatch.setattr(
-        "core.material_builder.apply_prerequisites",
+        "material_convert.core.material_builder.apply_prerequisites",
         lambda *a, **k: PrerequisiteOutcome(
             ok=False, failures=["M_hero.useRoughness=1 (locked)"]),
     )
@@ -106,7 +106,7 @@ def test_apply_material_prereqs_success_keeps_issues_empty(monkeypatch):
     builder = _make_builder(log)
     config = ConfigLoader().get_material_config("VRayMtl")
     monkeypatch.setattr(
-        "core.material_builder.apply_prerequisites",
+        "material_convert.core.material_builder.apply_prerequisites",
         lambda *a, **k: PrerequisiteOutcome(),
     )
 
@@ -126,9 +126,9 @@ def test_build_aborts_when_prerequisites_fail(monkeypatch):
     config = ConfigLoader().get_material_config("VRayMtl")
     monkeypatch.setattr(builder.config, "get_material_config", lambda node_type: config)
     monkeypatch.setattr(ctx, "create_node", lambda *a, **k: "M_hero")
-    monkeypatch.setattr("core.material_builder.cmds.sets", lambda **kw: "M_heroSG")
+    monkeypatch.setattr("material_convert.core.material_builder.cmds.sets", lambda **kw: "M_heroSG")
     monkeypatch.setattr(
-        "core.material_builder.apply_prerequisites",
+        "material_convert.core.material_builder.apply_prerequisites",
         lambda *a, **k: PrerequisiteOutcome(ok=False, failures=["M_hero.useRoughness=1 (x)"]),
     )
 
@@ -156,7 +156,7 @@ def test_configure_ramp_writes_configured_stops(monkeypatch):
     log = Logger()
     builder = _make_builder(log)
     calls = []
-    monkeypatch.setattr("core.material_builder.cmds.setAttr",
+    monkeypatch.setattr("material_convert.core.material_builder.cmds.setAttr",
                         lambda *a, **k: calls.append(a))
 
     assert builder._configure_ramp("ramp1") == []
@@ -173,7 +173,7 @@ def test_configure_ramp_falls_back_to_black_white(monkeypatch):
     builder = _make_builder(log)
     builder.ctx._naming["ramp_stops"] = []
     calls = []
-    monkeypatch.setattr("core.material_builder.cmds.setAttr",
+    monkeypatch.setattr("material_convert.core.material_builder.cmds.setAttr",
                         lambda *a, **k: calls.append(a))
 
     failures = builder._configure_ramp("ramp1")
@@ -195,7 +195,7 @@ def test_configure_ramp_write_failure_is_reported(monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("locked")
 
-    monkeypatch.setattr("core.material_builder.cmds.setAttr", boom)
+    monkeypatch.setattr("material_convert.core.material_builder.cmds.setAttr", boom)
 
     failures = builder._configure_ramp("ramp1")
 
@@ -212,7 +212,7 @@ def test_scalar_full_chain_records_ramp_failures(monkeypatch):
         lambda ramp: configured.append(ramp) or ["could not write ramp stop 0 (locked)"])
     monkeypatch.setattr(builder.ctx, "create_node", lambda *a, **k: "ramp1")
     monkeypatch.setattr(builder.ctx, "connect", lambda *a, **k: None)
-    monkeypatch.setattr("core.material_builder.node_utils.smart_connect",
+    monkeypatch.setattr("material_convert.core.material_builder.node_utils.smart_connect",
                         lambda *a, **k: True)
 
     ok = builder._build_scalar_chain(
@@ -257,9 +257,9 @@ def test_full_chain_only_applies_to_roughness(monkeypatch):
                         lambda nt: ConfigLoader().get_material_config("aiStandardSurface"))
     monkeypatch.setattr(ctx, "create_node", lambda *a, **k: "M1")
     monkeypatch.setattr(ctx, "connect", lambda *a, **k: None)
-    monkeypatch.setattr("core.material_builder.cmds.sets", lambda **k: "M1SG")
-    monkeypatch.setattr("core.material_builder.cmds.select", lambda *a, **k: None)
-    monkeypatch.setattr("core.material_builder.cmds.pluginInfo", lambda *a, **k: True)
+    monkeypatch.setattr("material_convert.core.material_builder.cmds.sets", lambda **k: "M1SG")
+    monkeypatch.setattr("material_convert.core.material_builder.cmds.select", lambda *a, **k: None)
+    monkeypatch.setattr("material_convert.core.material_builder.cmds.pluginInfo", lambda *a, **k: True)
     monkeypatch.setattr(builder, "_build_color_chain", lambda *a, **k: False)
     monkeypatch.setattr(builder, "_build_bump_normal", lambda *a, **k: False)
     monkeypatch.setattr(builder, "_build_scalar_chain",

@@ -1,7 +1,7 @@
 """Filename matching rules shared by the Batch Builder scanner and Colorspace."""
 
-from core.config_loader import ConfigLoader
-from core.filename_match import (
+from material_convert.core.config_loader import ConfigLoader
+from material_convert.core.filename_match import (
     ChannelMatcher,
     find_alias,
     normalize_stem,

@@ -2,9 +2,9 @@
 
 import pytest
 
-from core import converter as converter_module
-from core.config_loader import ConfigLoader
-from core.conversion_preview import (
+from material_convert.core import converter as converter_module
+from material_convert.core.config_loader import ConfigLoader, MaterialConfig
+from material_convert.core.conversion_preview import (
     ConversionPreviewer,
     STATUS_BLOCKED,
     STATUS_READY,
@@ -12,9 +12,9 @@ from core.conversion_preview import (
     STATUS_WARNING,
     revalidate_preview_material,
 )
-from core.converter import MaterialConverter
-from core.logger import Logger, LogLevel
-from core.results import ConversionResult
+from material_convert.core.converter import MaterialConverter
+from material_convert.core.logger import Logger, LogLevel
+from material_convert.core.results import ConversionResult
 
 
 class ForbiddenWrite(BaseException):
@@ -230,7 +230,7 @@ def _preview(scene, materials, target):
 # --------------------------------------------------------------------------- #
 
 def test_arnold_preview_and_conversion_never_list_unloaded_types(monkeypatch):
-    from core.converters import bump
+    from material_convert.core.converters import bump
 
     scene = _ready_scene()
     original_ls = scene.ls
@@ -502,20 +502,112 @@ def test_unreadable_inversion_switch_warns_and_assumes_inverted():
     assert item.state["switches"]["vmat.useRoughness"] == "unreadable"
 
 
+def test_vray_emission_weight_is_folded_into_color_not_unmapped():
+    scene = _ready_scene()
+    scene.add_node("tex", "file")
+    scene.add_edge("tex.outColorR", "wood.emission")
+    item = _preview(scene, ["wood"], "VRayMtl").get("wood")
+    assert item.status == STATUS_READY
+    assert "emissionWeight" in item.channels
+
+
+def test_vray_preview_checks_alpha_on_driven_weight_but_not_muted_color():
+    scene = _ready_scene()
+    scene.add_node("tex", "file")
+    scene.attrs["tex.alphaIsLuminance"] = False
+    scene.add_edge("tex.outAlpha", "wood.emission")
+    item = _preview(scene, ["wood"], "VRayMtl").get("wood")
+    assert "alpha_luminance_change" in _codes(item)
+    assert "unmapped_connected_channel" not in _codes(item)
+
+    scene.remove_edge("tex.outAlpha", "wood.emission")
+    scene.add_edge("tex.outAlpha", "wood.emissionColor")
+    scene.attrs["wood.emission"] = 0
+    item = _preview(scene, ["wood"], "VRayMtl").get("wood")
+    assert item.status == STATUS_READY
+    assert item.state["alpha_targets"] == []
+
+
+def test_inactive_vray_sss_has_one_log_note_and_becomes_a_risk_when_enabled():
+    scene = _ready_scene()
+    scene.add_node("stone", "aiStandardSurface")
+    scene.add_node("sg2", "shadingEngine")
+    scene.add_edge("stone.outColor", "sg2.surfaceShader")
+    scene.attrs["wood.subsurface"] = scene.attrs["stone.subsurface"] = 0
+    log = Logger()
+    report = _previewer(scene, log).preview(["wood", "stone"], "VRayMtl")
+    assert report.summary()["ready"] == 2
+    notes = [r for r in log.poll(0) if "Limited SSS support" in r.message]
+    assert len(notes) == 1 and notes[0].level == LogLevel.INFO
+    assert notes[0].context["run_id"] == report.run_id
+    assert all(k in notes[0].message for k in ("subsurfaceRadius", "subsurfaceScale"))
+    scene.attrs["wood.subsurface"] = 0.5
+    outcome = revalidate_preview_material(
+        report, "wood", "VRayMtl", ConfigLoader(), scene, Logger())
+    assert not outcome.ok and "new risk" in outcome.reason
+    assert not scene.write_calls
+
+
+def test_vray_source_with_driven_sss_warns_that_target_uses_defaults():
+    scene = _ready_scene(node_type="VRayMtl")
+    scene.attrs["wood.useRoughness"] = True
+    scene.add_node("tex", "file")
+    scene.add_edge("tex.outColorR", "wood.translucencyAmount")
+    log = Logger()
+    item = _previewer(scene, log).preview(["wood"], "aiOpenPBRSurface").get("wood")
+    assert item.status == STATUS_WARNING
+    assert "channel_limit" in _codes(item)
+    assert any(r.level == LogLevel.WARN and "target defaults" in r.message
+               and "wood" in r.nodes for r in log.poll(0))
+
+
 def test_unmapped_connected_channel_warns_but_unconnected_does_not():
     scene = _ready_scene()
     report = _preview(scene, ["wood"], "VRayMtl")
     assert report.get("wood").status == STATUS_READY
 
     scene.add_node("tex", "file")
-    scene.add_edge("tex.outColor", "wood.emission")
+    scene.add_edge("tex.outColor", "wood.subsurfaceRadius")
     report = _preview(scene, ["wood"], "VRayMtl")
     item = report.get("wood")
     assert item.status == STATUS_WARNING
     finding = next(r for r in item.reasons
                    if r.code == "unmapped_connected_channel")
-    assert finding.channel == "emissionWeight"
+    assert finding.channel == "subsurfaceRadius"
     assert "tex.outColor" in finding.message
+
+
+def test_preview_uses_only_declared_rules_on_other_materials():
+    loader = ConfigLoader()
+    rules = [
+        {"channel": "coat", "attributes": ["coatRoughness", "coatIor"],
+         "active_when": "coatWeight", "message": "Check varnish."},
+        {"channel": "fuzz", "attributes": ["fuzzRoughness"],
+         "active_when": "fuzzWeight", "message": "Check fabric."},
+    ]
+    for name, limited in (("FullPaint", False), ("FlatPaint", True)):
+        loader._material_configs[name] = MaterialConfig({
+            "material": {"renderer": "arnold", "node_type": name,
+                         "uiPanel_display_name": name,
+                         "limitations": rules if limited else [],
+                         "fold_weight": ["baseColor"] if limited else []},
+            "base": {"baseColor": "paint", "baseColorWeight": "" if limited else "opacity"},
+            "coat": {"coatWeight": "amount", "coatRoughness": "" if limited else "width",
+                     "coatIor": ""},
+            "fuzz": {"fuzzWeight": "fabric", "fuzzRoughness": "" if limited else "size"},
+        }, name + ".json")
+    scene = _ready_scene(node_type="FullPaint")
+    scene.attrs.update({"wood.amount": 1.0, "wood.fabric": 0.0})
+    scene.add_node("tex", "file")
+    scene.add_edge("tex.outColorR", "wood.opacity")
+    log = Logger()
+    item = ConversionPreviewer(loader, scene, log).preview(["wood"], "FlatPaint").get("wood")
+    assert _codes(item) == ["channel_limit"]
+    assert "Check varnish." in item.summary and "coatRoughness" in item.summary
+    assert "coatIor" not in item.summary  # missing on both sides
+    assert any(r.level == LogLevel.INFO and "Check fabric." in r.message
+               for r in log.poll(0))
+    assert not scene.write_calls
 
 
 # --------------------------------------------------------------------------- #
@@ -664,6 +756,198 @@ def test_legacy_normal_node_warns_without_creating_nodes():
     assert scene.write_calls == []
 
 
+def _arnold_normal_scene(strength=0.37):
+    scene = FakeScene()
+    scene.add_node("wood", "aiStandardSurface")
+    scene.add_node("nrm1", "aiNormalMap")
+    scene.add_node("nfile", "file")
+    scene.add_node("sg1", "shadingEngine")
+    scene.add_edge("wood.outColor", "sg1.surfaceShader")
+    scene.add_edge("nrm1.outValue", "wood.normalCamera")
+    scene.add_edge("nfile.outColor", "nrm1.input")
+    scene.attrs["nrm1.strength"] = strength
+    return scene
+
+
+def _arnold_bump2d_scene(bump_height=0.42):
+    scene = FakeScene()
+    scene.add_node("wood", "aiStandardSurface")
+    scene.add_node("bn1", "aiBump2d")
+    scene.add_node("nfile", "file")
+    scene.add_node("sg1", "shadingEngine")
+    scene.add_edge("wood.outColor", "sg1.surfaceShader")
+    scene.add_edge("bn1.outValue", "wood.normalCamera")
+    scene.add_edge("nfile.outAlpha", "bn1.bumpMap")
+    scene.attrs["bn1.bumpHeight"] = bump_height
+    return scene
+
+
+def _record_get_attr(scene):
+    queries = []
+    original = scene.getAttr
+
+    def read(plug, **kwargs):
+        queries.append(plug)
+        return original(plug, **kwargs)
+
+    scene.getAttr = read
+    return queries
+
+
+def test_arnold_normal_map_preview_uses_strength_and_revalidates():
+    scene = _arnold_normal_scene(0.37)
+    queries = _record_get_attr(scene)
+    log = Logger()
+    report = _previewer(scene, logger=log).preview(
+        ["wood"], "RedshiftOpenPBRMaterial")
+    item = report.get("wood")
+
+    assert item.status == STATUS_READY
+    assert item.state["normal"]["scale"] == pytest.approx(0.37)
+    assert "nrm1.strength" in queries
+    assert "nrm1.bumpHeight" not in queries
+    debug_noise = [
+        r for r in log.poll(0)
+        if r.level == LogLevel.DEBUG
+        and ("bumpHeight" in r.message or "Could not read scale" in r.message)
+    ]
+    assert debug_noise == []
+    assert scene.write_calls == []
+
+    outcome = revalidate_preview_material(
+        report, "wood", "RedshiftOpenPBRMaterial",
+        ConfigLoader(), scene, Logger())
+    assert outcome.ok
+
+    scene.attrs["nrm1.strength"] = 0.62
+    outcome = revalidate_preview_material(
+        report, "wood", "RedshiftOpenPBRMaterial",
+        ConfigLoader(), scene, Logger())
+    assert not outcome.ok
+    assert "normal" in outcome.reason.lower()
+
+    scene.attrs["nrm1.strength"] = 0.0
+    outcome = revalidate_preview_material(
+        report, "wood", "RedshiftOpenPBRMaterial",
+        ConfigLoader(), scene, Logger())
+    assert not outcome.ok
+
+
+def test_arnold_normal_zero_strength_is_captured_and_revalidates():
+    scene = _arnold_normal_scene(0.0)
+    report = _preview(scene, ["wood"], "RedshiftOpenPBRMaterial")
+    item = report.get("wood")
+
+    assert item.status == STATUS_READY
+    assert item.state["normal"]["scale"] == pytest.approx(0.0)
+    outcome = revalidate_preview_material(
+        report, "wood", "RedshiftOpenPBRMaterial",
+        ConfigLoader(), scene, Logger())
+    assert outcome.ok
+
+    scene.attrs["nrm1.strength"] = 0.62
+    outcome = revalidate_preview_material(
+        report, "wood", "RedshiftOpenPBRMaterial",
+        ConfigLoader(), scene, Logger())
+    assert not outcome.ok
+    assert "normal" in outcome.reason.lower()
+
+
+def test_arnold_bump2d_preview_uses_bump_height():
+    scene = _arnold_bump2d_scene(0.42)
+    queries = _record_get_attr(scene)
+    report = _preview(scene, ["wood"], "RedshiftOpenPBRMaterial")
+    item = report.get("wood")
+
+    assert item.status == STATUS_READY
+    assert item.state["normal"]["scale"] == pytest.approx(0.42)
+    assert "bn1.bumpHeight" in queries
+    assert "bn1.strength" not in queries
+
+
+def test_unreadable_arnold_normal_strength_warns_in_dry_run():
+    scene = _arnold_normal_scene(0.37)
+    scene.fail_attrs.add("nrm1.strength")
+    log = Logger()
+    report = _previewer(scene, logger=log).preview(
+        ["wood"], "RedshiftOpenPBRMaterial")
+    item = report.get("wood")
+
+    assert item.status == STATUS_WARNING
+    findings = [r for r in item.reasons
+                if r.severity == "warning" and "nrm1.strength" in r.message]
+    assert findings
+    assert "nrm1" in findings[0].nodes
+
+    dry_warnings = [
+        r for r in log.poll(0)
+        if r.source == "DryRun" and r.level == LogLevel.WARN
+        and r.context.get("material") == "wood"
+    ]
+    warning = next(r for r in dry_warnings if "nrm1.strength" in r.message)
+    assert "nrm1" in warning.nodes
+    assert "wood" in warning.nodes
+    assert scene.write_calls == []
+
+
+def test_strength_becoming_unreadable_stops_revalidation():
+    scene = _arnold_normal_scene()
+    report = _preview(scene, ["wood"], "RedshiftOpenPBRMaterial")
+    scene.fail_attrs.add("nrm1.strength")
+    result = revalidate_preview_material(report, "wood", cmds_module=scene)
+    assert not result.ok
+    assert "nrm1.strength" in result.reason
+    assert scene.write_calls == []
+
+
+def test_material_level_strength_is_only_read_for_an_active_input():
+    scene = _ready_scene("wood", "VRayMtl")
+    scene.attrs.update({"wood.useRoughness": 1, "wood.bumpMapType": 1,
+                        "wood.bumpMult": 0.37})
+    queries = _record_get_attr(scene)
+    _preview(scene, ["wood"], "aiStandardSurface")
+    assert "wood.bumpMult" not in queries
+
+    scene.add_node("nfile", "file")
+    scene.add_edge("nfile.outColor", "wood.bumpMap")
+    report = _preview(scene, ["wood"], "aiStandardSurface")
+    normal = report.get("wood").state["normal"]
+    assert normal["is_normal"] and normal["scale"] == pytest.approx(0.37)
+    assert queries.count("wood.bumpMult") == 1
+    scene.attrs["wood.bumpMult"] = 0
+    assert not revalidate_preview_material(report, "wood", cmds_module=scene).ok
+
+
+def test_legacy_embedded_normal_scale_is_captured_and_revalidates():
+    scene = FakeScene()
+    scene.add_node("rsMat", "RedshiftMaterial")
+    scene.add_node("legacy1", "RedshiftNormalMap")
+    scene.add_node("sgR", "shadingEngine")
+    scene.add_edge("rsMat.outColor", "sgR.surfaceShader")
+    scene.add_edge("legacy1.outDisplacementVector", "rsMat.bump_input")
+    scene.attrs["legacy1.tex0"] = "C:/textures/legacy.png"
+    scene.attrs["legacy1.scale"] = 0.55
+    queries = _record_get_attr(scene)
+    report = _preview(scene, ["rsMat"], "aiStandardSurface")
+    item = report.get("rsMat")
+
+    assert item.state["normal"]["scale"] == pytest.approx(0.55)
+    assert "legacy1.scale" in queries
+    assert scene.write_calls == []
+
+    outcome = revalidate_preview_material(
+        report, "rsMat", "aiStandardSurface",
+        ConfigLoader(), scene, Logger())
+    assert outcome.ok
+
+    scene.attrs["legacy1.scale"] = 0.62
+    outcome = revalidate_preview_material(
+        report, "rsMat", "aiStandardSurface",
+        ConfigLoader(), scene, Logger())
+    assert not outcome.ok
+    assert "normal" in outcome.reason.lower()
+
+
 # --------------------------------------------------------------------------- #
 # Revalidation
 # --------------------------------------------------------------------------- #
@@ -735,7 +1019,7 @@ def test_revalidation_rejects_new_unmapped_channel_risk():
     report = _fresh_report(scene, target="VRayMtl")
     assert report.get("wood").status == STATUS_READY
     scene.add_node("tex", "file")
-    scene.add_edge("tex.outColor", "wood.emission")
+    scene.add_edge("tex.outColor", "wood.subsurfaceRadius")
     outcome = revalidate_preview_material(
         report, "wood", "VRayMtl", ConfigLoader(), scene, Logger())
     assert not outcome.ok

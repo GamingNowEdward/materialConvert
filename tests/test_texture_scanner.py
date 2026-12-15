@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from core.logger import LogLevel, Logger
-from core.texture_scanner import TextureScanner
+from material_convert.core.logger import LogLevel, Logger
+from material_convert.core.texture_scanner import TextureScanner
 
 
 @pytest.fixture

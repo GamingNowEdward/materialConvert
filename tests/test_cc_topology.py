@@ -7,9 +7,9 @@ copied instead, and deeper chains are reported as an explicit limitation.
 
 import types
 
-from core.converters import cc as cc_module
-from core.converters.cc import CCConverter
-from core.logger import Logger
+from material_convert.core.converters import cc as cc_module
+from material_convert.core.converters.cc import CCConverter
+from material_convert.core.logger import Logger
 
 
 class FakeUtils:

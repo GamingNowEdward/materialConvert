@@ -10,29 +10,14 @@ Maya 工具包，支持 Arnold / Redshift / V-Ray 之间的 PBR 材质转换、�
 
 ## 安装
 
-将 `materialConvert` 文件夹放到任意位置，在 Maya 中建一个 Shelf 按钮粘贴以下 3 行（把路径换成你的实际路径）：
-
-**方式一：复制到 Maya scripts 目录（推荐）**
+将整个项目文件夹放在任意位置，在 Maya 的 Python Shelf 按钮中填写以下命令，并替换为实际路径。
 
 ```python
-import sys
-sys.path.insert(0, r"C:\Users\<用户名>\Documents\maya\<版本>\scripts\materialConvert")
-exec(open(r"C:\Users\<用户名>\Documents\maya\<版本>\scripts\materialConvert\main.py").read())
+import runpy
+runpy.run_path(r"C:\tools\materialConvert\main.py", run_name="__main__")
 ```
 
-**方式二：放在任意目录**
-
-```python
-import sys
-sys.path.insert(0, r"你的路径\materialConvert")
-exec(open(r"你的路径\materialConvert\main.py").read())
-```
-
-**方式三：使用 bat 文件（最简单）**
-
-双击运行 `copy_launch.bat`，启动命令会自动复制到剪贴板，直接在 Maya Script Editor 中粘贴即可。
-
-`main.py` **不依赖 `__file__`**：只有当 `__file__` 指向的目录确实是本项目时才采用它，否则回退到 `sys.path` 中第一个含 `main.py` + `core/__init__.py` 的目录。因此上面两种 `exec(open(...).read())` 写法与 bat 启动器解析到同一个项目根。
+Windows 用户也可双击 `copy_launch.bat` 复制命令。旧版先将项目根目录插入 `sys.path` 再执行 `main.py` 的按钮仍可用。建议换用上述命令，避免旧按钮本身改变其他工具的导入顺序。
 
 **支持版本**: Maya 2024+
 **依赖**: 无（零外部依赖，纯 `maya.cmds` API）
@@ -186,8 +171,8 @@ concrete-45_s050-g025.jpg   -> 需要同时处理 s050 和 g025
 - **CC 节点类型配置驱动**：颜色校正节点识别直接读取 `config/colorCorrection.json` 定义的节点类型；新增已配置的 CC 节点类型无需维护 Python 类型列表
 - **易于扩展**：新增渲染器支持 = 在 `config/material/` 添加 JSON 文件，无需改代码
 - **模块化转换器**：4 个独立模块分别处理属性传递、凹凸/法线、颜色校正、置换
-- **统一导入**：PySide 版本探测集中在 `ui/__init__.py`
-- **可共存的启动**：项目根置顶 `sys.path`，并释放其它扁平结构工具占用的同名顶层包（`core` / `ui` / `main`）及其缓存的子模块——"后启动者赢"，且不影响对方已打开的窗口
+- **统一导入**：PySide 版本探测集中在 `material_convert/ui/__init__.py`
+- **独立启动**。按路径加载并重载 `material_convert` 包，保留其他工具的模块和 Python 搜索路径。
 - **日志系统**：统一结构化 Logger（ERROR/WARN/SKIP/INFO/DEBUG/OK）+ 环形缓冲；Log 标签页仅在可见时通过单消费者 `drain()` 镜像同步缓冲区，已淘汰的行同步从表格移除。带节点的日志可右键 `Select Node(s)` 直接选择对应节点。Logger 与 UI 模型最多各保留 `DEFAULT_MAX_RECORDS`（20,000）条记录
 
 ## 项目结构
@@ -208,43 +193,44 @@ materialConvert/
 │   ├── colorSpace.json              # 色彩空间自动匹配规则
 │   ├── texture_channels.json        # Batch Builder 文件名→通道规则
 │   └── builder_naming.json          # Material Builder 命名约定
-├── core/                            # 核心引擎
-│   ├── converter.py                 # MaterialConverter 调度器
-│   ├── results.py                   # ConversionResult / BuildResult 结果模型
-│   ├── converters/                  # 业务转换模块
-│   │   ├── attribute.py             # 属性收集与传递
-│   │   ├── bump.py                  # 凹凸/法线转换
-│   │   ├── cc.py                    # 颜色校正转换
-│   │   └── displacement.py          # 置换转换
-│   ├── config_loader.py             # JSON 配置解析
-│   ├── filename_match.py            # 文件名→通道匹配规则（扫描器与 Colorspace 共用）
-│   ├── config_schema.py             # 离线 JSON 结构校验（纯 Python）
-│   ├── module_reload.py             # 重载时按物理路径清理本项目模块
-│   ├── node_utils.py                # Maya 节点工具函数
-│   ├── prerequisites.py             # 渲染器前提条件处理
-│   ├── logger.py                    # 统一日志模块
-│   ├── builder_context.py           # Material Builder 共享状态
-│   ├── texture_scanner.py           # 目录扫描 / 文件名→通道解析
-│   ├── batch_builder.py             # 批量构建编排
-│   ├── material_builder.py          # Material Builder 核心逻辑
-│   ├── colorspace.py                # 色彩空间匹配核心（name/channel driver + resolver + matcher）
-│   └── config_validator.py          # JSON 配置校验（Log 标签页）
-├── ui/                              # 用户界面
-│   ├── main_window.py               # 主窗口 (QMainWindow + QTabWidget)
-│   ├── feedback.py                  # best-effort 操作反馈装饰器
-│   ├── operation_state.py           # UI 操作重入守卫（忙碌状态）
-│   ├── log_panel.py                 # 嵌入式全局日志查看器（拉取、过滤、QTableView）
-│   ├── styles.py                    # QSS 暗色主题
-│   ├── widgets.py                   # 目标材质下拉框共用填充
-│   └── tabs/                        # 六个功能标签页
-│       ├── converter_tab.py         # 材质转换
-│       ├── builder_tab.py           # Material Builder
-│       ├── batch_builder_tab.py     # Batch Builder
-│       ├── colorspace_tab.py        # Colorspace（file 节点色彩空间管理）
-│       ├── node_tools_tab.py        # Node Tools
-│       └── log_tab.py               # Log（全局日志查看器 + 配置校验）
+├── material_convert/
+│   ├── __init__.py
+│   ├── core/                            # 核心引擎
+│   │   ├── converter.py                 # MaterialConverter 调度器
+│   │   ├── conversion_rules.py          # 预检与转换共用的权重和通道规则
+│   │   ├── results.py                   # ConversionResult / BuildResult 结果模型
+│   │   ├── converters/                  # 业务转换模块
+│   │   │   ├── attribute.py             # 属性收集与传递
+│   │   │   ├── bump.py                  # 凹凸/法线转换
+│   │   │   ├── cc.py                    # 颜色校正转换
+│   │   │   └── displacement.py          # 置换转换
+│   │   ├── config_loader.py             # JSON 配置解析
+│   │   ├── filename_match.py            # 文件名→通道匹配规则（扫描器与 Colorspace 共用）
+│   │   ├── config_schema.py             # 离线 JSON 结构校验（纯 Python）
+│   │   ├── node_utils.py                # Maya 节点工具函数
+│   │   ├── prerequisites.py             # 渲染器前提条件处理
+│   │   ├── logger.py                    # 统一日志模块
+│   │   ├── builder_context.py           # Material Builder 共享状态
+│   │   ├── texture_scanner.py           # 目录扫描 / 文件名→通道解析
+│   │   ├── batch_builder.py             # 批量构建编排
+│   │   ├── material_builder.py          # Material Builder 核心逻辑
+│   │   ├── colorspace.py                # 色彩空间匹配核心（name/channel driver + resolver + matcher）
+│   │   └── config_validator.py          # JSON 配置校验（Log 标签页）
+│   └── ui/                              # 用户界面
+│       ├── main_window.py               # 主窗口 (QMainWindow + QTabWidget)
+│       ├── feedback.py                  # best-effort 操作反馈装饰器
+│       ├── operation_state.py           # UI 操作重入守卫（忙碌状态）
+│       ├── log_panel.py                 # 嵌入式全局日志查看器（拉取、过滤、QTableView）
+│       ├── styles.py                    # QSS 暗色主题
+│       ├── widgets.py                   # 目标材质下拉框共用填充
+│       └── tabs/                        # 六个功能标签页
+│           ├── converter_tab.py         # 材质转换
+│           ├── builder_tab.py           # Material Builder
+│           ├── batch_builder_tab.py     # Batch Builder
+│           ├── colorspace_tab.py        # Colorspace（file 节点色彩空间管理）
+│           ├── node_tools_tab.py        # Node Tools
+│           └── log_tab.py               # Log（全局日志查看器 + 配置校验）
 ├── docs/                            # 文档
-│   ├── AGENTS.md                    # AI Agent 开发指南
 │   ├── CONVERSION_SPEC.md           # 转换规格说明（英文）
 │   ├── CONVERSION_SPEC_zh.md        # 转换规格说明（中文）
 │   ├── CONFIG_GUIDE.md              # 渲染器 JSON 配置编写指南（英文）
@@ -262,6 +248,7 @@ materialConvert/
 ├── requirements-dev.txt             # CI/开发依赖（pytest、PySide6）
 ├── .github/
 │   └── workflows/test.yml           # CI：pytest + 守卫脚本（Python 3.11 + PySide6）
+├── AGENTS.md                    # AI Agent 开发指南
 ├── main.py                          # 入口脚本
 ├── copy_launch.bat                  # 双击复制启动命令
 ├── LICENSE

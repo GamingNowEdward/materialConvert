@@ -1,5 +1,5 @@
-import core.colorspace as cs
-from core.colorspace import (
+import material_convert.core.colorspace as cs
+from material_convert.core.colorspace import (
     ChannelDriver,
     ColorSpaceMatcher,
     ColorSpaceResolver,
@@ -7,7 +7,7 @@ from core.colorspace import (
     MatchState,
     NameDriver,
 )
-from core.logger import Logger, LogLevel
+from material_convert.core.logger import Logger, LogLevel
 
 
 def _name_driver():
@@ -43,7 +43,7 @@ def test_name_driver_matches_short_aliases_at_the_end_of_a_filename():
 
 
 def test_reload_name_driver_picks_up_session_overrides():
-    from core.config_loader import ConfigLoader
+    from material_convert.core.config_loader import ConfigLoader
 
     loader = ConfigLoader()
     matcher = ColorSpaceMatcher(config_loader=loader, logger=Logger())
@@ -682,7 +682,7 @@ def test_scan_falls_back_common_keywords_per_directory(monkeypatch):
 
 
 def test_scan_enforces_manual_ignore_during_common_fallback(monkeypatch):
-    from core.config_loader import ConfigLoader
+    from material_convert.core.config_loader import ConfigLoader
 
     loader = ConfigLoader()
     loader.set_session_overrides(None, ["METALNESS"])
@@ -702,7 +702,7 @@ def test_scan_enforces_manual_ignore_during_common_fallback(monkeypatch):
 
 
 def test_scan_picks_up_current_session_aliases(monkeypatch):
-    from core.config_loader import ConfigLoader
+    from material_convert.core.config_loader import ConfigLoader
 
     loader = ConfigLoader()
     paths = {"file1": "C:/tex/rock_skin.png"}
@@ -760,7 +760,7 @@ def test_apply_matched_revalidation_considers_siblings(monkeypatch):
 
 
 def test_apply_matched_revalidation_uses_manual_ignores(monkeypatch):
-    from core.config_loader import ConfigLoader
+    from material_convert.core.config_loader import ConfigLoader
 
     loader = ConfigLoader()
     loader.set_session_overrides(None, ["metalness"])

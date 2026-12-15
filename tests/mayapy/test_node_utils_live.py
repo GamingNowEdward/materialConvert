@@ -18,27 +18,27 @@ class NodeUtilsLive(support.MayaTestCase):
         cls.loader = support.make_loader()
 
     def test_identify_node_type(self):
-        from core import node_utils
+        from material_convert.core import node_utils
 
         mat = support.create_material("VRayMtl", "idMat")
         self.assertEqual(node_utils.identify_node_type(mat), "VRayMtl")
 
     def test_create_target_material_registers_type(self):
-        from core import node_utils
+        from material_convert.core import node_utils
 
         node = node_utils.create_target_material("aiStandardSurface", "madeMat")
         self.assertTrue(cmds.objExists(node))
         self.assertEqual(cmds.nodeType(node), "aiStandardSurface")
 
     def test_node_name_from_plug(self):
-        from core import node_utils
+        from material_convert.core import node_utils
 
         self.assertEqual(node_utils.node_name_from_plug("file1.outColor"), "file1")
         self.assertEqual(node_utils.node_name_from_plug(""), "")
         self.assertEqual(node_utils.node_name_from_plug(None), "")
 
     def test_create_cc_node_and_set_params_for_available_renderers(self):
-        from core import node_utils
+        from material_convert.core import node_utils
 
         renderers = {"maya"} | {c.renderer for c in support.available_material_configs(self.loader)}
         for renderer in sorted(renderers):
@@ -63,7 +63,7 @@ class NodeUtilsLive(support.MayaTestCase):
                         msg="%s.%s" % (node, attr))
 
     def test_is_cc_node(self):
-        from core import node_utils
+        from material_convert.core import node_utils
 
         cc_config = self.loader.get_color_correction_config("maya")
         cc = node_utils.create_cc_node(cc_config, base_name="isCcNode")
@@ -72,7 +72,7 @@ class NodeUtilsLive(support.MayaTestCase):
         self.assertFalse(node_utils.is_cc_node(mat, self.loader))
 
     def test_collect_attribute_info_value_and_connection(self):
-        from core import node_utils
+        from material_convert.core import node_utils
 
         mat = support.create_material("aiStandardSurface", "collectMat")
         cmds.setAttr(mat + ".metalness", 0.42)
@@ -90,7 +90,7 @@ class NodeUtilsLive(support.MayaTestCase):
         self.assertIsNone(info["missingAttr"]["plug"])
 
     def test_get_displacement_node_from_sg(self):
-        from core import node_utils
+        from material_convert.core import node_utils
 
         sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name="dispSG")
         disp = cmds.shadingNode("displacementShader", asShader=True, name="dispNode")
@@ -98,14 +98,14 @@ class NodeUtilsLive(support.MayaTestCase):
         self.assertEqual(node_utils.get_displacement_node_from_sg(sg), disp)
 
     def test_get_materials_from_selection_direct(self):
-        from core import node_utils
+        from material_convert.core import node_utils
 
         mat = support.create_material("VRayMtl", "selMat")
         cmds.select(mat, replace=True)
         self.assertIn(mat, node_utils.get_materials_from_selection())
 
     def test_get_materials_from_selection_via_shape(self):
-        from core import node_utils
+        from material_convert.core import node_utils
 
         cube = cmds.polyCube(name="selCube")[0]
         mat = support.create_material("aiStandardSurface", "shapeMat")
@@ -116,7 +116,7 @@ class NodeUtilsLive(support.MayaTestCase):
         self.assertIn(mat, node_utils.get_materials_from_selection())
 
     def test_get_materials_from_selection_excludes_textures(self):
-        from core import node_utils
+        from material_convert.core import node_utils
 
         textures = [
             cmds.shadingNode("file", asTexture=True, name="selFile"),

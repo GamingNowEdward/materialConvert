@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-16
+
+### Changed
+- The Maya launcher now loads the private `material_convert` package by path. Reopening the tool preserves other tools’ modules and import order. For custom scripts, change `from core...` and `from ui...` to `from material_convert.core...` and `from material_convert.ui...`.
+- Material JSON now declares which colors include their weights and which channel controls are unsupported. Preview and conversion share the rules. The first declarations cover V-Ray emission and SSS.
+
 ## 2026-12-15
 
 ### Added
@@ -10,6 +16,8 @@
 - **View in Log** opens the selected material’s entries for the current preview. The `DryRun` source records material statuses, individual findings and linked nodes, with one summary per run.
 
 ### Fixed
+- **Converting to V-Ray respects emission weight.** A white emission color with zero weight now stays dark. Textures with unit weight keep their connections. Preview and conversion logs also identify the SSS controls that `VRayMtl` cannot transfer.
+- **Conversion Preview reads the correct bump or normal strength.** Arnold normal maps use `strength` and bump nodes use `bumpHeight`. Unreadable strength values now produce a linked warning. If the value changes after preview, **Convert Selected** skips that material and continues with the others.
 - **Conversion Preview and conversion no longer trigger unknown node type warnings for unloaded renderers.** Bump and normal detection now follows the material's incoming connections, so Arnold conversions work without querying unavailable Redshift node types.
 - **Failed conversions preserve shared texture settings.** The converter now enables `alphaIsLuminance` only after conversion succeeds and all required shading engine (SG) connections are in place. A failed SG snapshot, displacement setup or connection leaves the original setting intact. Successful conversions without an SG still get the fix.
 - **Batch Builder keeps all texture conflicts when Include Subfolders is on.** Each material and channel has one conflict record covering candidates both within and across directories. The preview shows the selected file and all rejected files, and **Skip Materials With Conflicts** also catches conflicts confined to one subfolder.

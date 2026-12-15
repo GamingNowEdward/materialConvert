@@ -4,9 +4,9 @@ The guard is Qt-free on purpose: the failure mode is "a second submission while
 the first is still on the stack", which is testable without a Maya session.
 """
 
-from core.logger import LogLevel, Logger
-from ui.operation_state import OperationGuard
-from ui.widgets import set_enabled
+from material_convert.core.logger import LogLevel, Logger
+from material_convert.ui.operation_state import OperationGuard
+from material_convert.ui.widgets import set_enabled
 
 
 def test_second_begin_is_rejected_and_logged():

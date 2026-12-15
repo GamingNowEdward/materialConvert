@@ -4,13 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from core.builder_context import BuilderContext
-from core.logger import LogLevel, Logger
-from core.results import BuildResult
-from core.filename_match import ChannelMatcher
-from core.config_loader import ConfigLoader
-from ui import QtCore, QtWidgets
-from ui.tabs.batch_builder_tab import BatchBuilderTab
+from material_convert.core.builder_context import BuilderContext
+from material_convert.core.logger import LogLevel, Logger
+from material_convert.core.results import BuildResult
+from material_convert.core.filename_match import ChannelMatcher
+from material_convert.core.config_loader import ConfigLoader
+from material_convert.ui import QtCore, QtWidgets
+from material_convert.ui.tabs.batch_builder_tab import BatchBuilderTab
 
 
 @pytest.fixture(scope="module")
@@ -395,7 +395,7 @@ def test_ui_skip_conflicts_build_all_selected_and_summary(tmp_path, qapp):
     _select(tab, _row_for_filename(tab, "rock_BaseColor_4K.png"))
     selection = tab.table.selectionModel()
     row2 = _row_for_filename(tab, "rock_Glossiness.png")
-    from ui import QtCore as QtCoreModule
+    from material_convert.ui import QtCore as QtCoreModule
     index = tab.table.model().index(row2, 0)
     selection.select(index, QtCoreModule.QItemSelectionModel.Select |
                      QtCoreModule.QItemSelectionModel.Rows)

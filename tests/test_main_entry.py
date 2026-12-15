@@ -1,118 +1,119 @@
-"""Startup contract tests.
+"""Exercise the real launcher against an isolated package and foreign tools."""
 
-``main.py`` is launched by ``exec(open(...).read())`` from a Maya shelf, which
-does not define ``__file__``.  The project root must be resolved from the
-candidate's contents or from ``sys.path``, never from a foreign ``__file__``.
-"""
-
-import os
+import runpy
+import shutil
+import subprocess
 import sys
-import types
+from pathlib import Path
+from types import ModuleType
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MAIN_PATH = os.path.join(PROJECT_ROOT, "main.py")
-
-
-def _stub_modules(monkeypatch, purged):
-    """Replace core/ui imports with project-owned stubs.
-
-    The stubs carry a project ``__file__`` so ``main.py``'s takeover step treats
-    them as its own instead of evicting them.
-    """
-    core_stub = types.ModuleType("core")
-    core_stub.__path__ = []
-    core_stub.__file__ = os.path.join(PROJECT_ROOT, "core", "__init__.py")
-
-    reload_stub = types.ModuleType("core.module_reload")
-    reload_stub.__file__ = os.path.join(PROJECT_ROOT, "core", "module_reload.py")
-
-    def purge_project_modules(root=None):
-        purged.append(root)
-        return 0
-
-    reload_stub.purge_project_modules = purge_project_modules
-    core_stub.module_reload = reload_stub
-
-    ui_stub = types.ModuleType("ui")
-    ui_stub.__path__ = []
-    ui_stub.__file__ = os.path.join(PROJECT_ROOT, "ui", "__init__.py")
-
-    mw_stub = types.ModuleType("ui.main_window")
-    mw_stub.__file__ = os.path.join(PROJECT_ROOT, "ui", "main_window.py")
-    mw_stub.show = lambda: None
-    ui_stub.main_window = mw_stub
-
-    monkeypatch.setitem(sys.modules, "core", core_stub)
-    monkeypatch.setitem(sys.modules, "core.module_reload", reload_stub)
-    monkeypatch.setitem(sys.modules, "ui", ui_stub)
-    monkeypatch.setitem(sys.modules, "ui.main_window", mw_stub)
+import pytest
 
 
-def _run_entry(namespace, extra_path=()):
-    """Execute main.py in *namespace*, exactly like ``exec(open(...).read())``."""
-    original_path = list(sys.path)
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = "material_convert"
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    root = tmp_path / "artist's tools" / "renamed converter"
+    package = root / PACKAGE
+    (package / "ui").mkdir(parents=True)
+    (root / "config" / "material").mkdir(parents=True)
+    (root / "config" / "material" / "common.json").write_text("{}")
+    shutil.copyfile(ROOT / "main.py", root / "main.py")
+    (package / "__init__.py").write_text("")
+    (package / "ui" / "__init__.py").write_text("")
+    (package / "ui" / "main_window.py").write_text(
+        "events = []\n"
+        "def show(): events.append('show')\n"
+        "def close_previous(): events.append('close')\n"
+        "def lazy():\n"
+        "    from .. import helper\n"
+        "    return helper.value\n")
+    (package / "helper.py").write_text("value = 42")
+    for key in list(sys.modules):
+        if key == PACKAGE or key.startswith(PACKAGE + "."):
+            monkeypatch.delitem(sys.modules, key)
     try:
-        sys.path.insert(0, PROJECT_ROOT)
-        for entry in extra_path:
-            sys.path.insert(0, entry)
-        with open(MAIN_PATH, "r", encoding="utf-8") as handle:
-            source = handle.read()
-        code = compile(source, MAIN_PATH, "exec")
-        exec(code, namespace)  # noqa: S102 - the documented launch mechanism
-        return namespace
+        yield root
     finally:
-        sys.path[:] = original_path
+        for key in list(sys.modules):
+            if key == PACKAGE or key.startswith(PACKAGE + "."):
+                sys.modules.pop(key)
 
 
-def test_root_resolved_from_sys_path_without_file(monkeypatch):
-    purged = []
-    _stub_modules(monkeypatch, purged)
-
-    namespace = {"__name__": "__main__"}
-    _run_entry(namespace)
-
-    assert os.path.normcase(namespace["_ROOT"]) == os.path.normcase(PROJECT_ROOT)
-    assert purged and os.path.normcase(purged[-1]) == os.path.normcase(PROJECT_ROOT)
+def launch(root):
+    return runpy.run_path(str(root / "main.py"), run_name="__main__")
 
 
-def test_root_resolved_from_valid_file(monkeypatch):
-    purged = []
-    _stub_modules(monkeypatch, purged)
+def test_isolation_and_hot_reload(project, monkeypatch):
+    names = ("main", "core", "core.results", "ui", "ui.main_window",
+             "utils", "bootstrap", "material_convert_extra")
+    foreign = {name: ModuleType(name) for name in names}
+    for name, module in foreign.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    before = sys.path[:]
+    launch(project)
+    old = sys.modules["material_convert.ui.main_window"]
+    assert old.events == ["show"]
+    assert old.lazy() == 42
+    helper = sys.modules["material_convert.helper"]
+    launch(project)
+    new = sys.modules["material_convert.ui.main_window"]
+    assert old.events == ["show", "close"]
+    assert new is not old and new.events == ["show"]
+    assert new.lazy() == 42 and sys.modules["material_convert.helper"] is not helper
+    assert sys.path == before
+    assert all(sys.modules.get(k) is v for k, v in foreign.items())
 
-    namespace = {"__name__": "__main__", "__file__": MAIN_PATH}
-    _run_entry(namespace)
 
-    assert os.path.normcase(namespace["_ROOT"]) == os.path.normcase(PROJECT_ROOT)
+@pytest.mark.parametrize("stale", [None, "main.py", "launch.py"])
+def test_legacy_shelf(project, tmp_path, monkeypatch, stale):
+    foreign = tmp_path / "other"
+    (foreign / "core").mkdir(parents=True)
+    (foreign / "core" / "__init__.py").touch()
+    (foreign / "main.py").touch()
+    (foreign / "launch.py").touch()
+    monkeypatch.syspath_prepend(str(project))
+    monkeypatch.syspath_prepend(str(foreign))
+    before = sys.path[:]
+    scope = {"__name__": "__main__"}
+    if stale:
+        scope["__file__"] = str(foreign / stale)
+    exec((project / "main.py").read_text(encoding="utf-8"), scope)
+    assert sys.modules["material_convert.ui.main_window"].events == ["show"]
+    assert sys.path == before
 
 
-def test_foreign_file_is_ignored_in_favour_of_sys_path(monkeypatch):
-    purged = []
-    _stub_modules(monkeypatch, purged)
-
-    # another tool's __file__ is still bound in the Script Editor namespace
-    namespace = {"__name__": "__main__", "__file__": "C:/other_tool/main.py"}
-    _run_entry(namespace)
-
-    assert os.path.normcase(namespace["_ROOT"]) == os.path.normcase(PROJECT_ROOT)
+def test_import_exposes_show_without_opening_window(project):
+    scope = runpy.run_path(str(project / "main.py"), run_name="main")
+    window = sys.modules["material_convert.ui.main_window"]
+    assert not window.events
+    scope["show"]()
+    assert window.events == ["show"]
 
 
-def test_unresolvable_root_degrades_without_raising(monkeypatch, capsys):
-    purged = []
-    _stub_modules(monkeypatch, purged)
-
-    namespace = {"__name__": "__main__"}
-    original_path = list(sys.path)
-    try:
-        # remove every directory that looks like this project
-        sys.path[:] = [p for p in sys.path
-                       if os.path.normcase(os.path.abspath(p or ".")) !=
-                       os.path.normcase(PROJECT_ROOT)]
-        with open(MAIN_PATH, "r", encoding="utf-8") as handle:
-            source = handle.read()
-        exec(compile(source, MAIN_PATH, "exec"), namespace)  # noqa: S102
-    finally:
-        sys.path[:] = original_path
-
-    assert namespace["_ROOT"] is None
-    assert purged == []
+def test_unresolvable_root(project, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "path", [])
+    exec((project / "main.py").read_text(encoding="utf-8"), {"__name__": "__main__"})
+    assert PACKAGE not in sys.modules
     assert "project root not found" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["material_convert", "material_convert.core.logger"])
+def test_foreign_package_collision_is_not_evicted(project, monkeypatch, name):
+    foreign = ModuleType(name)
+    foreign.__file__ = str(project.parent / "other" / "logger.py")
+    monkeypatch.setitem(sys.modules, name, foreign)
+    with pytest.raises(RuntimeError, match="collision"):
+        launch(project)
+    assert sys.modules[name] is foreign
+    assert "material_convert.ui.main_window" not in sys.modules
+
+
+def test_real_window_reloads_in_isolation():
+    # Keep the suite's existing QApplication and imported classes intact.
+    pytest.importorskip("PySide6")
+    subprocess.run([sys.executable, str(ROOT / "tests" / "launcher_smoke.py")],
+                   cwd=ROOT, check=True, timeout=90)

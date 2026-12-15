@@ -3,9 +3,9 @@ import sys
 import pytest
 import maya.cmds as cmds
 
-from core.builder_context import BuilderContext
-from core.config_loader import ConfigLoader
-from core.logger import LogLevel, Logger
+from material_convert.core.builder_context import BuilderContext
+from material_convert.core.config_loader import ConfigLoader
+from material_convert.core.logger import LogLevel, Logger
 
 
 def test_core_builder_context_imports_without_ui():
@@ -15,12 +15,12 @@ def test_core_builder_context_imports_without_ui():
     re-import must succeed and must not load any ui module.
     """
     for name in list(sys.modules):
-        if name == "ui" or name.startswith("ui.") or name == "core.builder_context":
+        if name == "material_convert.ui" or name.startswith("material_convert.ui.") or name == "material_convert.core.builder_context":
             del sys.modules[name]
 
-    import core.builder_context  # noqa: F401  must not raise
+    import material_convert.core.builder_context  # noqa: F401  must not raise
 
-    assert not any(name == "ui" or name.startswith("ui.") for name in sys.modules)
+    assert not any(name == "material_convert.ui" or name.startswith("material_convert.ui.") for name in sys.modules)
 
 
 def test_create_node_uses_shading_node(monkeypatch):

@@ -2,11 +2,11 @@
 
 import pytest
 
-from core.builder_context import BuilderContext
-from core.logger import Logger
-from ui import QtCore, QtWidgets
-from ui.tabs import batch_builder_tab as tab_module
-from ui.tabs.batch_builder_tab import BatchBuilderTab
+from material_convert.core.builder_context import BuilderContext
+from material_convert.core.logger import Logger
+from material_convert.ui import QtCore, QtWidgets
+from material_convert.ui.tabs import batch_builder_tab as tab_module
+from material_convert.ui.tabs.batch_builder_tab import BatchBuilderTab
 
 
 @pytest.fixture(scope="module")

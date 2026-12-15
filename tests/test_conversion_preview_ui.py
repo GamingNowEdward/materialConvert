@@ -2,7 +2,7 @@
 
 import pytest
 
-from core.conversion_preview import (
+from material_convert.core.conversion_preview import (
     ConversionPreviewReport,
     MaterialPreview,
     PreviewFinding,
@@ -11,12 +11,12 @@ from core.conversion_preview import (
     STATUS_SKIPPED,
     STATUS_WARNING,
 )
-from core.logger import Logger
-from core.results import ConversionResult
-from ui import QtCore, QtWidgets
-from ui.conversion_preview_panel import ConversionPreviewPanel
-from ui.tabs import converter_tab as tab_module
-from ui.tabs.converter_tab import ConverterTab
+from material_convert.core.logger import Logger
+from material_convert.core.results import ConversionResult
+from material_convert.ui import QtCore, QtWidgets
+from material_convert.ui.conversion_preview_panel import ConversionPreviewPanel
+from material_convert.ui.tabs import converter_tab as tab_module
+from material_convert.ui.tabs.converter_tab import ConverterTab
 
 
 @pytest.fixture(scope="module")
@@ -172,7 +172,7 @@ def test_panel_view_in_log_emits_exact_run_and_selected_material(qapp):
 def test_preview_tab_does_not_duplicate_core_dry_run_summary(qapp, monkeypatch):
     tab = _tab(qapp)
     _select_target(tab, "aiOpenPBRSurface")
-    from core.conversion_preview import ConversionPreviewer
+    from material_convert.core.conversion_preview import ConversionPreviewer
     sample = _report()
     monkeypatch.setattr(ConversionPreviewer, "_scene_signature", lambda self: {})
     monkeypatch.setattr(ConversionPreviewer, "analyze_material",
@@ -208,8 +208,8 @@ def test_preview_tab_forwards_view_in_log_to_configured_handler(qapp, monkeypatc
 
 def test_main_window_view_in_log_drains_pending_records_and_selects_material(
         qapp, monkeypatch):
-    from ui import log_panel
-    from ui import main_window as main_window_module
+    from material_convert.ui import log_panel
+    from material_convert.ui import main_window as main_window_module
 
     logger = Logger()
     monkeypatch.setattr(main_window_module, "get_logger", lambda: logger)

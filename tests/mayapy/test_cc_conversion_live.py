@@ -32,7 +32,7 @@ class CCConversionLive(support.MayaTestCase):
                     yield src, tgt
 
     def _setup(self, src, tgt, common_attr, name):
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         cc_cfg = self.loader.get_color_correction_config(src.renderer)
@@ -84,7 +84,7 @@ class CCConversionLive(support.MayaTestCase):
                     attr = src.get_maya_attr(common)
                     cmds.connectAttr("%s.%s" % (cc, cc_cfg.output), "%s.%s" % (mat, attr), force=True)
 
-                from core.converter import MaterialConverter
+                from material_convert.core.converter import MaterialConverter
                 result = MaterialConverter(config=self.loader).convert(mat, tgt.node_type)
                 self.assertTrue(result.converted, result.reason)
                 target = result.new_material
@@ -116,7 +116,7 @@ class CCConversionLive(support.MayaTestCase):
                 attr = src.get_maya_attr("baseColor")
                 cmds.connectAttr("%s.%s" % (cc, cc_cfg.output), "%s.%s" % (mat, attr), force=True)
 
-                from core.converter import MaterialConverter
+                from material_convert.core.converter import MaterialConverter
                 result = MaterialConverter(config=self.loader).convert(mat, tgt.node_type)
                 self.assertTrue(result.converted, result.reason)
 
@@ -169,7 +169,7 @@ class CCConversionLive(support.MayaTestCase):
                 # the only viable slot, exactly as in the reported bug.
                 cmds.connectAttr("%s.outAlpha" % cc, "%s.%s" % (mat, src_attr), force=True)
 
-                from core.converter import MaterialConverter
+                from material_convert.core.converter import MaterialConverter
                 result = MaterialConverter(config=self.loader).convert(mat, tgt.node_type)
                 self.assertTrue(result.converted, result.reason)
 
@@ -221,7 +221,7 @@ class CCConversionLive(support.MayaTestCase):
                 cmds.connectAttr("%s.outColor" % lyr, "%s.%s" % (mat, attr), force=True)
                 before = self._layer_snapshot(lyr)
 
-                from core.converter import MaterialConverter
+                from material_convert.core.converter import MaterialConverter
                 result = MaterialConverter(config=self.loader).convert(mat, tgt.node_type)
                 self.assertTrue(result.converted, result.reason)
 
@@ -272,7 +272,7 @@ class CCConversionLive(support.MayaTestCase):
                 cmds.connectAttr(mid2 + ".output", "%s.%s" % (mat, attr), force=True)
                 src_before = support.upstream_plug("%s.%s" % (mat, attr))
 
-                from core.converter import MaterialConverter
+                from material_convert.core.converter import MaterialConverter
                 result = MaterialConverter(config=self.loader).convert(mat, tgt.node_type)
                 self.assertTrue(result.converted, result.reason)
                 self.assertTrue(

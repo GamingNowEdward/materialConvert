@@ -1,8 +1,32 @@
 import json
+from pathlib import Path
+import subprocess
+import sys
 
-from core.config_loader import ConfigLoader, normalize_keyword
+from material_convert.core.config_loader import ConfigLoader, normalize_keyword
 
 VALID_RENDERERS = {"arnold", "redshift", "vray"}
+
+
+def test_conversion_rules_import_without_maya():
+    # conftest installs Maya stubs for the rest of this suite. Use a fresh
+    # interpreter to also catch eager imports in the package initializer.
+    subprocess.run(
+        [sys.executable, "-S", "-c",
+         "import sys, material_convert.core.conversion_rules; from material_convert.core import ConfigLoader; "
+         "ConfigLoader(); assert 'maya' not in sys.modules"],
+        cwd=Path(__file__).resolve().parents[1], check=True)
+
+
+def test_core_package_exports_public_api():
+    from material_convert.core import (MaterialConverter, node_utils, apply_prerequisites,
+                      apply_attr_prerequisites)
+    from material_convert.core import converter, prerequisites
+
+    assert MaterialConverter is converter.MaterialConverter
+    assert node_utils is converter.node_utils
+    assert apply_prerequisites is prerequisites.apply_prerequisites
+    assert apply_attr_prerequisites is prerequisites.apply_attr_prerequisites
 
 
 def test_normalize_keyword():
@@ -371,7 +395,7 @@ def test_bn_extra_nodes_missing_node_type(tmp_path, monkeypatch):
 
 def test_vray_sss_switches_are_declared():
     """The Builder enables the V-Ray new SSS mode (translucencyMode = 6)."""
-    from core.config_loader import ConfigLoader
+    from material_convert.core.config_loader import ConfigLoader
 
     vray = ConfigLoader().get_material_config("VRayMtl")
 
@@ -385,7 +409,7 @@ def test_vray_sss_switches_are_declared():
 
 def test_normal_space_mapping_round_trips():
     """normal_space provides an explicit space -> switch-value mapping (config-driven)."""
-    from core.config_loader import ConfigLoader
+    from material_convert.core.config_loader import ConfigLoader
 
     loader = ConfigLoader()
     maya_normal = loader.get_bump_normal_config("maya").normal
@@ -402,7 +426,7 @@ def test_normal_space_mapping_round_trips():
 
 
 def test_normal_space_absent_means_tangent_only():
-    from core.config_loader import ConfigLoader
+    from material_convert.core.config_loader import ConfigLoader
 
     arnold_normal = ConfigLoader().get_bump_normal_config("arnold").normal
     assert arnold_normal.supported_spaces == set()

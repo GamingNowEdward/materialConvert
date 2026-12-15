@@ -1,8 +1,8 @@
 import pytest
 
-from core.config_loader import ColorCorrectionConfig, ConfigLoader
-from core.logger import LogLevel, Logger
-import core.node_utils as node_utils
+from material_convert.core.config_loader import ColorCorrectionConfig, ConfigLoader
+from material_convert.core.logger import LogLevel, Logger
+import material_convert.core.node_utils as node_utils
 
 
 def _cc(hue_range=None, hue_center=0):

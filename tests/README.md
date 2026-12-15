@@ -13,6 +13,7 @@ The suite is split in two independent halves:
 
 ```
 tests/
+  launcher_smoke.py               # isolated real Qt window with simulated foreign modules
   conftest.py                     # stubs maya.cmds for the pure suite
   support.py                      # shared mayapy harness (import-safe)
   test_*.py                       # pure suite (CI)
@@ -114,3 +115,8 @@ Run these in Maya after a change that touches UI or scene wiring:
    interrupt with an exception → no re-entry, buttons and progress bar recover.
 7. Four startup scenarios (no `__file__`, foreign `__file__`, leftover `main`
    module, another tool already imported `core`/`ui`) → the correct root loads.
+
+Run `mayapy tests/launcher_smoke.py` in a fresh process from the repository root
+to exercise the launcher with Maya's Qt binding. It simulates the other tools'
+module registrations without running their code. The pure suite runs the same
+window checks with PySide6 and stubbed Maya commands.

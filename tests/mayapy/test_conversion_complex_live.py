@@ -35,7 +35,7 @@ class ComplexConversionLive(support.MayaTestCase):
         self.assertGreater(checked, 0)
 
     def _check(self, src, tgt):
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mat = support.build_material(
@@ -77,7 +77,7 @@ class ComplexConversionLive(support.MayaTestCase):
         )
         cmds.setAttr(mat + ".useRoughness", 0)
 
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
         result = MaterialConverter(config=self.loader).convert(mat, "aiStandardSurface")
         self.assertTrue(result.converted, result.reason)
         target = result.new_material

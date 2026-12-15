@@ -13,7 +13,7 @@ import support
 
 cmds = support.cmds
 
-from core.results import summarize_results
+from material_convert.core.results import summarize_results
 
 
 @unittest.skipIf(cmds is None, "mayapy required")
@@ -37,7 +37,7 @@ class DisplacementLive(support.MayaTestCase):
         disp = cmds.shadingNode("displacementShader", asShader=True, name="disp_native")
         cmds.connectAttr(disp + ".displacement", sg + ".displacementShader", force=True)
 
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
         result = MaterialConverter(config=self.loader).convert(mat, "VRayMtl")
         self.assertTrue(result.converted, result.reason)
         # both sentinels -> native displacement node on the SG untouched
@@ -66,7 +66,7 @@ class DisplacementLive(support.MayaTestCase):
                         {"displacementTexture": "C:/tex/disp.exr"},
                         use_full_chain=False,
                     )
-                    from core.converter import MaterialConverter
+                    from material_convert.core.converter import MaterialConverter
                     result = MaterialConverter(config=self.loader).convert(mat, tgt.node_type)
                     self.assertTrue(result.converted, result.reason)
                     nodes = cmds.ls(type=tgt.displacement_node_type) or []
@@ -93,7 +93,7 @@ class DisplacementLive(support.MayaTestCase):
 
     def test_texture_connect_failure_fails_conversion(self):
         src, tgt = self._real_displacement_pair()
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mat = support.build_material(
@@ -118,7 +118,7 @@ class DisplacementLive(support.MayaTestCase):
 
     def test_scale_write_failure_is_a_reported_issue(self):
         src, tgt = self._real_displacement_pair()
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mat = support.build_material(
@@ -147,7 +147,7 @@ class DisplacementLive(support.MayaTestCase):
 
     def test_source_read_failure_fails_conversion(self):
         src, tgt = self._real_displacement_pair()
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mat = support.build_material(

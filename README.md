@@ -10,29 +10,14 @@ Maya toolkit for PBR material conversion, building, and scene management across 
 
 ## Installation
 
-Place the `materialConvert` folder anywhere, then create a Shelf button in Maya with the following 3 lines (replace the path with your actual path):
-
-**Option 1: Copy to Maya scripts directory (recommended)**
+Place the entire project folder anywhere. Use the following Python command for a Maya Shelf button, replacing the path with your own.
 
 ```python
-import sys
-sys.path.insert(0, r"C:\Users\<username>\Documents\maya\<version>\scripts\materialConvert")
-exec(open(r"C:\Users\<username>\Documents\maya\<version>\scripts\materialConvert\main.py").read())
+import runpy
+runpy.run_path(r"C:\tools\materialConvert\main.py", run_name="__main__")
 ```
 
-**Option 2: Place in any directory**
-
-```python
-import sys
-sys.path.insert(0, r"your_path\materialConvert")
-exec(open(r"your_path\materialConvert\main.py").read())
-```
-
-**Option 3: Use bat file (easiest)**
-
-Double-click `copy_launch.bat` to copy the launch command to clipboard, then paste directly into Maya Script Editor.
-
-`main.py` does **not** require `__file__`: it accepts the executing file's directory only when that directory really is this project, otherwise it falls back to the first `sys.path` entry containing `main.py` + `core/__init__.py`. Both `exec(open(...).read())` snippets above and the bat launcher therefore resolve the same project root.
+On Windows, double-click `copy_launch.bat` to copy the command. Older buttons that insert the project root into `sys.path` and execute `main.py` still work. Switch to the command above to avoid changing the import order for other tools.
 
 **Supported**: Maya 2024+
 **Requires**: none (zero external dependencies, pure `maya.cmds` API)
@@ -187,8 +172,8 @@ Source material → [Source JSON config] → Universal format → [Target JSON c
 - **Config-driven CC types**: Color-correction node detection reads the node types defined in `config/colorCorrection.json`; adding a configured CC type requires no Python type-list update
 - **Easy extension**: Adding new renderer support = add JSON file in `config/material/`, no code changes needed
 - **Modular converters**: 4 independent modules handle attribute transfer, bump/normal, color correction, and displacement
-- **Unified imports**: PySide version detection centralized in `ui/__init__.py`
-- **Co-existence-safe startup**: the project root is put first on `sys.path`, and same-named top-level packages (`core` / `ui` / `main`) owned by another flat-layout tool are released — including their cached submodules — so the last launched tool wins without breaking the other's open window
+- **Unified imports**: PySide version detection centralized in `material_convert/ui/__init__.py`
+- **Isolated startup** loads and refreshes the `material_convert` package by path, preserving other tools’ modules and Python search order.
 - **Logging**: Unified structured logger (ERROR/WARN/SKIP/INFO/DEBUG/OK) with ring buffer; the visible Log tab mirrors the buffer via the single-consumer `drain()` API, removing rows evicted from the buffer. Log rows that carry nodes can right-click `Select Node(s)` to select them directly. Logger and UI model both retain at most `DEFAULT_MAX_RECORDS` (20,000) records
 
 ## Project Structure
@@ -209,43 +194,44 @@ materialConvert/
 │   ├── colorSpace.json              # Color space auto-match rules
 │   ├── texture_channels.json        # Batch Builder filename-to-channel rules
 │   └── builder_naming.json          # Material Builder naming conventions
-├── core/                            # Core engine
-│   ├── converter.py                 # MaterialConverter dispatcher
-│   ├── results.py                   # ConversionResult / BuildResult result models
-│   ├── converters/                  # Business conversion modules
-│   │   ├── attribute.py             # Attribute collection & transfer
-│   │   ├── bump.py                  # Bump/normal conversion
-│   │   ├── cc.py                    # Color correction conversion
-│   │   └── displacement.py          # Displacement conversion
-│   ├── config_loader.py             # JSON config parser
-│   ├── filename_match.py            # Shared filename -> texture-channel matching rules
-│   ├── config_schema.py             # Offline JSON structure validation (pure Python)
-│   ├── module_reload.py             # Path-based purge of this project's modules on reload
-│   ├── node_utils.py                # Maya node utility functions
-│   ├── prerequisites.py             # Renderer prerequisite handling
-│   ├── logger.py                    # Unified logging module
-│   ├── builder_context.py           # Material Builder shared state
-│   ├── texture_scanner.py           # Directory scanning / filename-to-channel parsing
-│   ├── batch_builder.py             # Batch build orchestration
-│   ├── material_builder.py          # Material Builder core logic
-│   ├── colorspace.py                # Color-space match core (name/channel drivers + resolver + matcher)
-│   └── config_validator.py          # JSON config validation (Log tab)
-├── ui/                              # User interface
-│   ├── main_window.py               # Main window (QMainWindow + QTabWidget)
-│   ├── feedback.py                  # Best-effort operation feedback decorator
-│   ├── operation_state.py           # Re-entrancy guard for UI operations (busy state)
-│   ├── log_panel.py                 # Embedded global log viewer (polling, filters, QTableView)
-│   ├── styles.py                    # QSS dark theme
-│   ├── widgets.py                   # Shared target-combo population helper
-│   └── tabs/                        # Six functional tabs
-│       ├── converter_tab.py         # Material conversion
-│       ├── builder_tab.py           # Material Builder
-│       ├── batch_builder_tab.py     # Batch Builder
-│       ├── colorspace_tab.py        # Colorspace (file-node color-space management)
-│       ├── node_tools_tab.py        # Node Tools
-│       └── log_tab.py               # Log (global log viewer + config validation)
+├── material_convert/
+│   ├── __init__.py
+│   ├── core/                            # Core engine
+│   │   ├── converter.py                 # MaterialConverter dispatcher
+│   │   ├── conversion_rules.py          # Shared weight and channel rules for preview and conversion
+│   │   ├── results.py                   # ConversionResult / BuildResult result models
+│   │   ├── converters/                  # Business conversion modules
+│   │   │   ├── attribute.py             # Attribute collection & transfer
+│   │   │   ├── bump.py                  # Bump/normal conversion
+│   │   │   ├── cc.py                    # Color correction conversion
+│   │   │   └── displacement.py          # Displacement conversion
+│   │   ├── config_loader.py             # JSON config parser
+│   │   ├── filename_match.py            # Shared filename -> texture-channel matching rules
+│   │   ├── config_schema.py             # Offline JSON structure validation (pure Python)
+│   │   ├── node_utils.py                # Maya node utility functions
+│   │   ├── prerequisites.py             # Renderer prerequisite handling
+│   │   ├── logger.py                    # Unified logging module
+│   │   ├── builder_context.py           # Material Builder shared state
+│   │   ├── texture_scanner.py           # Directory scanning / filename-to-channel parsing
+│   │   ├── batch_builder.py             # Batch build orchestration
+│   │   ├── material_builder.py          # Material Builder core logic
+│   │   ├── colorspace.py                # Color-space match core (name/channel drivers + resolver + matcher)
+│   │   └── config_validator.py          # JSON config validation (Log tab)
+│   └── ui/                              # User interface
+│       ├── main_window.py               # Main window (QMainWindow + QTabWidget)
+│       ├── feedback.py                  # Best-effort operation feedback decorator
+│       ├── operation_state.py           # Re-entrancy guard for UI operations (busy state)
+│       ├── log_panel.py                 # Embedded global log viewer (polling, filters, QTableView)
+│       ├── styles.py                    # QSS dark theme
+│       ├── widgets.py                   # Shared target-combo population helper
+│       └── tabs/                        # Six functional tabs
+│           ├── converter_tab.py         # Material conversion
+│           ├── builder_tab.py           # Material Builder
+│           ├── batch_builder_tab.py     # Batch Builder
+│           ├── colorspace_tab.py        # Colorspace (file-node color-space management)
+│           ├── node_tools_tab.py        # Node Tools
+│           └── log_tab.py               # Log (global log viewer + config validation)
 ├── docs/                            # Documentation
-│   ├── AGENTS.md                    # AI Agent development guide
 │   ├── CONVERSION_SPEC.md           # Full conversion specification
 │   ├── CONVERSION_SPEC_zh.md        # 中文版转换规格说明
 │   ├── CONFIG_GUIDE.md              # Renderer JSON config authoring guide
@@ -263,6 +249,7 @@ materialConvert/
 ├── requirements-dev.txt             # Dev/CI-only deps (pytest, PySide6)
 ├── .github/
 │   └── workflows/test.yml           # CI: pytest + guard script (Python 3.11 + PySide6)
+├── AGENTS.md                    # AI Agent development guide
 ├── main.py                          # Entry script
 ├── copy_launch.bat                  # Double-click to copy launch command
 ├── LICENSE

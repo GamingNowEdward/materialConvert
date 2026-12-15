@@ -40,7 +40,7 @@ class CrossConversionMatrix(support.MayaTestCase):
         self.assertGreater(pairs, 0)
 
     def _check_pair(self, src, tgt):
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         converter = MaterialConverter(config=self.loader)
@@ -68,6 +68,11 @@ class CrossConversionMatrix(support.MayaTestCase):
                 cmds.objExists(tgt_plug),
                 "target plug missing for %s: %s" % (common_attr, tgt_plug))
             tgt_type = cmds.getAttr(tgt_plug, type=True)
+            # VRayMtl stores effective emission in a single color input.
+            if (common_attr == "emissionColor" and tgt.node_type == "VRayMtl"
+                    and "emissionWeight" in source_values):
+                weight, _ = source_values["emissionWeight"]
+                src_value = tuple(channel * weight for channel in src_value)
             expected = support.expected_target_value(src_value, tgt_type)
             actual = support.read_plug_value(tgt_plug)
             support.assert_plug_equal(

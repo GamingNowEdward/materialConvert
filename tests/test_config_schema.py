@@ -2,7 +2,10 @@
 
 import json
 
-from core import config_schema
+import pytest
+
+from material_convert.core import config_schema
+from material_convert.core.config_loader import ConfigLoader
 
 
 def _base(tmp_path):
@@ -51,6 +54,77 @@ def _write_material(tmp_path, filename, payload):
 
 def test_shipped_config_is_clean():
     assert config_schema.run_all() == []
+
+
+def _rule_material(tmp_path):
+    _base(tmp_path)
+    _write_material(tmp_path, "common.json", {
+        "color_weight_pairs": [["baseColor", "baseWeight"]],
+        "base": {"baseColor": "baseColor", "baseWeight": "baseWeight"},
+        "sheen": {"amount": "amount", "width": "width", "size": "size"},
+    })
+    return {
+        "material": {
+            "node_type": "testMat", "uiPanel_display_name": "Test", "renderer": "arnold",
+            "fold_weight": ["baseColor"],
+            "limitations": [{"channel": "sheen", "attributes": ["width", "size"],
+                             "active_when": "amount", "message": "Limited sheen."}],
+        },
+        "base": {"baseColor": "pigment", "baseWeight": ""},
+        "sheen": {"amount": "strength", "width": "", "size": ""},
+    }
+
+
+def test_load_rules_on_an_unrelated_material(tmp_path, monkeypatch):
+    payload = _rule_material(tmp_path)
+    _write_material(tmp_path, "TestMat.json", payload)
+    assert not _errors(config_schema.validate_material_files(str(tmp_path)))
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+    cfg = ConfigLoader().get_material_config("testMat")
+    assert cfg.folds_weight("baseColor")
+    assert not cfg.folds_weight("emissionColor")
+    assert cfg.limitations == tuple(payload["material"]["limitations"])
+    assert "limitations" not in cfg.attr_map and "fold_weight" not in cfg.attr_map
+
+
+@pytest.mark.parametrize("section,key,value,field", [
+    ("material", "fold_weight", "baseColor", "fold_weight"),
+    ("material", "fold_weight", ["baseColor", "baseColor"], "fold_weight[1]"),
+    ("material", "fold_weight", ["unknown"], "fold_weight[0]"),
+    ("base", "baseColor", "", "fold_weight[0]"),
+    ("base", "baseWeight", "weight", "fold_weight[0]"),
+    ("material", "limitations", {}, "limitations"),
+    ("rule", "active_when", "unknown", "limitations[0].active_when"),
+    ("rule", "channel", "missing", "limitations[0].channel"),
+    ("rule", "attributes", ["width", "width"], "limitations[0].attributes[1]"),
+    ("rule", "attributes", ["baseColor"], "limitations[0].attributes[0]"),
+    ("rule", "attributes", [], "limitations[0].attributes"),
+    ("rule", "message", "", "limitations[0].message"),
+    ("sheen", "width", "actualWidth", "limitations[0].attributes[0]"),
+])
+def test_rule_errors_identify_the_file_and_field(tmp_path, section, key, value, field):
+    payload = _rule_material(tmp_path)
+    data = payload["material"]["limitations"][0] if section == "rule" else payload[section]
+    data[key] = value
+    _write_material(tmp_path, "TestMat.json", payload)
+    errors = _errors(config_schema.run_all(str(tmp_path)))
+    assert any(e.filename == "TestMat.json" and e.field_path == "material." + field
+               for e in errors)
+
+
+def test_duplicate_limit_is_rejected_at_load_time(tmp_path, monkeypatch):
+    payload = _rule_material(tmp_path)
+    payload["material"]["limitations"] *= 2
+    _write_material(tmp_path, "TestMat.json", payload)
+    _write_material(tmp_path, "Other.json", {
+        "material": {"node_type": "other", "renderer": "arnold", "uiPanel_display_name": "Other"},
+    })
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+    loader = ConfigLoader()
+    assert loader.get_material_config("testMat") is None
+    assert loader.get_material_config("other").limitations == ()
+    assert any("TestMat.json:material.limitations[1].channel" in r.message
+               for r in loader.log.poll(0) if r.level == "ERROR")
 
 
 def test_missing_material_block_is_an_error(tmp_path):
@@ -228,8 +302,8 @@ def test_extra_nodes_require_type_and_path(tmp_path):
 
 
 def test_loader_keeps_first_duplicate_and_sorts_files(tmp_path, monkeypatch):
-    from core.config_loader import ConfigLoader
-    from core.logger import get_logger
+    from material_convert.core.config_loader import ConfigLoader
+    from material_convert.core.logger import get_logger
 
     _base(tmp_path)
     _write_material(tmp_path, "AAAFirst.json", {

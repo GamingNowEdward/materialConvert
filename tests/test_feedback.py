@@ -3,7 +3,7 @@ import types
 import pytest
 import maya.cmds as cmds
 
-from ui import feedback
+from material_convert.ui import feedback
 
 
 class _Log:

@@ -61,13 +61,13 @@ class MaterialWorkflowLive(support.MayaTestCase):
         self.assertEqual(blocked.status.lower(), "blocked")
 
     def _preview(self, material, target):
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         converter = MaterialConverter(config=self.loader)
         return converter.preview_conversion([material], target).materials[0]
 
     def test_replaced_source_is_skipped_and_other_material_converts(self):
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
 
         converter = MaterialConverter(config=self.loader)
         first = support.create_material("aiStandardSurface", "first")
@@ -92,6 +92,51 @@ class MaterialWorkflowLive(support.MayaTestCase):
                          second + ".outColor")
         self.assertFalse(cmds.objExists(valid.new_material))
 
+    def test_arnold_strength_recheck_skips_only_changed_material(self):
+        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.logger import Logger
+
+        if not support.is_plugin_loaded("redshift4maya"):
+            self.skipTest("Redshift required")
+        target = "RedshiftOpenPBRMaterial"
+        if target not in cmds.allNodeTypes():
+            self.skipTest("Redshift OpenPBR required")
+        log = Logger()
+        converter = MaterialConverter(config=self.loader, logger=log)
+        materials, normals, groups, files = [], [], [], []
+        for name in ("changed", "stable"):
+            mat = support.create_material("aiStandardSurface", name)
+            materials.append(mat)
+            groups.append(self._surface(mat, name + "SG"))
+            normal = cmds.shadingNode("aiNormalMap", asUtility=True)
+            normals.append(normal)
+            texture = cmds.shadingNode("file", asTexture=True)
+            files.append(texture)
+            cmds.connectAttr(texture + ".outColor", normal + ".input")
+            cmds.connectAttr(normal + ".outValue", mat + ".normalCamera")
+            cmds.setAttr(normal + ".strength", 0.37)
+
+        report = converter.preview_conversion(materials, target)
+        for item in report.materials:
+            self.assertEqual(item.status, "Ready", item.reasons)
+            self.assertAlmostEqual(item.state["normal"]["scale"], 0.37, places=5)
+        self.assertFalse(any("bumpHeight" in r.message for r in log.poll(0)))
+
+        cmds.setAttr(normals[0] + ".strength", 0.62)
+        skipped, converted = converter.convert_preview(report, materials, target)
+        self.assertTrue(skipped.skipped, skipped.reason)
+        self.assertIn("scale changed", skipped.reason)
+        self.assertTrue(cmds.isConnected(materials[0] + ".outColor",
+                                         groups[0] + ".surfaceShader"))
+        self.assertTrue(converted.converted, converted.reason)
+        plug = support.upstream_plug(converted.new_material + ".geometry_normal")
+        self.assertTrue(plug)
+        node = plug.split(".")[0]
+        self.assertEqual(cmds.nodeType(node), "RedshiftBumpMap")
+        self.assertAlmostEqual(cmds.getAttr(node + ".scale"), 0.37, places=5)
+        self.assertEqual(cmds.getAttr(node + ".inputType"), 1)
+        self.assertTrue(cmds.isConnected(files[1] + ".outColor", node + ".input"))
+
     def test_preview_legacy_normal_does_not_create_file_or_uv_nodes(self):
         if not support.is_plugin_loaded("redshift4maya"):
             self.skipTest("Redshift required")
@@ -107,10 +152,10 @@ class MaterialWorkflowLive(support.MayaTestCase):
         self.assertIn("legacy", str(result).lower())
 
     def test_edited_build_uses_correct_paths_and_can_be_undone_once(self):
-        from core.batch_builder import BatchBuilder
-        from core.builder_context import BuilderContext
-        from core.texture_model import TextureScanModel
-        from core.texture_scanner import TextureScanner
+        from material_convert.core.batch_builder import BatchBuilder
+        from material_convert.core.builder_context import BuilderContext
+        from material_convert.core.texture_model import TextureScanModel
+        from material_convert.core.texture_scanner import TextureScanner
 
         root = Path(self.temp_dir())
         for name in ("Cliff", "Pebble"):

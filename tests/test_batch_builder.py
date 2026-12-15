@@ -1,6 +1,6 @@
-from core.batch_builder import BatchBuilder
-from core.logger import Logger
-from core.results import summarize_build_results
+from material_convert.core.batch_builder import BatchBuilder
+from material_convert.core.logger import Logger
+from material_convert.core.results import summarize_build_results
 
 
 class FakeMaterialBuilder:
@@ -29,7 +29,7 @@ class FakeMaterialBuilder:
 
 
 def _make_batch(monkeypatch):
-    monkeypatch.setattr("core.batch_builder.MaterialBuilder", FakeMaterialBuilder)
+    monkeypatch.setattr("material_convert.core.batch_builder.MaterialBuilder", FakeMaterialBuilder)
     FakeMaterialBuilder.instances = []
     FakeMaterialBuilder.fail_names = set()
     return BatchBuilder(ctx=object(), logger=Logger())
@@ -105,7 +105,7 @@ def _materials(*names):
 
 def _record_undo(monkeypatch, undo_calls):
     monkeypatch.setattr(
-        "core.batch_builder.cmds.undoInfo", lambda **kwargs: undo_calls.append(kwargs)
+        "material_convert.core.batch_builder.cmds.undoInfo", lambda **kwargs: undo_calls.append(kwargs)
     )
 
 

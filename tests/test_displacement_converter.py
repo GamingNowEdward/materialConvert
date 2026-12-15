@@ -7,9 +7,9 @@ must stay distinguishable from "source data could not be read".
 
 import types
 
-from core.converters import displacement as displacement_module
-from core.converters.displacement import DisplacementConverter
-from core.logger import LogLevel, Logger
+from material_convert.core.converters import displacement as displacement_module
+from material_convert.core.converters.displacement import DisplacementConverter
+from material_convert.core.logger import LogLevel, Logger
 
 
 class FakeUtils:

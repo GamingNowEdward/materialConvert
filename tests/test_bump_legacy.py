@@ -7,10 +7,10 @@ its ownership is unambiguous.
 
 import types
 
-from core.converters import bump as bump_module
-from core.converters.bump import BumpConverter
-from core.logger import Logger
-from core.node_utils import P2D_CONNECTIONS
+from material_convert.core.converters import bump as bump_module
+from material_convert.core.converters.bump import BumpConverter
+from material_convert.core.logger import Logger
+from material_convert.core.node_utils import P2D_CONNECTIONS
 
 _MARKER = "mcEmbeddedSource"
 

@@ -35,7 +35,7 @@ class ConversionSpecialLive(support.MayaTestCase):
         cmds.setAttr(mat + ".sheenGlossiness", 0.4)
         cmds.setAttr(mat + ".roughnessAmount", 0.5)
 
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
         result = MaterialConverter(config=self.loader).convert(mat, "aiStandardSurface")
         self.assertTrue(result.converted, result.reason)
         target = result.new_material
@@ -56,7 +56,7 @@ class ConversionSpecialLive(support.MayaTestCase):
         cmds.setAttr(mat + ".coatGlossiness", 0.3)
         cmds.setAttr(mat + ".sheenGlossiness", 0.4)
 
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
         result = MaterialConverter(config=self.loader).convert(mat, "aiStandardSurface")
         self.assertTrue(result.converted, result.reason)
         target = result.new_material
@@ -74,7 +74,7 @@ class ConversionSpecialLive(support.MayaTestCase):
         cmds.setAttr(mat + ".sheenColor", 0.0, 0.0, 0.0)
         cmds.setAttr(mat + ".sheenColorAmount", 1.0)
 
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
         result = MaterialConverter(config=self.loader).convert(mat, "aiStandardSurface")
         self.assertTrue(result.converted, result.reason)
         self.assertAlmostEqual(cmds.getAttr(result.new_material + ".sheen"), 0.0, places=5)
@@ -87,7 +87,7 @@ class ConversionSpecialLive(support.MayaTestCase):
         mat = support.create_material("VRayMtl", "emit_src")
         cmds.setAttr(mat + ".illumColor", 1.0, 0.5, 0.25)
 
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
         result = MaterialConverter(config=self.loader).convert(mat, "aiStandardSurface")
         self.assertTrue(result.converted, result.reason)
         target = result.new_material
@@ -95,6 +95,63 @@ class ConversionSpecialLive(support.MayaTestCase):
         color = support.read_plug_value(target + ".emissionColor")
         for got, want in zip(color, (1.0, 0.5, 0.25)):
             self.assertAlmostEqual(float(got), want, places=4)
+
+    def test_weighted_emission_round_trip_through_vray(self):
+        self._require("VRayMtl")
+        from material_convert.core.converter import MaterialConverter
+
+        for cfg in support.available_material_configs(self.loader):
+            weight = cfg.get_maya_attr("emissionWeight")
+            if not weight:
+                continue
+            color = cfg.get_maya_attr("emissionColor")
+            for w in (0.0, 0.5, 1.0):
+                with self.subTest(src=cfg.node_type, weight=w):
+                    cmds.file(new=True, force=True)
+                    cv = MaterialConverter(config=self.loader)
+                    mat = support.create_material(cfg.node_type, "weighted")
+                    rgb = (1.0, 0.5, 0.25)
+                    cmds.setAttr(mat + "." + weight, w)
+                    cmds.setAttr(mat + "." + color, *rgb)
+                    vr = cv.convert(mat, "VRayMtl")
+                    self.assertTrue(vr.converted, vr.reason)
+                    expected = tuple(x * w for x in rgb)
+                    support.assert_plug_equal(self, support.read_plug_value(
+                        vr.new_material + ".illumColor"), expected, "V-Ray emission")
+                    back = cv.convert(vr.new_material, cfg.node_type)
+                    self.assertTrue(back.converted, back.reason)
+                    strength = cmds.getAttr(back.new_material + "." + weight)
+                    returned = support.read_plug_value(back.new_material + "." + color)
+                    support.assert_plug_equal(self, tuple(x * strength for x in returned),
+                                              expected, "effective emission after return")
+                    if not w:
+                        self.assertEqual(strength, 0)
+
+    def test_driven_emission_stays_live_and_does_not_edit_the_source(self):
+        self._require("VRayMtl")
+        self._require("aiStandardSurface")
+        from material_convert.core.converter import MaterialConverter
+
+        cmds.file(new=True, force=True)
+        mat = support.create_material("aiStandardSurface", "driven")
+        rgb = cmds.createNode("multiplyDivide")
+        driver = cmds.createNode("multDoubleLinear")
+        cmds.setAttr(rgb + ".input1", 0.6, 0.4, 0.2)
+        cmds.setAttr(driver + ".input2", 1)
+        cmds.connectAttr(rgb + ".output", mat + ".emissionColor")
+        cmds.connectAttr(driver + ".output", mat + ".emission")
+        weight_plug = support.upstream_plug(mat + ".emission")
+        cv = MaterialConverter(config=self.loader)
+        result = cv.convert(mat, "VRayMtl")
+        self.assertTrue(result.converted, result.reason)
+        self.assertFalse(result.issues, result.issues)
+        for w in (0, 0.5, 1):
+            cmds.setAttr(driver + ".input1", w)
+            support.assert_plug_equal(self, support.read_plug_value(
+                result.new_material + ".illumColor"), (0.6*w, 0.4*w, 0.2*w),
+                "V-Ray must follow changes to the connected weight")
+        self.assertEqual(support.upstream_plug(mat + ".emission"), weight_plug)
+        self.assertEqual(support.upstream_plug(mat + ".emissionColor"), rgb + ".output")
 
     def test_same_renderer_reuses_existing_bump_node(self):
         arnold = self.loader.get_material_config("aiStandardSurface")
@@ -112,7 +169,7 @@ class ConversionSpecialLive(support.MayaTestCase):
         src_bump = support.upstream_plug(mat + ".normalCamera")
         self.assertIsNotNone(src_bump)
 
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
         result = MaterialConverter(config=self.loader).convert(mat, "aiOpenPBRSurface")
         self.assertTrue(result.converted, result.reason)
         target = result.new_material
@@ -124,7 +181,8 @@ class ConversionSpecialLive(support.MayaTestCase):
         if self.loader.get_material_config("VRayMtl") is None:
             self.skipTest("VRayMtl missing")
 
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.logger import Logger
         checked = 0
         for cfg in support.available_material_configs(self.loader):
             if cfg.node_type == "VRayMtl":
@@ -140,8 +198,15 @@ class ConversionSpecialLive(support.MayaTestCase):
                 if color_attr and cmds.objExists("%s.%s" % (mat, color_attr)):
                     cmds.setAttr("%s.%s" % (mat, color_attr), 0.9, 0.4, 0.3)
 
-                result = MaterialConverter(config=self.loader).convert(mat, "VRayMtl")
+                log = Logger()
+                cv = MaterialConverter(config=self.loader, logger=log)
+                cv.preview_conversion([mat], "VRayMtl")
+                result = cv.convert(mat, "VRayMtl")
                 self.assertTrue(result.converted, result.reason)
+                self.assertTrue(any("Limited SSS support" in issue for issue in result.issues))
+                self.assertEqual({e.source for e in log.poll(0)
+                                  if e.level == "WARN" and "Limited SSS support" in e.message
+                                  and mat in e.nodes}, {"DryRun", "MaterialConverter"})
                 target = result.new_material
                 self.assertEqual(cmds.getAttr(target + ".translucencyMode"), 6,
                                  "translucencyMode (SSS) not enabled")
@@ -163,7 +228,36 @@ class ConversionSpecialLive(support.MayaTestCase):
         mat = support.create_material("aiStandardSurface", "sss_zero")
         cmds.setAttr(mat + "." + cfg.get_maya_attr("subsurfaceWeight"), 0.0)
 
-        from core.converter import MaterialConverter
+        from material_convert.core.converter import MaterialConverter
         result = MaterialConverter(config=self.loader).convert(mat, "VRayMtl")
         self.assertTrue(result.converted, result.reason)
         self.assertAlmostEqual(cmds.getAttr(result.new_material + ".translucencyAmount"), 0.0, places=4)
+
+    def test_vray_active_sss_warns_on_return_to_both_arnold_materials(self):
+        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.logger import Logger
+
+        self._require("VRayMtl")
+        for target in ("aiStandardSurface", "aiOpenPBRSurface"):
+            self._require(target)
+            with self.subTest(target=target):
+                cmds.file(new=True, force=True)
+                mat = support.create_material("VRayMtl", "scattering")
+                sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True)
+                cmds.connectAttr(mat + ".outColor", sg + ".surfaceShader")
+                cmds.setAttr(mat + ".useRoughness", 1)
+                cmds.setAttr(mat + ".translucencyMode", 6)
+                cmds.setAttr(mat + ".translucencyColor", 0.2, 0.3, 0.4)
+                cmds.setAttr(mat + ".translucencyAmount", 0.5)
+                log = Logger()
+                cv = MaterialConverter(config=self.loader, logger=log)
+                report = cv.preview_conversion([mat], target)
+                self.assertEqual(report.get(mat).status, "Warning")
+                self.assertEqual(support.upstream_plug(sg + ".surfaceShader"), mat + ".outColor")
+                result, = cv.convert_preview(report, [mat], target)
+                self.assertTrue(result.converted, result.reason)
+                self.assertEqual(result.wired, 1)
+                self.assertTrue(any("target defaults" in issue for issue in result.issues))
+                self.assertEqual({e.source for e in log.poll(0)
+                                  if e.level == "WARN" and "target defaults" in e.message
+                                  and mat in e.nodes}, {"DryRun", "MaterialConverter"})

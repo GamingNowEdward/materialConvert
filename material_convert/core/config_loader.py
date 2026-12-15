@@ -1,0 +1,493 @@
+import copy
+import json
+import os
+
+from .config_schema import default_config_dir, validate_conversion_rules
+from .logger import get_logger
+
+
+def normalize_keyword(kw):
+    """Normalize keyword: lowercase and strip underscores/dashes, used for matching colorspace attribute names."""
+    return kw.lower().replace("_", "").replace("-", "")
+
+
+#: Keys inside a material section that describe the section rather than mapping a
+#: common attribute to a Maya attribute.  They must not leak into ``attr_map``,
+#: where they would only trigger pointless existence queries.
+_NON_ATTR_SECTION_KEYS = frozenset(
+    {"node_type", "file_source", "lyr_src", "output", "prerequisites"}
+)
+
+class NodeMapping:
+    def __init__(self, data, renderer, defaults=None):
+        merged = dict(defaults) if defaults else {}
+        merged.update(data)
+        data = merged
+        self.renderer = renderer
+        self.is_material_attribute = data.get("is_material_attribute", False)
+        self.node_type = data.get("node_type", "")
+        self.input = data.get("input", "")
+        self.output = data.get("output", "")
+        self.scale = data.get("scale", "")
+        self.path = data.get("path", "")
+        self.is_normal = data.get("is_normal", "")
+        self.is_normal_value = data.get("is_normal_value", None)
+        #: Optional ``{space: switch_value}`` map making the space of a normal
+        #: explicit (Maya/Redshift/V-Ray encode tangent vs object space on the
+        #: same switch attribute).  Renderers without a space switch omit it,
+        #: which means "tangent only".
+        self.normal_space = data.get("normal_space", {}) or {}
+        self.file_source = data.get("file_source", "outColor")
+        self.default_scale = data.get("default_scale", None)
+
+    def matches_mode_value(self, actual):
+        """Whether an is_normal switch value matches this mapping's mode value(s).
+
+        ``is_normal_value`` may be a scalar (Redshift ``inputType``, V-Ray
+        ``bumpMapType``) or a list (Maya ``bumpInterp``: 1=Tangent Space
+        Normals, 2=Object Space Normals are both normal modes).
+        """
+        value = self.is_normal_value
+        if isinstance(value, (list, tuple)):
+            return actual in value
+        return actual == value
+
+    def effective_mode_value(self):
+        """Concrete value to write when enabling this mode: the scalar itself,
+        or the first element of a list (the preferred mode variant)."""
+        value = self.is_normal_value
+        if isinstance(value, (list, tuple)):
+            return value[0] if value else None
+        return value
+
+    @property
+    def supported_spaces(self):
+        """Space names this mapping can switch to (empty = no space switch)."""
+        return set(self.normal_space)
+
+    def space_for_value(self, actual):
+        """Reverse lookup: which space does an observed switch value mean."""
+        for space, value in self.normal_space.items():
+            if value == actual:
+                return space
+        return None
+
+    def mode_value_for_space(self, space):
+        """Switch value to write for *space*, or None when unsupported."""
+        if not space or not self.normal_space:
+            return None
+        return self.normal_space.get(space)
+
+
+class BumpNormalConfig:
+    def __init__(self, data, renderer):
+        self.renderer = renderer
+        bump_data = data.get("bump", {})
+        normal_data = data.get("normal", {})
+        self.bump = NodeMapping(bump_data, renderer) if bump_data else None
+        self.normal = NodeMapping(normal_data, renderer) if normal_data else None
+        self.normal_extras = self._parse_extra_nodes(normal_data)
+
+    def _parse_extra_nodes(self, normal_data):
+        """Additional normal node types that share the normal mode.
+
+        Example: the legacy Redshift ``RedshiftNormalMap`` stores its texture
+        path inside the node (``tex0``) instead of taking an upstream
+        connection. ``file_source`` is inherited from the merged normal mapping
+        so the converter never hard-codes the texture output.
+        """
+        raw_extras = normal_data.get("extra_nodes", []) or []
+        if not isinstance(raw_extras, list):
+            return []
+        defaults = {}
+        if self.normal and self.normal.file_source:
+            defaults["file_source"] = self.normal.file_source
+        return [
+            NodeMapping(extra, self.renderer, defaults=defaults)
+            for extra in raw_extras
+            if isinstance(extra, dict)
+        ]
+
+
+class ColorCorrectionConfig:
+    def __init__(self, data, renderer):
+        self.renderer = renderer
+        mat_data = data.get("material", {})
+        base_data = data.get("base", {})
+        color_data = data.get("color", {})
+
+        self.node_type = mat_data.get("node_type", "")
+        self.input = mat_data.get("input", "")
+        self.output = mat_data.get("output", "")
+
+        self.gamma = base_data.get("gamma", "")
+        self.contrast = base_data.get("contrast", "")
+        self.gain = base_data.get("gain", "")
+
+        self.hue = color_data.get("hue", "")
+        self.saturation = color_data.get("saturation", "")
+        self.hue_range = color_data.get("hue_range", None)
+        self.hue_center = color_data.get("hue_center", 0)
+
+
+class MaterialConfig:
+    def __init__(self, data, filename, logger=None):
+        mat_data = data.get("material", {})
+        self.filename = filename
+        self.log = logger or get_logger()
+        self.node_type = mat_data.get("node_type", "")
+        self.short_name = mat_data.get("short_name", "")
+        self.uiPanel_display_name = mat_data.get("uiPanel_display_name", self.node_type)
+        self.renderer = mat_data.get("renderer", "unknown")
+        self.plugin = mat_data.get("plugin", "")
+        #: Material output attribute used to enumerate shading engines.  Maya's
+        #: generic ``outColor`` is the default; a renderer may override it via
+        #: ``material.output`` in its JSON.
+        self.material_output = mat_data.get("output", "outColor") or "outColor"
+        self.fold_weight = tuple(mat_data.get("fold_weight", ()))
+        self.limitations = tuple(mat_data.get("limitations", ()))
+
+        self.attr_map = {}
+        self.prerequisites = {}
+        self.attr_prerequisites = {}
+        self.builder_prerequisites = {}
+        self.invert = {}
+
+        prereq_section = mat_data.get("prerequisites", {})
+        if prereq_section:
+            if isinstance(prereq_section, dict):
+                self.prerequisites = dict(prereq_section)
+
+        # Builder-only, per-channel prerequisites (e.g. the V-Ray subsurface
+        # switches).  Kept separate from ``prerequisites`` so the converter path
+        # is not affected.
+        builder_prereq_section = mat_data.get("builder_prerequisites", {})
+        if isinstance(builder_prereq_section, dict):
+            self.builder_prerequisites = dict(builder_prereq_section)
+
+        invert_section = mat_data.get("invert", {})
+        if isinstance(invert_section, dict):
+            self.invert = dict(invert_section)
+
+        for section_name, section_data in data.items():
+            if section_name in ("material",):
+                continue
+            if not isinstance(section_data, dict):
+                self.log.error(
+                    f"MaterialConfig[{filename}]: section '{section_name}' is not an "
+                    f"object of attribute mappings; ignored",
+                    source="ConfigLoader",
+                )
+                continue
+
+            section_prereqs = {}
+            if isinstance(section_data, dict):
+                if "prerequisites" in section_data:
+                    section_prereqs = dict(section_data["prerequisites"])
+
+            for common_attr, maya_attr in section_data.items():
+                if common_attr in _NON_ATTR_SECTION_KEYS:
+                    continue
+                if isinstance(maya_attr, str):
+                    self.attr_map[common_attr] = maya_attr
+
+            for attr_key, prereq_val in section_prereqs.items():
+                self.attr_prerequisites[attr_key] = prereq_val
+
+        self._build_displacement_info(data)
+
+    def _build_displacement_info(self, data):
+        disp_data = data.get("displacement", {})
+        self.displacement_node_type = disp_data.get("node_type", "")
+        self.displacement_scale = disp_data.get("displacementScale", "")
+        self.displacement_texture = disp_data.get("displacementTexture", "")
+        self.displacement_file_source = disp_data.get("file_source", "outAlpha")
+        self.displacement_lyr_src = disp_data.get("lyr_src", "outAlpha")
+        self.displacement_output = disp_data.get("output", "displacement")
+
+    def get_maya_attr(self, common_attr):
+        return self.attr_map.get(common_attr, "")
+
+    def folds_weight(self, common_attr):
+        return common_attr in self.fold_weight
+
+    def get_prerequisites(self):
+        return self.prerequisites
+
+    def get_attr_prerequisites(self, common_attr):
+        return self.attr_prerequisites.get(common_attr)
+
+    def get_builder_prerequisites(self):
+        return dict(self.builder_prerequisites)
+
+    def get_inverts(self):
+        return dict(self.invert)
+
+
+class ConfigLoader:
+    _CONFIG_DIR = default_config_dir()
+
+    def __init__(self):
+        self.log = get_logger()
+        self._material_configs = {}
+        self._common_attrs = {}
+        self._bump_normal_configs = {}
+        self._color_correction_configs = {}
+        self._builder_naming = {}
+        self._color_weight_pairs = []
+        self._color_space_config = {}
+        self._texture_channels = {}
+        #: Session-only overrides from the UI (never persisted): channel aliases
+        #: that replace the configured ones, and extra file-name tokens to drop.
+        self._session_aliases = {}
+        self._session_ignores = []
+        self._load_all()
+
+    def _load_all(self):
+        common = self._load_common()
+        self._load_materials(common)
+        self._load_bump_normal()
+        self._load_color_correction()
+        self._load_builder_naming()
+        self._load_color_space()
+        self._load_texture_channels()
+
+    def _load_common(self):
+        path = os.path.join(self._CONFIG_DIR, "material", "common.json")
+        raw = self._read_json(path)
+        self._color_weight_pairs = raw.get("color_weight_pairs", [])
+        common_attr_groups = {}
+        for group_name, group_data in raw.items():
+            if isinstance(group_data, dict):
+                common_attr_groups[group_name] = list(group_data.keys())
+
+        all_attrs = []
+        for attrs in common_attr_groups.values():
+            all_attrs.extend(attrs)
+        self._common_attrs = all_attrs
+        return raw
+
+    def _load_materials(self, common):
+        mat_dir = os.path.join(self._CONFIG_DIR, "material")
+        try:
+            filenames = sorted(os.listdir(mat_dir))
+        except Exception as exc:
+            self.log.error(f"ConfigLoader: failed to list {mat_dir}: {exc}",
+                           source="ConfigLoader")
+            raise
+        for fname in filenames:
+            if fname == "common.json" or not fname.endswith(".json"):
+                continue
+            path = os.path.join(mat_dir, fname)
+            raw = self._read_json(path)
+            errors = validate_conversion_rules(fname, raw, common)
+            if errors:
+                # Keep the validator and other materials available. Loading
+                # this entry without its rules could silently change shading.
+                for issue in errors:
+                    self.log.error(issue.as_text(), source="ConfigLoader")
+                continue
+            config = MaterialConfig(raw, fname, logger=self.log)
+            existing = self._material_configs.get(config.node_type)
+            if existing is not None:
+                # Deterministic: the first definition (sorted file order) wins,
+                # so a duplicate can never silently replace a renderer mapping.
+                self.log.error(
+                    f"ConfigLoader: duplicate node_type '{config.node_type}' in "
+                    f"{fname}; keeping the definition from {existing.filename}",
+                    source="ConfigLoader",
+                )
+                continue
+            self._material_configs[config.node_type] = config
+
+    def _load_bump_normal(self):
+        self._bump_normal_configs = self._load_renderer_config(
+            "bumpNormal.json", BumpNormalConfig
+        )
+
+    def _load_color_correction(self):
+        self._color_correction_configs = self._load_renderer_config(
+            "colorCorrection.json", ColorCorrectionConfig
+        )
+
+    def _load_renderer_config(self, filename, config_class):
+        path = os.path.join(self._CONFIG_DIR, filename)
+        raw = self._read_json(path)
+
+        common_data = raw.get("common", {})
+        result = {}
+        for renderer in raw:
+            if renderer == "common":
+                continue
+            renderer_data = dict(raw[renderer])
+            for section_name, section_defaults in common_data.items():
+                if section_name not in renderer_data:
+                    renderer_data[section_name] = {}
+                for k, v in section_defaults.items():
+                    if k not in renderer_data[section_name]:
+                        renderer_data[section_name][k] = v
+
+            result[renderer] = config_class(renderer_data, renderer)
+        return result
+
+    @staticmethod
+    def _read_json(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            get_logger().error(f"ConfigLoader: failed to load {path}: {e}")
+            raise
+
+    def get_material_config(self, node_type):
+        return self._material_configs.get(node_type)
+
+    def get_all_material_configs(self):
+        return dict(self._material_configs)
+
+    def get_color_weight_pairs(self):
+        return list(self._color_weight_pairs)
+
+    def get_weight_attr_for_common_attr(self, common_attr):
+        for color_attr, weight_attr in self._color_weight_pairs:
+            if color_attr == common_attr:
+                return weight_attr
+        return ""
+
+    def get_common_attrs(self):
+        return list(self._common_attrs)
+
+    def get_bump_normal_config(self, renderer):
+        return self._bump_normal_configs.get(renderer)
+
+    def get_all_bn_configs(self):
+        return dict(self._bump_normal_configs)
+
+    def get_all_bn_types(self):
+        types = set()
+        for bn in self._bump_normal_configs.values():
+            if bn.bump and bn.bump.node_type:
+                types.add(bn.bump.node_type)
+            if bn.normal and bn.normal.node_type:
+                types.add(bn.normal.node_type)
+            for extra in getattr(bn, "normal_extras", []):
+                if extra.node_type:
+                    types.add(extra.node_type)
+        return types
+
+    def find_bn_renderer(self, node_type):
+        for r, bn in self._bump_normal_configs.items():
+            if bn.bump and bn.bump.node_type == node_type:
+                return r, bn.bump
+            if bn.normal and bn.normal.node_type == node_type:
+                return r, bn.normal
+            for extra in getattr(bn, "normal_extras", []):
+                if extra.node_type == node_type:
+                    return r, extra
+        return None, None
+
+    def get_color_correction_config(self, renderer):
+        return self._color_correction_configs.get(renderer)
+
+    def get_all_cc_configs(self):
+        return dict(self._color_correction_configs)
+
+    def get_builder_naming(self):
+        return dict(self._builder_naming)
+
+    def _load_builder_naming(self):
+        path = os.path.join(self._CONFIG_DIR, "builder_naming.json")
+        if not os.path.exists(path):
+            return
+        self._builder_naming = self._read_json(path)
+
+    def identify_cc_renderer(self, node_type):
+        for renderer, cc in self._color_correction_configs.items():
+            if cc.node_type == node_type:
+                return renderer
+        return None
+
+    def get_display_name(self, node_type):
+        config = self._material_configs.get(node_type)
+        return config.uiPanel_display_name if config else node_type
+
+    def get_renderer_name(self, node_type):
+        config = self._material_configs.get(node_type)
+        return config.renderer if config else "unknown"
+
+    def get_all_cc_types(self):
+        types = set()
+        for cc in self._color_correction_configs.values():
+            if cc.node_type:
+                types.add(cc.node_type)
+        return types
+
+    def _load_color_space(self):
+        path = os.path.join(self._CONFIG_DIR, "colorSpace.json")
+        if not os.path.exists(path):
+            return
+        self._color_space_config = self._read_json(path)
+
+    def _load_texture_channels(self):
+        path = os.path.join(self._CONFIG_DIR, "texture_channels.json")
+        if not os.path.exists(path):
+            return
+        self._texture_channels = self._read_json(path)
+
+    def get_texture_channels(self):
+        """The ``channels`` block of ``texture_channels.json`` (single source).
+
+        Consumed by ``core.filename_match.ChannelMatcher`` so the Batch Builder
+        scanner and the Colorspace name driver match file names identically.
+        Session-only overrides (see :meth:`set_session_overrides`) replace the
+        alias list of the channels they name.
+        """
+        channels = copy.deepcopy(self._texture_channels.get("channels", {}))
+        for name, aliases in self._session_aliases.items():
+            if name in channels:
+                channels[name]["aliases"] = list(aliases)
+        return channels
+
+    def set_session_overrides(self, aliases=None, ignores=None):
+        """Set session-only channel overrides (never written to disk).
+
+        ``aliases`` maps a channel name to the alias list that replaces the
+        configured one (empty values are dropped); ``ignores`` are extra tokens
+        that must never be read as a channel marker (the manual counterpart of
+        the set-wide common-token detection).  Consumers must rebuild their
+        matcher afterwards (``TextureScanner`` /
+        ``ColorSpaceMatcher.reload_name_driver``).
+        """
+        self._session_aliases = {
+            name: list(values)
+            for name, values in (aliases or {}).items() if values
+        }
+        self._session_ignores = [str(token).lower() for token in (ignores or [])]
+
+    def get_session_aliases(self):
+        return {name: list(values) for name, values in self._session_aliases.items()}
+
+    def get_session_ignores(self):
+        return list(self._session_ignores)
+
+    def get_ignore_keywords(self):
+        """File-name tokens marking artwork/previews, not textures."""
+        return list(self._texture_channels.get("ignore_keywords", []))
+
+    def get_color_space_config(self):
+        return dict(self._color_space_config)
+
+    def get_expanded_attribute_keywords(self):
+        common_roles = self._color_space_config.get("commonAttributeRoles", {})
+        expanded = {role: [normalize_keyword(k) for k in keywords]
+                    for role, keywords in common_roles.items()}
+
+        for node_type, mat_config in self._material_configs.items():
+            for common_attr, maya_attr in mat_config.attr_map.items():
+                if not maya_attr:
+                    continue
+                for role, common_attrs in common_roles.items():
+                    if common_attr in common_attrs and normalize_keyword(maya_attr) not in expanded[role]:
+                        expanded[role].append(normalize_keyword(maya_attr))
+
+        return expanded

@@ -1,9 +1,9 @@
 import pytest
 
-import core.colorspace as cs
-from core.logger import Logger
-from ui import QtCore, QtWidgets
-from ui.tabs.colorspace_tab import ColorspaceTab
+import material_convert.core.colorspace as cs
+from material_convert.core.logger import Logger
+from material_convert.ui import QtCore, QtWidgets
+from material_convert.ui.tabs.colorspace_tab import ColorspaceTab
 
 
 @pytest.fixture(scope="module")
@@ -205,7 +205,7 @@ def test_ignore_color_space_rules_sets_all_files(qapp, monkeypatch):
 
 
 def test_node_tools_has_no_colorspace_ui(qapp):
-    from ui.tabs import node_tools_tab as ntt
+    from material_convert.ui.tabs import node_tools_tab as ntt
 
     tab = ntt.NodeToolsTab(ctx=object(), logger=Logger())
     for attr in (
@@ -224,8 +224,8 @@ def test_node_tools_has_no_colorspace_ui(qapp):
 
 
 def test_node_tools_accepts_injected_config(qapp):
-    from core.config_loader import ConfigLoader
-    from ui.tabs import node_tools_tab as ntt
+    from material_convert.core.config_loader import ConfigLoader
+    from material_convert.ui.tabs import node_tools_tab as ntt
 
     loader = ConfigLoader()
     tab = ntt.NodeToolsTab(ctx=object(), logger=Logger(), config=loader)

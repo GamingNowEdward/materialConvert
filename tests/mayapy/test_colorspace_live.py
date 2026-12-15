@@ -19,7 +19,7 @@ class ColorspaceLive(support.MayaTestCase):
         cls.loader = support.make_loader()
 
     def _matcher(self):
-        from core.colorspace import ColorSpaceMatcher
+        from material_convert.core.colorspace import ColorSpaceMatcher
         return ColorSpaceMatcher(config_loader=self.loader)
 
     def test_name_driver_matches_filename_roles(self):
@@ -43,7 +43,7 @@ class ColorspaceLive(support.MayaTestCase):
         self.assertIn("srgb", results[tex].channel_driver_result.roles)
 
     def test_apply_matched_only_sets_matched(self):
-        from core.colorspace import MatchState
+        from material_convert.core.colorspace import MatchState
         cmds.file(new=True, force=True)
         tex = cmds.shadingNode("file", asTexture=True, name="cs_apply")
         cmds.setAttr(tex + ".fileTextureName", "C:/tex/body_albedo.png", type="string")
