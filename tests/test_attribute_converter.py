@@ -544,6 +544,60 @@ def test_dynamic_weight_uses_all_channels_and_preserves_converted_cc(vray_emissi
     assert not writes
 
 
+def test_cc_transfer_issues_reach_transfer_report(monkeypatch):
+    from material_convert.core.conversion.results import TransferOutcome
+    loader = ConfigLoader()
+    cc_issue = "CC newCC.gamma: failed to set gamma to 2.5: locked"
+
+    class IssueCC:
+        def transfer(self, *args, **kwargs):
+            return TransferOutcome(issues=[cc_issue])
+
+    conv = AttributeConverter(loader, FakeUtils(), IssueCC(), Logger())
+    source = loader.get_material_config("aiStandardSurface")
+    target = loader.get_material_config("aiStandardSurface")
+    monkeypatch.setattr(attribute_module.cmds, "objExists", lambda plug: True)
+    attr_info = {
+        "baseColor": {
+            "value": None,
+            "connection": {"node": "cc1", "plug": "cc1.outColor"},
+            "plug": "mat1.baseColor",
+        },
+    }
+    report = conv.transfer_all(
+        "mat1", source, target, "arnold", attr_info,
+        {"baseColor": {"cc_node_name": "cc1"}})
+
+    assert report.ok
+    assert report.critical == []
+    assert report.issues == [cc_issue]
+
+
+def test_dynamic_weight_cc_issue_keeps_connection_and_reports_issue(
+        vray_emission, monkeypatch):
+    from material_convert.core.conversion.results import TransferOutcome
+    transfer, conv, writes, outputs, deleted = vray_emission
+    cc_issue = "CC newCC.gamma: failed to set gamma to 2.5: locked"
+
+    def convert_cc(entry, target, renderer):
+        return TransferOutcome(issues=[cc_issue])
+
+    monkeypatch.setattr(conv.cc_converter, "transfer", convert_cc)
+    entry = {"cc_node_name": "cc1"}
+    report = transfer(_connected("cc1.outColor"), _connected("remap.outValue"),
+                      {"emissionColor": entry})
+
+    assert report.ok
+    assert report.issues == [cc_issue]
+    assert outputs == [
+        ("remap.outValue", "mul.input2Y"),
+        ("remap.outValue", "mul.input2Z"),
+        ("mul.output", "mat1.illumColor"),
+    ]
+    assert not writes
+    assert not deleted
+
+
 @pytest.mark.parametrize("weight", [None, {"value": None}, {"value": float("nan")},
                                      {"value": float("inf")}, {"value": "bad"}])
 def test_invalid_weight_warns_and_falls_back_to_black(vray_emission, weight):

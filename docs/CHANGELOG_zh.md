@@ -2,6 +2,9 @@
 
 ## 2026-12-16
 
+### 修复
+- 修复颜色校正节点参数读写失败时只记录 WARN、转换结果漏报的问题。失败详情现会写入 `ConversionResult.issues`，受影响的材质计入批次汇总的 `with_issues`。同一材质的多个通道复用节点时，相同问题只上报一次。此类警告不影响正常接线，本次未修改参数映射。
+
 ### 变更
 - `material_convert.core` 拆分为 `config`、`scene`、`texture`、`conversion`、`builder` 和 `colorspace` 六个子包。原有五个公开入口和根目录 JSON 路径保持不变。直接引用已迁移模块的外部脚本需要更新导入路径。例如，将 `from material_convert.core.config_loader import ConfigLoader` 改为 `from material_convert.core import ConfigLoader`。构建结果和转换结果分别从 `material_convert.core.builder.results` 和 `material_convert.core.conversion.results` 导入。新增 `tests/test_core_architecture.py` 守护域间依赖方向、内部相对导入、旧扁平模块不得回归以及离线导入。
 - 启动器按路径加载独立的 `material_convert` 包，重新打开工具时保留其他工具的模块与导入顺序。自定义脚本请将 `core` 和 `ui` 导入路径更新为 `material_convert.core` 和 `material_convert.ui`。

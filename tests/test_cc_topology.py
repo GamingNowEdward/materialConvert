@@ -17,6 +17,8 @@ class FakeUtils:
         self.created = []
         self.smart_connects = []
         self.params = []
+        self.collect_issues = []
+        self.set_issues = []
 
     def create_cc_node(self, cc_config, base_name=None, logger=None):
         self.created.append(base_name)
@@ -24,12 +26,15 @@ class FakeUtils:
 
     def set_cc_params(self, node, params, cc_config, logger=None):
         self.params.append((node, dict(params)))
+        return list(self.set_issues)
 
     def smart_connect(self, src, dst, logger=None):
         self.smart_connects.append((src, dst))
         return True
 
-    def collect_cc_chain_params(self, cc_node, cc_config, logger=None):
+    def collect_cc_chain_params(self, cc_node, cc_config, logger=None, issues=None):
+        if issues is not None:
+            issues.extend(self.collect_issues)
         return {}, None
 
     @staticmethod
@@ -262,3 +267,80 @@ def test_cc_scalar_channel_prefers_source_output_slot(monkeypatch):
     assert outcome
     assert ("newCC.outAlpha", "mat.specularRoughness") in utils.smart_connects
     assert ("newCC.outColor", "mat.specularRoughness") not in utils.smart_connects
+
+
+def test_cc_param_read_failure_is_reported_as_issue(monkeypatch):
+    converter, _fake, utils = _make(monkeypatch)
+    read_issue = "CC cc1.gamma: failed to read gamma: boom"
+    utils.collect_issues = [read_issue]
+    cache = {}
+    converter._cache(cache, "baseColor", "cc1", "arnold",
+                     {"plug": "cc1.outColor"})
+
+    outcome = converter.transfer(cache["baseColor"], "mat.baseColor", "arnold")
+
+    assert outcome
+    assert outcome.issues == [read_issue]
+
+
+def test_cc_param_write_failure_is_non_critical_and_keeps_connection(monkeypatch):
+    converter, _fake, utils = _make(monkeypatch)
+    write_issue = "CC newCC.gamma: failed to set gamma to 2.5: locked"
+    utils.set_issues = [write_issue]
+
+    outcome = converter.transfer(
+        _entry(params={"gamma": 2.5}), "mat.baseColor", "arnold")
+
+    assert outcome
+    assert outcome.issues == [write_issue]
+    assert ("newCC.outColor", "mat.baseColor") in utils.smart_connects
+
+
+def test_shared_cc_param_issue_is_counted_once_and_reset_per_material(monkeypatch):
+    converter, _fake, utils = _make(monkeypatch)
+    read_issue = "CC cc1.gamma: failed to read gamma: boom"
+    write_issue = "CC newCC.gamma: failed to set gamma to 2.5: locked"
+    utils.collect_issues = [read_issue]
+    utils.set_issues = [write_issue]
+    cache = {}
+    converter._cache(cache, "baseColor", "cc1", "arnold",
+                     {"plug": "cc1.outColor"})
+    converter._cache(cache, "specularColor", "cc1", "arnold",
+                     {"plug": "cc1.outColor"})
+
+    first = converter.transfer(cache["baseColor"], "mat.baseColor", "arnold")
+    second = converter.transfer(cache["specularColor"],
+                                "mat.specularColor", "arnold")
+
+    assert first.ok and second.ok
+    assert utils.created == ["cc1_ai"]
+    assert first.issues == [read_issue, write_issue]
+    assert second.issues == []
+    assert ("newCC.outColor", "mat.specularColor") in utils.smart_connects
+
+    converter.reset()
+    cache = {}
+    converter._cache(cache, "baseColor", "cc1", "arnold",
+                     {"plug": "cc1.outColor"})
+    next_material = converter.transfer(
+        cache["baseColor"], "mat2.baseColor", "arnold")
+    assert next_material.ok
+    assert next_material.issues == [read_issue, write_issue]
+    assert utils.created == ["cc1_ai", "cc1_ai"]
+
+
+def test_legacy_collect_params_signature_still_works(monkeypatch):
+    class LegacyUtils(FakeUtils):
+        def collect_cc_chain_params(self, cc_node, cc_config, logger=None):
+            return {"gamma": 1.0}, "file1.outColor"
+
+    utils = LegacyUtils()
+    converter, _fake, _utils = _make(monkeypatch, utils=utils)
+    cache = {}
+    converter._cache(cache, "baseColor", "cc1", "arnold",
+                     {"plug": "cc1.outColor"})
+
+    outcome = converter.transfer(cache["baseColor"], "mat.baseColor", "arnold")
+
+    assert outcome
+    assert utils.params[0][1] == {"gamma": 1.0}

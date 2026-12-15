@@ -3,7 +3,11 @@ from material_convert.core.config.loader import ConfigLoader
 from material_convert.core.conversion.converter import MaterialConverter
 from material_convert.core.conversion.attribute import TransferReport
 from material_convert.core.logger import LogLevel, Logger
-from material_convert.core.conversion.results import ConversionResult, TransferOutcome
+from material_convert.core.conversion.results import (
+    ConversionResult,
+    TransferOutcome,
+    summarize_results,
+)
 
 
 def _converter(logger=None):
@@ -204,12 +208,14 @@ def test_rollback_does_not_disconnect_an_untouched_slot(monkeypatch):
 # --------------------------------------------------------------------------- #
 
 class _DeferredAttr:
-    def __init__(self, alpha_issues=None, raise_alpha=None):
+    def __init__(self, alpha_issues=None, raise_alpha=None, transfer_issues=None):
         self.alpha_calls = []
         self.alpha_issues = list(alpha_issues or [])
         self.raise_alpha = raise_alpha
         self.report = TransferReport()
-        self.report.issues.append("existing transfer issue")
+        issues = (["existing transfer issue"] if transfer_issues is None
+                  else transfer_issues)
+        self.report.issues.extend(issues)
 
     def collect_attrs(self, mat, source_config):
         return {}
@@ -225,7 +231,7 @@ class _DeferredAttr:
 
 
 def _convert_with_scene(monkeypatch, scene, total_sgs=1, alpha_issues=None,
-                        raise_alpha=None):
+                        raise_alpha=None, transfer_issues=None):
     monkeypatch.setattr(converter_module.cmds, "listConnections", scene.listConnections)
     monkeypatch.setattr(converter_module.cmds, "connectAttr", scene.connectAttr)
     monkeypatch.setattr(converter_module.cmds, "disconnectAttr", scene.disconnectAttr)
@@ -237,7 +243,8 @@ def _convert_with_scene(monkeypatch, scene, total_sgs=1, alpha_issues=None,
                         lambda *a, **k: True)
 
     conv = _converter()
-    attr = _DeferredAttr(alpha_issues=alpha_issues, raise_alpha=raise_alpha)
+    attr = _DeferredAttr(alpha_issues=alpha_issues, raise_alpha=raise_alpha,
+                         transfer_issues=transfer_issues)
     conv.attr_converter = attr
     conv.bump_converter.reset_index = lambda: None
     conv.bump_converter.reuse_existing = lambda *a, **k: TransferOutcome(ok=True)
@@ -307,3 +314,20 @@ def test_deferred_alpha_luminance_exception_becomes_warning_issue(monkeypatch):
     assert any("alphaIsLuminance fix failed: alpha boom" in issue
                for issue in result.issues)
     assert len(attr.alpha_calls) == 1
+
+
+def test_conversion_with_cc_param_issue_is_summarized_as_with_issues(monkeypatch):
+    scene = FakeScene({"sg1.surfaceShader": "src.outColor"})
+    cc_issue = "CC newCC.gamma: failed to set gamma to 2.5: locked"
+    result, _attr = _convert_with_scene(
+        monkeypatch, scene, transfer_issues=[cc_issue])
+
+    assert result.created is True
+    assert result.converted is True
+    assert result.issues == [cc_issue]
+    assert result.has_issues is True
+    summary = summarize_results([result])
+    assert summary == {
+        "converted": 1, "skipped": 0, "failed": 0,
+        "unwired": 0, "partial_wired": 0, "with_issues": 1,
+    }

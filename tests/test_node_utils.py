@@ -146,3 +146,67 @@ def test_smart_connect_empty_plug():
     assert node_utils.smart_connect("a.out", None, logger=log) is False
     warns = [r for r in log.poll(0) if r.level == LogLevel.WARN]
     assert len(warns) == 2
+
+
+def test_collect_cc_chain_params_read_failure_reports_issue(monkeypatch):
+    config = ConfigLoader().get_color_correction_config("arnold")
+    log = Logger()
+
+    def get_attr(plug):
+        if plug == "cc1.gamma":
+            raise RuntimeError("gamma read failed")
+        return 1.0
+
+    monkeypatch.setattr(node_utils.cmds, "getAttr", get_attr)
+    monkeypatch.setattr(node_utils.cmds, "listConnections",
+                        lambda *a, **k: ["file1.outColor"])
+    issues = []
+    result = node_utils.collect_cc_chain_params(
+        "cc1", config, logger=log, issues=issues)
+
+    assert len(result) == 2
+    params, input_plug = result
+    assert params["gamma"] is None
+    assert input_plug == "file1.outColor"
+    assert issues and "cc1.gamma" in issues[0]
+    assert "gamma read failed" in issues[0]
+    warns = [r for r in log.poll(0) if r.level == LogLevel.WARN]
+    assert warns and warns[0].nodes == ("cc1",)
+    assert "Failed to read CC cc1.gamma" in warns[0].message
+
+
+def test_set_cc_params_write_failure_reports_issue_with_value(monkeypatch):
+    config = ConfigLoader().get_color_correction_config("arnold")
+    log = Logger()
+    attempts = []
+
+    def set_attr(plug, value):
+        attempts.append((plug, value))
+        if plug == "newCC.gamma":
+            raise RuntimeError("locked gamma")
+
+    monkeypatch.setattr(node_utils.cmds, "setAttr", set_attr)
+    issues = node_utils.set_cc_params(
+        "newCC", {"gamma": 2.5, "hue": 0.5}, config, logger=log)
+
+    writes = dict(attempts)
+    assert writes["newCC.gamma"] == 2.5
+    assert writes["newCC.hueShift"] == pytest.approx(0.5 / 180)
+    assert len(issues) == 1
+    assert "newCC.gamma" in issues[0]
+    assert "2.5" in issues[0]
+    assert "locked gamma" in issues[0]
+    warns = [r for r in log.poll(0) if r.level == LogLevel.WARN]
+    assert warns and warns[0].nodes == ("newCC",)
+    assert "Failed to set gamma on newCC" in warns[0].message
+
+
+def test_set_cc_params_success_returns_no_issues(monkeypatch):
+    config = ConfigLoader().get_color_correction_config("arnold")
+    written = []
+    monkeypatch.setattr(node_utils.cmds, "setAttr",
+                        lambda plug, value: written.append((plug, value)))
+    issues = node_utils.set_cc_params(
+        "newCC", {"gamma": 1.5}, config, logger=Logger())
+    assert written == [("newCC.gamma", 1.5)]
+    assert issues == []

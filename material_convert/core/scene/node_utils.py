@@ -211,7 +211,7 @@ def _offset_to_hue(offset, cc_config):
     return (offset + cc_config.hue_center) % 360.0
 
 
-def collect_cc_chain_params(cc_node, cc_config, logger=None):
+def collect_cc_chain_params(cc_node, cc_config, logger=None, issues=None):
     log = _log_or_default(logger)
     params = {}
 
@@ -229,6 +229,9 @@ def collect_cc_chain_params(cc_node, cc_config, logger=None):
         except Exception as exc:
             params[common_name] = None
             log.warn(f"Failed to read CC {cc_node}.{attr_name}: {exc}", source=_SOURCE, nodes=(cc_node,))
+            if issues is not None:
+                issues.append(
+                    f"CC {cc_node}.{attr_name}: failed to read {common_name}: {exc}")
 
     input_plug = None
     if cc_config.input:
@@ -256,6 +259,7 @@ def create_cc_node(cc_config, base_name=None, logger=None):
 
 def set_cc_params(cc_node, params, cc_config, logger=None):
     log = _log_or_default(logger)
+    issues = []
     param_map = {
         "gamma": cc_config.gamma,
         "contrast": cc_config.contrast,
@@ -270,13 +274,18 @@ def set_cc_params(cc_node, params, cc_config, logger=None):
         val = params.get(common_name)
         if val is None:
             continue
+        write_val = val
         try:
             if common_name == "hue" and cc_config.hue_range:
-                val = _offset_to_hue(val, cc_config)
-            cmds.setAttr(f"{cc_node}.{target_attr}", val)
-            log.debug(f"Set CC {cc_node}.{target_attr} = {val!r}", source=_SOURCE, nodes=(cc_node,))
+                write_val = _offset_to_hue(val, cc_config)
+            cmds.setAttr(f"{cc_node}.{target_attr}", write_val)
+            log.debug(f"Set CC {cc_node}.{target_attr} = {write_val!r}", source=_SOURCE, nodes=(cc_node,))
         except Exception as exc:
             log.warn(f"Failed to set {target_attr} on {cc_node}: {exc}", source=_SOURCE, nodes=(cc_node,))
+            issues.append(
+                f"CC {cc_node}.{target_attr}: failed to set {common_name} "
+                f"to {write_val!r}: {exc}")
+    return issues
 
 
 def create_target_material(node_type, base_name, logger=None):

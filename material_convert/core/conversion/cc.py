@@ -14,10 +14,19 @@ class CCConverter:
         self.utils = utils
         self.log = logger or get_logger()
         self._converted = {}
+        self._reported_issues = set()
 
     def reset(self):
         self.log.debug("CC conversion cache reset", source=_SOURCE)
         self._converted.clear()
+        self._reported_issues.clear()
+
+    def _record_issues(self, outcome, issues):
+        for issue in issues or ():
+            if not issue or issue in self._reported_issues:
+                continue
+            self._reported_issues.add(issue)
+            outcome.issues.append(issue)
 
     def collect_chains(self, attr_info):
         cc_cache = {}
@@ -74,7 +83,19 @@ class CCConverter:
             self.log.warn(f"No CC config for renderer {src_cc_renderer}", source=_SOURCE)
             return
 
-        params, input_plug = self.utils.collect_cc_chain_params(h_node, cc_config, logger=self.log)
+        param_issues = []
+        try:
+            params, input_plug = self.utils.collect_cc_chain_params(
+                h_node, cc_config, logger=self.log, issues=param_issues)
+        except TypeError as exc:
+            if "unexpected keyword argument 'issues'" not in str(exc) or exc.__traceback__.tb_next:
+                raise
+            self.log.warn(
+                f"collect_cc_chain_params for {h_node} does not accept issues: {exc}",
+                source=_SOURCE, nodes=(h_node,),
+            )
+            params, input_plug = self.utils.collect_cc_chain_params(
+                h_node, cc_config, logger=self.log)
 
         output_plug = conn.get("plug")
         # The material attribute may be driven by a non-default CC output slot
@@ -94,6 +115,7 @@ class CCConverter:
             "cc_node_name": h_node,
             "cc_out_dests": cc_out_dests,
             "params": params,
+            "param_issues": param_issues,
             "input_plug": input_plug,
             "output_plug": output_plug,
             "source_output_attr": source_output_attr,
@@ -146,6 +168,7 @@ class CCConverter:
           intermediate processing or polluting the source material.
         """
         outcome = TransferOutcome()
+        self._record_issues(outcome, cc_entry.get("param_issues"))
         cc_config = self.config.get_color_correction_config(target_renderer)
         if not cc_config or not cc_config.node_type:
             input_plug = cc_entry.get("input_plug")
@@ -182,7 +205,9 @@ class CCConverter:
             renderer_short = RENDERER_SHORT.get(target_renderer, target_renderer)
             base_name = src_cc_name + "_" + renderer_short if src_cc_name else None
             cc_node = self.utils.create_cc_node(cc_config, base_name, logger=self.log)
-            self.utils.set_cc_params(cc_node, cc_entry["params"], cc_config, logger=self.log)
+            write_issues = self.utils.set_cc_params(
+                cc_node, cc_entry["params"], cc_config, logger=self.log)
+            self._record_issues(outcome, write_issues)
 
             input_plug = cc_entry.get("input_plug")
             if input_plug and cc_config.input:

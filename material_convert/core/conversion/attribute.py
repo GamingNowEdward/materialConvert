@@ -260,12 +260,13 @@ class AttributeConverter:
             if not mul:
                 raise RuntimeError("failed to create weight multiplyDivide")
             # Reuse the regular transfer path, including CC conversion. An
-            # unsupported CC reports an issue but leaves its input unwired.
+            # unsupported CC reports an issue but leaves its input unwired;
+            # non-critical CC parameter issues leave a valid connection.
             def wire(attr, data, dest):
-                previous = len(report.issues)
+                previous = len(report.unsupported)
                 if (not self._transfer_one(mul, dest, attr, data, cc_cache,
                                            target_renderer, report=report)
-                        or len(report.issues) != previous):
+                        or len(report.unsupported) != previous):
                     raise RuntimeError(f"failed to connect {attr} to {mul}.{dest}")
 
             if color_data.get("connection"):
@@ -547,7 +548,9 @@ class AttributeConverter:
                 # An unsupported (e.g. multi-hop shared) chain is a known limit:
                 # the source network is untouched, so this is not a hard failure
                 # but it must be reported instead of looking like a plain success.
+                report.issues.extend(cc_outcome.issues)
                 report.issues.extend(cc_outcome.unsupported)
+                report.unsupported.extend(cc_outcome.unsupported)
                 if not cc_outcome:
                     report.critical.extend(
                         cc_outcome.critical or [f"{src_attr_name}: CC conversion failed"])
