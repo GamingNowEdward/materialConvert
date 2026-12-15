@@ -179,83 +179,98 @@ concrete-45_s050-g025.jpg   -> 需要同时处理 s050 和 g025
 
 ```
 materialConvert/
-├── config/                          # JSON 配置文件
-│   ├── material/                    # 渲染器材质属性映射
-│   │   ├── common.json              # 通用 PBR 参数及颜色-权重关系
-│   │   ├── aiStandardSurface.json
+├── .github/
+│   └── workflows/                        # GitHub Actions
+│       └── test.yml                      # 运行测试与日志检查
+├── config/                               # JSON 配置文件
+│   ├── material/                         # 渲染器材质属性映射
 │   │   ├── aiOpenPBRSurface.json
+│   │   ├── aiStandardSurface.json
+│   │   ├── common.json                   # 通用 PBR 参数及颜色-权重关系
 │   │   ├── RedshiftMaterial.json
 │   │   ├── RedshiftOpenPBRMaterial.json
 │   │   ├── RedshiftStandardMaterial.json
 │   │   └── VRayMtl.json
-│   ├── bumpNormal.json              # 凹凸/法线节点映射（input/output 统一 schema）
-│   ├── colorCorrection.json         # 颜色校正节点映射
-│   ├── colorSpace.json              # 色彩空间自动匹配规则
-│   ├── texture_channels.json        # Batch Builder 文件名→通道规则
-│   └── builder_naming.json          # Material Builder 命名约定
+│   ├── builder_naming.json               # Material Builder 命名约定
+│   ├── bumpNormal.json                   # 凹凸/法线节点映射（input/output 统一 schema）
+│   ├── colorCorrection.json              # 颜色校正节点映射
+│   ├── colorSpace.json                   # 色彩空间自动匹配规则
+│   └── texture_channels.json             # Batch Builder 文件名→通道规则
+├── docs/                                 # 文档
+│   ├── images/                           # README 预览截图（每页一张）
+│   ├── CHANGELOG.md                      # 变更日志
+│   ├── CHANGELOG_zh.md                   # 中文版更新日志
+│   ├── CONFIG_GUIDE.md                   # 渲染器 JSON 配置编写指南（英文）
+│   ├── CONFIG_GUIDE_zh.md                # 渲染器 JSON 配置编写指南（中文）
+│   ├── CONVERSION_SPEC.md                # 转换规格说明（英文）
+│   ├── CONVERSION_SPEC_zh.md             # 转换规格说明（中文）
+│   ├── README_zh.md                      # 本文件
+│   ├── TEST_REPORT_KB3D.md               # Storefronts 材质转换测试报告（英文）
+│   └── TEST_REPORT_KB3D_zh.md            # Storefronts 材质转换测试报告（中文）
 ├── material_convert/
-│   ├── __init__.py
-│   ├── core/                            # 核心引擎
-│   │   ├── converter.py                 # MaterialConverter 调度器
-│   │   ├── conversion_rules.py          # 预检与转换共用的权重和通道规则
-│   │   ├── results.py                   # ConversionResult / BuildResult 结果模型
-│   │   ├── converters/                  # 业务转换模块
-│   │   │   ├── attribute.py             # 属性收集与传递
-│   │   │   ├── bump.py                  # 凹凸/法线转换
-│   │   │   ├── cc.py                    # 颜色校正转换
-│   │   │   └── displacement.py          # 置换转换
-│   │   ├── config_loader.py             # JSON 配置解析
-│   │   ├── filename_match.py            # 文件名→通道匹配规则（扫描器与 Colorspace 共用）
-│   │   ├── config_schema.py             # 离线 JSON 结构校验（纯 Python）
-│   │   ├── node_utils.py                # Maya 节点工具函数
-│   │   ├── prerequisites.py             # 渲染器前提条件处理
-│   │   ├── logger.py                    # 统一日志模块
-│   │   ├── builder_context.py           # Material Builder 共享状态
-│   │   ├── texture_scanner.py           # 目录扫描 / 文件名→通道解析
-│   │   ├── batch_builder.py             # 批量构建编排
-│   │   ├── material_builder.py          # Material Builder 核心逻辑
-│   │   ├── colorspace.py                # 色彩空间匹配核心（name/channel driver + resolver + matcher）
-│   │   └── config_validator.py          # JSON 配置校验（Log 标签页）
-│   └── ui/                              # 用户界面
-│       ├── main_window.py               # 主窗口 (QMainWindow + QTabWidget)
-│       ├── feedback.py                  # best-effort 操作反馈装饰器
-│       ├── operation_state.py           # UI 操作重入守卫（忙碌状态）
-│       ├── log_panel.py                 # 嵌入式全局日志查看器（拉取、过滤、QTableView）
-│       ├── styles.py                    # QSS 暗色主题
-│       ├── widgets.py                   # 目标材质下拉框共用填充
-│       └── tabs/                        # 六个功能标签页
-│           ├── converter_tab.py         # 材质转换
-│           ├── builder_tab.py           # Material Builder
-│           ├── batch_builder_tab.py     # Batch Builder
-│           ├── colorspace_tab.py        # Colorspace（file 节点色彩空间管理）
-│           ├── node_tools_tab.py        # Node Tools
-│           └── log_tab.py               # Log（全局日志查看器 + 配置校验）
-├── docs/                            # 文档
-│   ├── CONVERSION_SPEC.md           # 转换规格说明（英文）
-│   ├── CONVERSION_SPEC_zh.md        # 转换规格说明（中文）
-│   ├── CONFIG_GUIDE.md              # 渲染器 JSON 配置编写指南（英文）
-│   ├── CONFIG_GUIDE_zh.md           # 渲染器 JSON 配置编写指南（中文）
-│   ├── images/                      # README 预览截图（每页一张）
-│   └── README_zh.md                 # 本文件
-├── scripts/                         # 仓库维护脚本
-│   └── check_no_silent_pass.py      # CI 守卫：core/ui 禁止静默 except/print
-├── tests/                           # 测试
-│   ├── conftest.py                  # 纯套件的 maya.cmds stub
-│   ├── support.py                   # mayapy 共享测试基座（standalone + 插件）
-│   ├── mayapy/                      # Maya 集成测试（本地跑，不进 CI）
-│   └── README.md                    # 测试说明与覆盖表
-├── pytest.ini                       # pytest 配置（忽略 tests/mayapy）
-├── requirements-dev.txt             # CI/开发依赖（pytest、PySide6）
-├── .github/
-│   └── workflows/test.yml           # CI：pytest + 守卫脚本（Python 3.11 + PySide6）
-├── AGENTS.md                    # AI Agent 开发指南
-├── main.py                          # 入口脚本
-├── copy_launch.bat                  # 双击复制启动命令
+│   ├── core/                             # 核心引擎
+│   │   ├── converters/                   # 业务转换模块
+│   │   │   ├── __init__.py
+│   │   │   ├── attribute.py              # 属性收集与传递
+│   │   │   ├── bump.py                   # 凹凸/法线转换
+│   │   │   ├── cc.py                     # 颜色校正转换
+│   │   │   └── displacement.py           # 置换转换
+│   │   ├── __init__.py
+│   │   ├── batch_builder.py              # 批量构建编排
+│   │   ├── builder_context.py            # Material Builder 共享状态
+│   │   ├── bump_reader.py                # 凹凸和法线网络读取
+│   │   ├── colorspace.py                 # 色彩空间匹配核心（name/channel driver + resolver + matcher）
+│   │   ├── config_loader.py              # JSON 配置解析
+│   │   ├── config_schema.py              # 离线 JSON 结构校验（纯 Python）
+│   │   ├── config_validator.py           # JSON 配置校验（Log 标签页）
+│   │   ├── conversion_preview.py         # 只读转换预检与重新校验
+│   │   ├── conversion_rules.py           # 预检与转换共用的权重和通道规则
+│   │   ├── converter.py                  # MaterialConverter 调度器
+│   │   ├── filename_match.py             # 文件名→通道匹配规则（扫描器与 Colorspace 共用）
+│   │   ├── logger.py                     # 统一日志模块
+│   │   ├── material_builder.py           # Material Builder 核心逻辑
+│   │   ├── node_utils.py                 # Maya 节点工具函数
+│   │   ├── prerequisites.py              # 渲染器前提条件处理
+│   │   ├── results.py                    # ConversionResult / BuildResult 结果模型
+│   │   ├── texture_candidates.py         # 贴图候选项与通道选项
+│   │   ├── texture_model.py              # 贴图数据模型
+│   │   └── texture_scanner.py            # 目录扫描 / 文件名→通道解析
+│   ├── ui/                               # 用户界面
+│   │   ├── tabs/                         # 六个功能标签页
+│   │   │   ├── __init__.py
+│   │   │   ├── batch_builder_tab.py      # Batch Builder
+│   │   │   ├── builder_tab.py            # Material Builder
+│   │   │   ├── colorspace_tab.py         # Colorspace（file 节点色彩空间管理）
+│   │   │   ├── converter_tab.py          # 材质转换
+│   │   │   ├── log_tab.py                # Log（全局日志查看器 + 配置校验）
+│   │   │   └── node_tools_tab.py         # Node Tools
+│   │   ├── __init__.py
+│   │   ├── conversion_preview_panel.py   # 内嵌转换预览面板
+│   │   ├── feedback.py                   # best-effort 操作反馈装饰器
+│   │   ├── log_panel.py                  # 嵌入式全局日志查看器（拉取、过滤、QTableView）
+│   │   ├── main_window.py                # 主窗口 (QMainWindow + QTabWidget)
+│   │   ├── operation_state.py            # UI 操作重入守卫（忙碌状态）
+│   │   ├── styles.py                     # QSS 暗色主题
+│   │   └── widgets.py                    # 目标材质下拉框共用填充
+│   └── __init__.py
+├── scripts/                              # 仓库维护脚本
+│   └── check_no_silent_pass.py           # CI 守卫：core/ui 禁止静默 except/print
+├── tests/                                # 测试
+│   ├── mayapy/                           # Maya 集成测试（本地跑，不进 CI）
+│   ├── conftest.py                       # 纯套件的 maya.cmds stub
+│   ├── launcher_smoke.py                 # 窗口隔离与重载检查
+│   ├── README.md                         # 测试说明与覆盖表
+│   ├── support.py                        # mayapy 共享测试基座（standalone + 插件）
+│   └── test_*.py                         # Python 和 Qt 测试
+├── .gitignore                            # 忽略缓存与本地工具目录
+├── AGENTS.md                             # AI Agent 开发指南
+├── copy_launch.bat                       # 双击复制启动命令
 ├── LICENSE
-├── CHANGELOG.md                     # 变更日志
-├── CHANGELOG_zh.md                  # 中文版更新日志
-├── README.md                        # 英文版 README
-└── .gitignore                       # 忽略缓存与本地工具目录
+├── main.py                               # 入口脚本
+├── pytest.ini                            # pytest 配置（忽略 tests/mayapy）
+├── README.md                             # 英文版 README
+└── requirements-dev.txt                  # CI/开发依赖（pytest、PySide6）
+
 ```
 
 ## 文档
@@ -264,6 +279,8 @@ materialConvert/
 - [CONVERSION_SPEC_zh.md](CONVERSION_SPEC_zh.md) — 转换规格说明（中文）
 - [CONFIG_GUIDE.md](CONFIG_GUIDE.md) — 渲染器 JSON 配置编写指南（英文）
 - [CONFIG_GUIDE_zh.md](CONFIG_GUIDE_zh.md) — 渲染器 JSON 配置编写指南（中文）
+- 更新日志 — [简体中文](CHANGELOG_zh.md) · [English](CHANGELOG.md)
+- KitBash3D Storefronts 材质转换测试报告 — [简体中文](TEST_REPORT_KB3D_zh.md) · [English](TEST_REPORT_KB3D.md)
 
 ## 开发
 

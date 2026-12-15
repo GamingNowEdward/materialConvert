@@ -180,83 +180,98 @@ Source material → [Source JSON config] → Universal format → [Target JSON c
 
 ```
 materialConvert/
-├── config/                          # JSON configuration files
-│   ├── material/                    # Renderer material attribute mappings
-│   │   ├── common.json              # Universal PBR parameters and color-weight relationships
-│   │   ├── aiStandardSurface.json
+├── .github/
+│   └── workflows/                        # GitHub Actions
+│       └── test.yml                      # Run tests and logging checks
+├── config/                               # JSON configuration files
+│   ├── material/                         # Renderer material attribute mappings
 │   │   ├── aiOpenPBRSurface.json
+│   │   ├── aiStandardSurface.json
+│   │   ├── common.json                   # Universal PBR parameters and color-weight relationships
 │   │   ├── RedshiftMaterial.json
 │   │   ├── RedshiftOpenPBRMaterial.json
 │   │   ├── RedshiftStandardMaterial.json
 │   │   └── VRayMtl.json
-│   ├── bumpNormal.json              # Bump/normal node mappings
-│   ├── colorCorrection.json         # Color correction node mappings
-│   ├── colorSpace.json              # Color space auto-match rules
-│   ├── texture_channels.json        # Batch Builder filename-to-channel rules
-│   └── builder_naming.json          # Material Builder naming conventions
+│   ├── builder_naming.json               # Material Builder naming conventions
+│   ├── bumpNormal.json                   # Bump/normal node mappings
+│   ├── colorCorrection.json              # Color correction node mappings
+│   ├── colorSpace.json                   # Color space auto-match rules
+│   └── texture_channels.json             # Batch Builder filename-to-channel rules
+├── docs/                                 # Documentation
+│   ├── images/                           # README preview screenshots (one per tab)
+│   ├── CHANGELOG.md                      # Changelog
+│   ├── CHANGELOG_zh.md                   # 中文版更新日志
+│   ├── CONFIG_GUIDE.md                   # Renderer JSON config authoring guide
+│   ├── CONFIG_GUIDE_zh.md                # 渲染器 JSON 配置编写指南（中文版）
+│   ├── CONVERSION_SPEC.md                # Full conversion specification
+│   ├── CONVERSION_SPEC_zh.md             # 中文版转换规格说明
+│   ├── README_zh.md                      # 中文版 README
+│   ├── TEST_REPORT_KB3D.md               # Storefronts conversion test report
+│   └── TEST_REPORT_KB3D_zh.md            # Storefronts 材质转换测试报告
 ├── material_convert/
-│   ├── __init__.py
-│   ├── core/                            # Core engine
-│   │   ├── converter.py                 # MaterialConverter dispatcher
-│   │   ├── conversion_rules.py          # Shared weight and channel rules for preview and conversion
-│   │   ├── results.py                   # ConversionResult / BuildResult result models
-│   │   ├── converters/                  # Business conversion modules
-│   │   │   ├── attribute.py             # Attribute collection & transfer
-│   │   │   ├── bump.py                  # Bump/normal conversion
-│   │   │   ├── cc.py                    # Color correction conversion
-│   │   │   └── displacement.py          # Displacement conversion
-│   │   ├── config_loader.py             # JSON config parser
-│   │   ├── filename_match.py            # Shared filename -> texture-channel matching rules
-│   │   ├── config_schema.py             # Offline JSON structure validation (pure Python)
-│   │   ├── node_utils.py                # Maya node utility functions
-│   │   ├── prerequisites.py             # Renderer prerequisite handling
-│   │   ├── logger.py                    # Unified logging module
-│   │   ├── builder_context.py           # Material Builder shared state
-│   │   ├── texture_scanner.py           # Directory scanning / filename-to-channel parsing
-│   │   ├── batch_builder.py             # Batch build orchestration
-│   │   ├── material_builder.py          # Material Builder core logic
-│   │   ├── colorspace.py                # Color-space match core (name/channel drivers + resolver + matcher)
-│   │   └── config_validator.py          # JSON config validation (Log tab)
-│   └── ui/                              # User interface
-│       ├── main_window.py               # Main window (QMainWindow + QTabWidget)
-│       ├── feedback.py                  # Best-effort operation feedback decorator
-│       ├── operation_state.py           # Re-entrancy guard for UI operations (busy state)
-│       ├── log_panel.py                 # Embedded global log viewer (polling, filters, QTableView)
-│       ├── styles.py                    # QSS dark theme
-│       ├── widgets.py                   # Shared target-combo population helper
-│       └── tabs/                        # Six functional tabs
-│           ├── converter_tab.py         # Material conversion
-│           ├── builder_tab.py           # Material Builder
-│           ├── batch_builder_tab.py     # Batch Builder
-│           ├── colorspace_tab.py        # Colorspace (file-node color-space management)
-│           ├── node_tools_tab.py        # Node Tools
-│           └── log_tab.py               # Log (global log viewer + config validation)
-├── docs/                            # Documentation
-│   ├── CONVERSION_SPEC.md           # Full conversion specification
-│   ├── CONVERSION_SPEC_zh.md        # 中文版转换规格说明
-│   ├── CONFIG_GUIDE.md              # Renderer JSON config authoring guide
-│   ├── CONFIG_GUIDE_zh.md           # 渲染器 JSON 配置编写指南（中文版）
-│   ├── images/                      # README preview screenshots (one per tab)
-│   └── README_zh.md                 # 中文版 README
-├── scripts/                         # Repository maintenance scripts
-│   └── check_no_silent_pass.py      # CI guard: no silent except/print in core/ui
-├── tests/                           # Test suites
-│   ├── conftest.py                  # Stubs maya.cmds for the pure suite
-│   ├── support.py                   # Shared mayapy harness (standalone + plugins)
-│   ├── mayapy/                      # Maya integration tests (local, not in CI)
-│   └── README.md                    # Test layout and coverage table
-├── pytest.ini                       # pytest config (ignores tests/mayapy)
-├── requirements-dev.txt             # Dev/CI-only deps (pytest, PySide6)
-├── .github/
-│   └── workflows/test.yml           # CI: pytest + guard script (Python 3.11 + PySide6)
-├── AGENTS.md                    # AI Agent development guide
-├── main.py                          # Entry script
-├── copy_launch.bat                  # Double-click to copy launch command
+│   ├── core/                             # Core engine
+│   │   ├── converters/                   # Business conversion modules
+│   │   │   ├── __init__.py
+│   │   │   ├── attribute.py              # Attribute collection & transfer
+│   │   │   ├── bump.py                   # Bump/normal conversion
+│   │   │   ├── cc.py                     # Color correction conversion
+│   │   │   └── displacement.py           # Displacement conversion
+│   │   ├── __init__.py
+│   │   ├── batch_builder.py              # Batch build orchestration
+│   │   ├── builder_context.py            # Material Builder shared state
+│   │   ├── bump_reader.py                # Shared bump and normal network inspection
+│   │   ├── colorspace.py                 # Color-space match core (name/channel drivers + resolver + matcher)
+│   │   ├── config_loader.py              # JSON config parser
+│   │   ├── config_schema.py              # Offline JSON structure validation (pure Python)
+│   │   ├── config_validator.py           # JSON config validation (Log tab)
+│   │   ├── conversion_preview.py         # Read-only conversion preview and revalidation
+│   │   ├── conversion_rules.py           # Shared weight and channel rules for preview and conversion
+│   │   ├── converter.py                  # MaterialConverter dispatcher
+│   │   ├── filename_match.py             # Shared filename -> texture-channel matching rules
+│   │   ├── logger.py                     # Unified logging module
+│   │   ├── material_builder.py           # Material Builder core logic
+│   │   ├── node_utils.py                 # Maya node utility functions
+│   │   ├── prerequisites.py              # Renderer prerequisite handling
+│   │   ├── results.py                    # ConversionResult / BuildResult result models
+│   │   ├── texture_candidates.py         # Texture candidates and channel options
+│   │   ├── texture_model.py              # Texture data model
+│   │   └── texture_scanner.py            # Directory scanning / filename-to-channel parsing
+│   ├── ui/                               # User interface
+│   │   ├── tabs/                         # Six functional tabs
+│   │   │   ├── __init__.py
+│   │   │   ├── batch_builder_tab.py      # Batch Builder
+│   │   │   ├── builder_tab.py            # Material Builder
+│   │   │   ├── colorspace_tab.py         # Colorspace (file-node color-space management)
+│   │   │   ├── converter_tab.py          # Material conversion
+│   │   │   ├── log_tab.py                # Log (global log viewer + config validation)
+│   │   │   └── node_tools_tab.py         # Node Tools
+│   │   ├── __init__.py
+│   │   ├── conversion_preview_panel.py   # Inline conversion preview
+│   │   ├── feedback.py                   # Best-effort operation feedback decorator
+│   │   ├── log_panel.py                  # Embedded global log viewer (polling, filters, QTableView)
+│   │   ├── main_window.py                # Main window (QMainWindow + QTabWidget)
+│   │   ├── operation_state.py            # Re-entrancy guard for UI operations (busy state)
+│   │   ├── styles.py                     # QSS dark theme
+│   │   └── widgets.py                    # Shared target-combo population helper
+│   └── __init__.py
+├── scripts/                              # Repository maintenance scripts
+│   └── check_no_silent_pass.py           # CI guard: no silent except/print in core/ui
+├── tests/                                # Test suites
+│   ├── mayapy/                           # Maya integration tests (local, not in CI)
+│   ├── conftest.py                       # Stubs maya.cmds for the pure suite
+│   ├── launcher_smoke.py                 # Window isolation and reload checks
+│   ├── README.md                         # Test layout and coverage table
+│   ├── support.py                        # Shared mayapy harness (standalone + plugins)
+│   └── test_*.py                         # Python and Qt tests
+├── .gitignore                            # Ignored caches / local tooling dirs
+├── AGENTS.md                             # AI Agent development guide
+├── copy_launch.bat                       # Double-click to copy launch command
 ├── LICENSE
-├── CHANGELOG.md                     # Changelog
-├── CHANGELOG_zh.md                  # 中文版更新日志
-├── README.md                        # This file (English)
-└── .gitignore                       # Ignored caches / local tooling dirs
+├── main.py                               # Entry script
+├── pytest.ini                            # pytest config (ignores tests/mayapy)
+├── README.md                             # This file (English)
+└── requirements-dev.txt                  # Dev/CI-only deps (pytest, PySide6)
+
 ```
 
 ## Documentation
@@ -265,6 +280,8 @@ materialConvert/
 - [CONVERSION_SPEC_zh.md](docs/CONVERSION_SPEC_zh.md) — 中文版转换规格说明
 - [CONFIG_GUIDE.md](docs/CONFIG_GUIDE.md) — Renderer JSON config authoring guide
 - [CONFIG_GUIDE_zh.md](docs/CONFIG_GUIDE_zh.md) — 渲染器 JSON 配置编写指南（中文版）
+- Changelog — [English](docs/CHANGELOG.md) · [简体中文](docs/CHANGELOG_zh.md)
+- KitBash3D Storefronts conversion test report — [English](docs/TEST_REPORT_KB3D.md) · [简体中文](docs/TEST_REPORT_KB3D_zh.md)
 
 ## Development
 

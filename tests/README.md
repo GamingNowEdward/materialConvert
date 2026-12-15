@@ -1,5 +1,9 @@
 # Tests
 
+The [KitBash3D Storefronts test report](../docs/TEST_REPORT_KB3D.md) covers a separate
+local scene test across 30 conversion directions. The automated suites below
+do not require the commercial asset.
+
 The suite is split in two independent halves:
 
 - **Pure Python** (`tests/*.py`) — no Maya required. `tests/conftest.py` stubs
