@@ -6,6 +6,10 @@
 - The Maya launcher now loads the private `material_convert` package by path. Reopening the tool preserves other tools’ modules and import order. For custom scripts, change `from core...` and `from ui...` to `from material_convert.core...` and `from material_convert.ui...`.
 - Material JSON now declares which colors include their weights and which channel controls are unsupported. Preview and conversion share the rules. The first declarations cover V-Ray emission and SSS.
 
+### Documentation
+- **Added the KitBash3D Storefronts material conversion test report** (English and Chinese): 1,320 conversions across 30 directions, all passing. Round-trip checks matched all reference values in 1,109 cases; the remaining 211 differ only in parameters of disabled channels (V-Ray merges emission color and weight, missing `subsurfaceRadius`/`subsurfaceScale` in the SSS mapping, etc.).
+- **Moved both changelogs into `docs/`**, refreshed the `README.md` / `docs/README_zh.md` directory trees with alphabetical ordering and the complete `docs/` file list, and linked the report from the test guide `tests/README.md`.
+
 ## 2026-12-15
 
 ### Added
