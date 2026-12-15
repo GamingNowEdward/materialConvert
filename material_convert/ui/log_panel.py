@@ -126,8 +126,6 @@ class LogModel(QtCore.QAbstractTableModel):
             if col == 2:
                 return record.source
             if col == 3:
-                if record.source == "DryRun":
-                    return record.context.get("material") or record.context.get("target", "")
                 if not record.context:
                     return ""
                 return " ".join(f"{k}={v}" for k, v in record.context.items())
@@ -271,7 +269,6 @@ class LogViewer(QtWidgets.QWidget):
         self.preset_combo.addItem("All", "all")
         self.preset_combo.addItem("Validation", "validation")
         self.preset_combo.addItem("Errors Only", "errors")
-        self.preset_combo.addItem("Dry Run", "dry_run")
         self.preset_combo.currentIndexChanged.connect(self._on_preset_changed)
         tool_row.addWidget(self.preset_combo)
 
@@ -340,13 +337,7 @@ class LogViewer(QtWidgets.QWidget):
             self._timer.stop()
 
     def apply_preset(self, preset_name):
-        aliases = {
-            "DryRun": "dry_run",
-            "dryrun": "dry_run",
-            "dry-run": "dry_run",
-        }
-        name = aliases.get(preset_name, preset_name)
-        idx = self.preset_combo.findData(name)
+        idx = self.preset_combo.findData(preset_name)
         if idx >= 0 and idx != self.preset_combo.currentIndex():
             self.preset_combo.setCurrentIndex(idx)
         else:
@@ -382,9 +373,6 @@ class LogViewer(QtWidgets.QWidget):
         elif preset == "errors":
             self._set_levels(_ERRORS_ONLY_LEVELS)
             self._select_source("")
-        elif preset == "dry_run":
-            self._set_levels(set(_FILTER_ORDER))
-            self._select_source("DryRun")
         else:
             self._set_levels(set(_FILTER_ORDER))
             self._select_source("")
@@ -452,33 +440,6 @@ class LogViewer(QtWidgets.QWidget):
             idx = self.source_combo.findData(current)
             if idx >= 0 and self.source_combo.currentIndex() != idx:
                 self.source_combo.setCurrentIndex(idx)
-
-    def focus_dry_run(self, run_id, material):
-        """Locate the exact run and material even when earlier filters hid it."""
-        if not run_id or not material:
-            return False
-        self._focused_seq = None
-        self.search_edit.clear()
-        self.apply_preset("dry_run")
-        self.table.clearSelection()
-        self.table.setCurrentIndex(QtCore.QModelIndex())
-        self._update_status()
-        for row in range(self.model.rowCount()):
-            record = self.model.record_at(row)
-            if (record.source != "DryRun"
-                    or record.context.get("run_id") != run_id
-                    or record.context.get("material") != material):
-                continue
-            index = self.proxy.mapFromSource(self.model.index(row, 0))
-            if index.isValid():
-                self.table.setCurrentIndex(index)
-                self.table.selectRow(index.row())
-                self.table.scrollTo(index, QtWidgets.QAbstractItemView.PositionAtCenter)
-                self._focused_seq = record.seq
-                return True
-        self.status_label.setText(
-            "Preview entry no longer in log history. Run Preview Conversion again.")
-        return False
 
     def _scroll_to_bottom(self):
         if self.proxy.rowCount():

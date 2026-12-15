@@ -200,13 +200,12 @@ class ConversionSpecialLive(support.MayaTestCase):
 
                 log = Logger()
                 cv = MaterialConverter(config=self.loader, logger=log)
-                cv.preview_conversion([mat], "VRayMtl")
                 result = cv.convert(mat, "VRayMtl")
                 self.assertTrue(result.converted, result.reason)
                 self.assertTrue(any("Limited SSS support" in issue for issue in result.issues))
                 self.assertEqual({e.source for e in log.poll(0)
                                   if e.level == "WARN" and "Limited SSS support" in e.message
-                                  and mat in e.nodes}, {"DryRun", "MaterialConverter"})
+                                  and mat in e.nodes}, {"MaterialConverter"})
                 target = result.new_material
                 self.assertEqual(cmds.getAttr(target + ".translucencyMode"), 6,
                                  "translucencyMode (SSS) not enabled")
@@ -251,13 +250,11 @@ class ConversionSpecialLive(support.MayaTestCase):
                 cmds.setAttr(mat + ".translucencyAmount", 0.5)
                 log = Logger()
                 cv = MaterialConverter(config=self.loader, logger=log)
-                report = cv.preview_conversion([mat], target)
-                self.assertEqual(report.get(mat).status, "Warning")
                 self.assertEqual(support.upstream_plug(sg + ".surfaceShader"), mat + ".outColor")
-                result, = cv.convert_preview(report, [mat], target)
+                result = cv.convert(mat, target)
                 self.assertTrue(result.converted, result.reason)
                 self.assertEqual(result.wired, 1)
                 self.assertTrue(any("target defaults" in issue for issue in result.issues))
                 self.assertEqual({e.source for e in log.poll(0)
                                   if e.level == "WARN" and "target defaults" in e.message
-                                  and mat in e.nodes}, {"DryRun", "MaterialConverter"})
+                                  and mat in e.nodes}, {"MaterialConverter"})

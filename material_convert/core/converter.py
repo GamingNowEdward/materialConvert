@@ -8,7 +8,6 @@ from . import node_utils
 from .logger import get_logger
 from .prerequisites import apply_prerequisites
 from .converters import AttributeConverter, CCConverter, BumpConverter, DisplacementConverter
-from .conversion_preview import ConversionPreviewer, revalidate_preview_material
 from .results import ConversionResult, summarize_results
 
 _SOURCE = "MaterialConverter"
@@ -26,25 +25,6 @@ class MaterialConverter:
         self.attr_converter = AttributeConverter(self.config, node_utils, self.cc_converter, logger=self.logger)
         self.bump_converter = BumpConverter(self.config, node_utils, logger=self.logger)
         self.disp_converter = DisplacementConverter(self.config, node_utils, logger=self.logger)
-
-    def preview_conversion(self, materials, target_node_type):
-        """Read-only preview of converting *materials* to *target_node_type*.
-
-        Preview only reads scene state; it never creates nodes, writes
-        attributes, changes wiring, alters selection or opens undo chunks.
-        """
-        previewer = ConversionPreviewer(
-            config=self.config, cmds_module=cmds, logger=self.logger)
-        return previewer.preview(materials, target_node_type)
-
-    def revalidate_preview(self, report, material, target_node_type=None):
-        """Revalidate one previewed material against the current scene."""
-        target = target_node_type
-        if target is None and report is not None:
-            target = report.target
-        return revalidate_preview_material(
-            report, material, target, config=self.config,
-            cmds_module=cmds, logger=self.logger)
 
     def convert(self, source_mat, target_node_type):
         """Convert one material.  Returns a ConversionResult; never None.
@@ -501,40 +481,6 @@ class MaterialConverter:
             self.logger.error(f"Conversion raised for {mat}: {exc}", nodes=(mat,))
             return ConversionResult(material=mat, reason=f"conversion raised: {exc}")
 
-    def convert_preview(self, report, materials, target_node_type, on_progress=None):
-        """Convert selected previewed materials after per-item revalidation.
-
-        Reuses the existing batch execution, undo chunk, rollback and progress
-        flow.  A material that fails revalidation (identity change, new risk,
-        changed wiring/switches/shared topology, or a check failure) is skipped
-        with a reason while the remaining materials still run.
-        """
-        materials = list(materials or [])
-        if report is None or getattr(report, "target", None) != target_node_type:
-            expected = getattr(report, "target", None)
-            reason = (
-                f"preview revalidation failed: target changed from "
-                f"'{expected}' to '{target_node_type}' since preview")
-            results = []
-            self.logger.warn(reason, source=_SOURCE)
-            for mat in materials:
-                results.append(ConversionResult(
-                    material=mat, skipped=True, reason=reason))
-            return results
-
-        def _precheck(mat):
-            outcome = self.revalidate_preview(report, mat, target_node_type)
-            if outcome.ok:
-                return None
-            reason = f"preview revalidation failed: {outcome.reason}"
-            self.logger.warn(
-                f"Skipped {mat}: {reason}", source=_SOURCE, nodes=(mat,))
-            return ConversionResult(material=mat, skipped=True, reason=reason)
-
-        return self._run_batch(
-            materials, target_node_type, on_progress=on_progress,
-            precheck=_precheck)
-
     def convert_all(self, materials, target_node_type, on_progress=None):
         """Batch conversion with an optional per-material progress callback.
 
@@ -546,8 +492,7 @@ class MaterialConverter:
         return self._run_batch(
             materials, target_node_type, on_progress=on_progress)
 
-    def _run_batch(self, materials, target_node_type, on_progress=None,
-                   precheck=None):
+    def _run_batch(self, materials, target_node_type, on_progress=None):
         total = len(materials)
         self.logger.info(
             f"=== Batch conversion started: {total} material(s) -> {target_node_type} ===",
@@ -567,19 +512,7 @@ class MaterialConverter:
         try:
             for index, mat in enumerate(materials, start=1):
                 with self.logger.scope(source=_SOURCE, material=mat, target=target_node_type):
-                    result = None
-                    if precheck is not None:
-                        try:
-                            result = precheck(mat)
-                        except Exception as exc:
-                            reason = f"preview revalidation failed: {exc}"
-                            self.logger.error(
-                                f"Preview revalidation raised for {mat}: {exc}",
-                                source=_SOURCE, nodes=(mat,))
-                            result = ConversionResult(
-                                material=mat, skipped=True, reason=reason)
-                    if result is None:
-                        result = self._convert_one_safe(mat, target_node_type)
+                    result = self._convert_one_safe(mat, target_node_type)
                 results.append(result)
                 if on_progress is not None:
                     try:

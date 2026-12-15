@@ -30,8 +30,6 @@ Windows 用户也可双击 `copy_launch.bat` 复制命令。旧版先将项目�
 
 - 在 Arnold / Redshift / V-Ray 间批量转换 PBR 材质
 - 自动识别材质类型，一键全部转换
-- 点击 **Preview Conversion** 后，预检结果直接显示在 **Conversion Settings** 下方。点选左侧材质行可查看右侧详情，拖动分隔条可调整宽度。只读预检会检查着色组接线、共享贴图、通道设置和插件可用性。预检不会加载插件、修改场景或改变选择，部分接线仍需在实际转换时验证。
-- **Convert Selected** 默认只勾选 `Ready`。查看详情后可逐项勾选 `Warning`。修复 `Blocked` 后需重新预检，`Skipped` 表示已是目标类型。执行前逐项复核，跳过失效项并记录原因。也可继续用 **Convert All Materials** 直接转换。
 - 支持 bump/normal 节点、颜色校正节点、置换节点的连带转换
 - 保留粗糙度语义：源材质以 glossiness 存储的通道（如 V-Ray `reflectionGlossiness`）自动反转
 - 保留法线空间语义：object-space 法线在带空间开关的目标上保持 object，目标不支持时显式上报而不静默降级
@@ -152,9 +150,7 @@ concrete-45_s050-g025.jpg   -> 需要同时处理 s050 和 g025
 ![Log 页](images/log_tab.webp)
 
 - 全局结构化日志查看器，支持按级别、来源和文本过滤
-- 在 **Conversion Preview** 中点选材质行，点击 **View in Log**。Log 页会清空搜索框，切换到 **Dry Run** 视图并高亮该材质在本次预检中的第一条记录。勾选框只控制哪些材质参与转换。
-- 在 **View** 中选择 **Dry Run**，或在 **Source** 中选择 `DryRun`，可查看当前会话仍保留的历史预检。若记录已清空或超出日志容量，请重新点击 **Preview Conversion**。
-- 跳转不会改变 Maya 中的选择。要定位某个问题涉及的节点，右键点击对应日志，选择 **Select Node**。
+- 打开日志不会改变 Maya 中的选择。要定位某个问题涉及的节点，右键点击对应日志，选择 **Select Node**。
 - 面板顶部提供 Config Validation，可在 Maya 中校验全部 JSON 配置的拼写（材质 / `bumpNormal.json` / `colorCorrection.json`）
 - 创建临时节点校验 `node_type` 与每个映射属性（含 prerequisites、invert 与 displacement），结束后自动清理
 - 未安装插件的渲染器尽可能自动加载，加载失败则整组跳过（绝不误报为拼写错误）
@@ -223,8 +219,7 @@ materialConvert/
 │   │   ├── config_loader.py              # JSON 配置解析
 │   │   ├── config_schema.py              # 离线 JSON 结构校验（纯 Python）
 │   │   ├── config_validator.py           # JSON 配置校验（Log 标签页）
-│   │   ├── conversion_preview.py         # 只读转换预检与重新校验
-│   │   ├── conversion_rules.py           # 预检与转换共用的权重和通道规则
+│   │   ├── conversion_rules.py           # 转换与校验共用的权重和通道规则
 │   │   ├── converter.py                  # MaterialConverter 调度器
 │   │   ├── filename_match.py             # 文件名→通道匹配规则（扫描器与 Colorspace 共用）
 │   │   ├── logger.py                     # 统一日志模块
@@ -245,7 +240,6 @@ materialConvert/
 │   │   │   ├── log_tab.py                # Log（全局日志查看器 + 配置校验）
 │   │   │   └── node_tools_tab.py         # Node Tools
 │   │   ├── __init__.py
-│   │   ├── conversion_preview_panel.py   # 内嵌转换预览面板
 │   │   ├── feedback.py                   # best-effort 操作反馈装饰器
 │   │   ├── log_panel.py                  # 嵌入式全局日志查看器（拉取、过滤、QTableView）
 │   │   ├── main_window.py                # 主窗口 (QMainWindow + QTabWidget)

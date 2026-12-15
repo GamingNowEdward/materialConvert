@@ -1,4 +1,4 @@
-"""Configuration-driven conversion decisions shared by preview and execution.
+"""Configuration-driven conversion decisions shared by validation and execution.
 
 Only the callers read and write the Maya scene. Inputs here are material
 configurations, universal color/weight pairs and collected source attributes.

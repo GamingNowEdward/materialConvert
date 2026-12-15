@@ -30,8 +30,6 @@ On Windows, double-click `copy_launch.bat` to copy the command. Older buttons th
 
 - Batch convert PBR materials between Arnold / Redshift / V-Ray
 - Auto-detect material types, one-click convert all
-- **Preview Conversion** shows a read-only preflight below **Conversion Settings**. Select a row on the left to inspect its details on the right. Drag the divider to adjust the column widths. It checks shading engine wiring, shared textures, channel settings and plugin availability without loading plugins, changing selection or writing to the scene. Some checks require a real conversion.
-- **Convert Selected** starts with only `Ready` checked. Review the details before opting in to a `Warning`. Fix `Blocked` items and preview again. `Skipped` materials already match the target. Execution rechecks each source and skips stale items with a reason in the log. **Convert All Materials** remains available without preview.
 - Supports bump/normal nodes, color correction nodes, and displacement nodes
 - Preserves roughness semantics: source channels stored as glossiness (e.g. V-Ray `reflectionGlossiness`) are inverted automatically
 - Preserves normal-space semantics: object-space normal maps keep their space on targets that expose a switch, and unsupported targets are reported instead of silently downgraded
@@ -153,8 +151,6 @@ Single letters (`d`/`b`/`s`/`g`…) have no built-in table because their meaning
 ![Log tab](docs/images/log_tab.webp)
 
 - Global structured log viewer with level, source, and text filters
-- Select a row in **Conversion Preview** and click **View in Log**. The Log tab clears the text search, switches to the **Dry Run** preset and highlights the first entry for that material in this run. The checkboxes control conversion only.
-- Choose **Dry Run** under **View** or `DryRun` under **Source** to review earlier previews still in the session log. If the entry was cleared or expired, run **Preview Conversion** again.
 - Opening the log leaves the Maya selection unchanged. To select the nodes involved in a particular finding, right-click its log entry and choose **Select Node**.
 - Config Validation controls for checking all JSON config spelling against actual Maya node types (materials / `bumpNormal.json` / `colorCorrection.json`)
 - Creates temporary nodes to check `node_type` and every mapped attribute (incl. prerequisites, invert and displacement), then cleans up
@@ -224,8 +220,7 @@ materialConvert/
 │   │   ├── config_loader.py              # JSON config parser
 │   │   ├── config_schema.py              # Offline JSON structure validation (pure Python)
 │   │   ├── config_validator.py           # JSON config validation (Log tab)
-│   │   ├── conversion_preview.py         # Read-only conversion preview and revalidation
-│   │   ├── conversion_rules.py           # Shared weight and channel rules for preview and conversion
+│   │   ├── conversion_rules.py           # Shared weight and channel rules for conversion and validation
 │   │   ├── converter.py                  # MaterialConverter dispatcher
 │   │   ├── filename_match.py             # Shared filename -> texture-channel matching rules
 │   │   ├── logger.py                     # Unified logging module
@@ -246,7 +241,6 @@ materialConvert/
 │   │   │   ├── log_tab.py                # Log (global log viewer + config validation)
 │   │   │   └── node_tools_tab.py         # Node Tools
 │   │   ├── __init__.py
-│   │   ├── conversion_preview_panel.py   # Inline conversion preview
 │   │   ├── feedback.py                   # Best-effort operation feedback decorator
 │   │   ├── log_panel.py                  # Embedded global log viewer (polling, filters, QTableView)
 │   │   ├── main_window.py                # Main window (QMainWindow + QTabWidget)

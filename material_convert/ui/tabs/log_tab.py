@@ -74,11 +74,6 @@ class LogTab:
         if self.viewer:
             self.viewer.set_active(active)
 
-    def view_dry_run(self, run_id, material):
-        if not self.viewer:
-            return False
-        return self.viewer.focus_dry_run(run_id, material)
-
     def _run_validation(self):
         # Guarded: validate_all() creates/removes temporary nodes and loads
         # plugins, so it must not run while another tab's batch is in progress,

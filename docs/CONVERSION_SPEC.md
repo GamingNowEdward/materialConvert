@@ -24,21 +24,6 @@ Source material attributes → [Source config] → Universal format → [Target 
 | Redshift | `RedshiftStandardMaterial` | `_rsStdMat` |
 | V-Ray | `VRayMtl` | `_vray` |
 
-## Conversion preview and log navigation
-
-**Preview Conversion** reads the scene without loading plugins, creating nodes, changing the selection or opening an undo chunk. **Convert Selected** rechecks each chosen material before applying changes. **Convert All Materials** remains available without a preview.
-
-| Preview status | Log level | Conversion |
-|---|---|---|
-| Ready | INFO | Checked by default |
-| Warning | WARN | Review the findings and opt in |
-| Blocked | ERROR | Resolve the issue and preview again |
-| Skipped | SKIP | Already the target type |
-
-The core writes one start record and one summary per `DryRun`. Each distinct material gets a status entry with its first finding. Additional findings have separate entries with their own severity and node links. The summary counts materials by status and issues separately.
-
-**View in Log** matches both `run_id` and `material`, so repeating a preview cannot redirect the user to an older run. History uses the existing bounded session log. Only an explicit node selection from the context menu changes the Maya selection.
-
 ---
 
 ## 1. Main Material Attributes
@@ -92,7 +77,7 @@ These universal attributes are **not** processed in the main transfer loop — t
 ### 1.3 Value Transfer Rules
 
 - **V-Ray emission** uses `illumColor = emissionColor × emissionWeight`. A constant zero weight produces black even with a texture. A weight of one preserves the color input. Other static values are multiplied directly. A driven weight or a texture with a fractional weight uses a target-side `multiplyDivide`. Converting back preserves effective emission, but the original separate factors and any muted texture cannot be recovered from the color alone.
-- **V-Ray SSS** transfers color and weight. The `VRayMtl` mapping omits `subsurfaceRadius` and `subsurfaceScale`, so conversions from V-Ray use the target defaults. Preview and conversion log this limitation even when scattering is off. An active or driven SSS weight or a connected unmapped radius or scale triggers a material warning. The converter does not create a separate FastSSS material.
+- **V-Ray SSS** transfers color and weight. The `VRayMtl` mapping omits `subsurfaceRadius` and `subsurfaceScale`, so conversions from V-Ray use the target defaults. Conversion logs this limitation even when scattering is off. An active or driven SSS weight or a connected unmapped radius or scale is reported as an issue on the result. The converter does not create a separate FastSSS material.
 - **Texture connections**: Migrated via `_smart_connect()` — tries direct connection first, falls back to `outColor` then `outAlpha` for type incompatibility
 - **Alpha Is Luminance** runs only after successful conversion, including any required SG rewiring. It scans target material connections using the **actual attribute names** from the target config and **recursively traces upstream** (through intermediate nodes like CC/ramp/layeredTexture/bump); if an `outAlpha` output is found in the chain, automatically enables `alphaIsLuminance` on the source texture node (skipped for Redshift; `opacity` channel is exempt to avoid enabling luminance on genuine alpha maps). A **non-opacity** channel hit records an `issue`, since enabling it changes the texture's semantics and must stay visible
 - **Numeric values**: Copied directly (float/int); **non-finite** values (NaN / Inf) are refused and recorded as an `issue` (Maya accepts NaN silently, producing render artefacts); if the target attribute is `float3`/`double3` (e.g., Arnold `opacity`/`subsurfaceRadius`, V-Ray `opacityMap`, Redshift `ms_radius`), the value is broadcast to all three channels `(v, v, v)`
@@ -154,7 +139,7 @@ On the **source material** side, glossiness→roughness inversion is declared vi
 
 ### 1.6 Weight and channel rules
 
-Preview and conversion read the same optional fields under `material`. The following excerpt comes from `config/material/VRayMtl.json`.
+Conversion reads the optional fields under `material`. The following excerpt comes from `config/material/VRayMtl.json`.
 
 ```json
 {
@@ -220,9 +205,7 @@ New bump/normal node naming: `{source_node_name}_{renderer_short}{Bump|Nrm}`
 
 ### 2.6 Cross-Renderer Bump Detection
 
-Preview and conversion share a read-only input reader. It selects the mapping by the connected node type and, for shared types, the active mode. The preview snapshot includes strength, including zero. An unreadable strength produces a `normal_scale_unreadable` warning linked to the source node. If the strength changes or becomes unreadable before execution, rerun **Preview Conversion** for the skipped material.
-
-The converter can detect bump/normal nodes from **all** renderers, not limited to the source material type. A Maya `bump2d` node connected to an Arnold material will be correctly detected and read using the Maya configuration.
+Conversion reads bump/normal inputs through a read-only reader. It selects the mapping by the connected node type and, for shared types, the active mode. It can detect bump/normal nodes from **all** renderers, not limited to the source material type. A Maya `bump2d` node connected to an Arnold material is correctly detected and read using the Maya configuration.
 
 ### 2.7 Legacy Redshift Normal Map Compatibility
 

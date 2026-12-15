@@ -2,7 +2,7 @@
 
 
 class BumpReader:
-    """One read pass over a material, shared by preview and conversion.
+    """One read pass over a material, shared by conversion callers.
 
     The caller decides how to surface a failed read. Cache only for this
     pass, since material-based modes can share their input and switch.

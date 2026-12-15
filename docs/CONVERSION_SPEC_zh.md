@@ -24,21 +24,6 @@
 | Redshift | `RedshiftStandardMaterial` | `_rsStdMat` |
 | V-Ray | `VRayMtl` | `_vray` |
 
-## 转换预检与日志定位
-
-**Preview Conversion** 只读取场景，不加载插件、不创建节点、不改变选择，也不创建撤销块。**Convert Selected** 在执行前逐项复核所选材质。仍可通过 **Convert All Materials** 直接转换。
-
-| 预检状态 | 日志级别 | 转换方式 |
-|---|---|---|
-| Ready | INFO | 默认勾选 |
-| Warning | WARN | 查看风险后手动勾选 |
-| Blocked | ERROR | 修复问题后重新预检 |
-| Skipped | SKIP | 已是目标材质类型 |
-
-每次预检由核心模块向 `DryRun` 来源写入一条开始记录和一条汇总。每个材质只统计一次，状态记录包含首个问题。其余问题逐条记录，各自保留严重级别和关联节点。汇总分别统计各状态的材质数和问题数。
-
-**View in Log** 同时匹配预检批次 `run_id` 和材质名 `material`，多次预检同一材质也能定位到对应批次。历史记录沿用当前会话的日志容量限制。只有主动从右键菜单选择节点时，才会改变 Maya 中的选择。
-
 ---
 
 ## 一、主材质属性
@@ -92,7 +77,7 @@
 ### 1.3 值传递规则
 
 - **V-Ray 自发光**按 `illumColor = emissionColor × emissionWeight` 转换。固定权重为 0 时，即使原颜色有贴图也输出黑色。权重为 1 时保留颜色输入。其他常量直接相乘。权重由接线驱动或贴图需要缩放时，在目标侧使用 `multiplyDivide`。转回时保留实际发光效果，仅凭合成后的颜色无法还原原始颜色、独立权重或已关闭的贴图。
-- **V-Ray SSS** 可转换颜色和权重。`VRayMtl` 未映射 `subsurfaceRadius` 和 `subsurfaceScale`，从 V-Ray 转出时这两项使用目标默认值。即使 SSS 关闭，预检和转换日志也会提示这一限制。SSS 权重非零、权重有接线或未映射的半径或缩放参数有接线时，日志会标出对应材质并警告。转换器不会另外创建 FastSSS 材质。
+- **V-Ray SSS** 可转换颜色和权重。`VRayMtl` 未映射 `subsurfaceRadius` 和 `subsurfaceScale`，从 V-Ray 转出时这两项使用目标默认值。即使 SSS 关闭，转换日志也会提示这一限制。SSS 权重非零、权重有接线或未映射的半径或缩放参数有接线时，会在转换结果中记为 issue 并警告。转换器不会另外创建 FastSSS 材质。
 - **纹理连接**：通过 `_smart_connect()` 迁移，先尝试直连，失败则依次回退到 `outColor`、`outAlpha`，解决类型不兼容
 - **Alpha Is Luminance** 仅在材质转换成功后执行。有 SG 时，须先完成全部 SG 接线。工具按目标配置的**实际属性名**扫描目标材质所有连接，并**递归追踪上游**（穿越 CC/ramp/layeredTexture/bump 等中间节点），若发现链条中使用 `outAlpha` 输出，自动开启源纹理节点的 `alphaIsLuminance`（Redshift 跳过；opacity 透明度通道豁免，避免误开真实 alpha 贴图）。**非 opacity 通道**命中时会在结果 `issues` 中记录一条提示（开启会改变贴图语义，必须让用户可见）
 - **数值**：直接复制（float/int）；**非有限值**（NaN / Inf）拒写并记入 `issues`（Maya 会静默接受 NaN，导致黑斑/渲染伪影）；若目标属性为 `float3`/`double3`（如 Arnold `opacity`/`subsurfaceRadius`、V-Ray `opacityMap`、Redshift `ms_radius`），自动广播为 (v, v, v)
@@ -149,7 +134,7 @@
 
 ### 1.6 权重与通道规则
 
-预检和实际转换共用 `material` 下的两个可选字段。以下内容摘自 `config/material/VRayMtl.json`。
+实际转换读取 `material` 下的两个可选字段。以下内容摘自 `config/material/VRayMtl.json`。
 
 ```json
 {
@@ -215,9 +200,7 @@
 
 ### 2.6 跨渲染器 Bump 识别
 
-预检与转换共用只读采集逻辑，按实际连接的节点类型选择配置，共用同一节点类型时再按当前模式区分凹凸和法线。强度会写入预检快照，包括零值。若强度无法读取，预检会记录 `normal_scale_unreadable` 警告并关联源节点。若执行前强度变化或变得不可读，请检查被跳过的材质并重新预检。
-
-转换器可识别**所有**渲染器的 bump/normal 节点，不限于源材质类型。连接在 Arnold 材质上的 Maya `bump2d` 节点会被正确识别，并用 Maya 配置读取属性。
+转换通过只读采集逻辑读取 bump/normal 输入，按实际连接的节点类型选择配置，共用同一节点类型时再按当前模式区分凹凸和法线。采集器可识别**所有**渲染器的 bump/normal 节点，不限于源材质类型。连接在 Arnold 材质上的 Maya `bump2d` 节点会被正确识别，并用 Maya 配置读取属性。
 
 ### 2.7 Redshift 旧 Normal Map (Legacy) 兼容
 

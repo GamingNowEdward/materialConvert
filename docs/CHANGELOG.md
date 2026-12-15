@@ -4,7 +4,10 @@
 
 ### Changed
 - The Maya launcher now loads the private `material_convert` package by path. Reopening the tool preserves other tools’ modules and import order. For custom scripts, change `from core...` and `from ui...` to `from material_convert.core...` and `from material_convert.ui...`.
-- Material JSON now declares which colors include their weights and which channel controls are unsupported. Preview and conversion share the rules. The first declarations cover V-Ray emission and SSS.
+- Material JSON now declares which colors include their weights and which channel controls are unsupported. Conversion and configuration validation share the rules. The first declarations cover V-Ray emission and SSS.
+
+### Removed
+- Removed the Conversion Preview (Dry Run) workflow: the **Preview Conversion** button, inline preview panel, **Convert Selected**, per-material revalidation, and the `DryRun` log source. The Log tab no longer offers the **Dry Run** preset or **View in Log** navigation. The Converter tab keeps **Convert All Materials** and its progress and result reporting.
 
 ### Documentation
 - **Added the KitBash3D Storefronts material conversion test report** (English and Chinese): 1,320 conversions across 30 directions, all passing. Round-trip checks matched all reference values in 1,109 cases; the remaining 211 differ only in parameters of disabled channels (V-Ray merges emission color and weight, missing `subsurfaceRadius`/`subsurfaceScale` in the SSS mapping, etc.).

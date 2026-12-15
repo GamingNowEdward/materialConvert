@@ -11,18 +11,17 @@
 
 The original scene contained 447 meshes, 44 Arnold Standard Surface materials, 44 shading groups and 185 file nodes. All texture paths resolved. The other five source types were generated in memory from the original 44 materials. These cases cover a subset of the networks an artist might build directly in Redshift or V-Ray.
 
-For each source type, the test ran Dry Run, converted the selected preview results to each of the other five types, then converted back. Each direction covered 44 materials.
+For each source type, the test converted its 44 materials to each of the other five types, then converted them back. Each direction covered 44 materials.
 
 ## Results
 
 | Check | Observed result |
 |---|---|
-| Read-only preview | All 1,320 cases were Ready. Node UUIDs, selection, wiring, shader values, file settings, the top undo entry and the scene modified flag were unchanged. |
-| Same-type preview | All 264 additional cases across six groups were Skipped as expected. |
+| Same-type conversion | All 264 additional cases across six groups were Skipped as expected. |
 | Conversion and assignment | All 1,320 target types and surface connections were correct. The 44 shading groups retained all 5,578 membership entries and their original displacement connections. |
 | Parameters and textures | Checked 27,450 shared static parameters and 5,550 texture inputs. File paths, color spaces and Alpha Is Luminance settings stayed unchanged. |
 | Normals | All 44 normal networks per direction retained the expected texture source, wiring, tangent-space mode and strength. |
-| Direct conversion | Another 176 direct conversions covered both Arnold types to and from V-Ray. The checked results matched conversion from preview. |
+| Direct conversion | Another 176 direct conversions covered both Arnold types to and from V-Ray. The checked results matched the main conversion run. |
 | Undo and regression | One undo per batch restored the checked state in all 62 batches. All 1,320 target snapshots matched the baseline before the package migration. Generated normal node names were ignored and wiring was checked separately. |
 
 ## Round-trip differences
@@ -39,5 +38,5 @@ Each cell counts how many of the 44 materials recovered all checked values after
 | `VRayMtl` | Same type skipped | 44/44 |
 
 - **Emission.** V-Ray combines color and weight. For each source converted through V-Ray, 41 inactive colors returned as black instead of white with weight still at zero. AtlasBanners, AtlasBannersB and LightsTA retained their emission textures. Effective emission matched in all 1,320 cases.
-- **Subsurface scattering (SSS).** The current V-Ray mapping omits `subsurfaceRadius` and `subsurfaceScale`. Both OpenPBR types returned from V-Ray with the target default scale of `(1, 0.5, 0.25)` in place of `(1, 1, 1)`. All SSS weights were zero. Preview and conversion each logged one INFO notice per affected batch. Of 205 emission differences and 88 SSS differences, 82 overlapped, giving 211 distinct cases.
+- **Subsurface scattering (SSS).** The current V-Ray mapping omits `subsurfaceRadius` and `subsurfaceScale`. Both OpenPBR types returned from V-Ray with the target default scale of `(1, 0.5, 0.25)` in place of `(1, 1, 1)`. All SSS weights were zero. Conversion logged one INFO notice per affected batch. Of 205 emission differences and 88 SSS differences, 82 overlapped, giving 211 distinct cases.
 - **Opacity.** AtlasBanners, AtlasBannersB and LeafAtlas switched between `outAlpha` and `outColor` on the same opacity texture when converting between Arnold OpenPBR and V-Ray. Each round trip restored the original plug.

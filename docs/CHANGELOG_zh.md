@@ -4,7 +4,10 @@
 
 ### 变更
 - 启动器按路径加载独立的 `material_convert` 包，重新打开工具时保留其他工具的模块与导入顺序。自定义脚本请将 `core` 和 `ui` 导入路径更新为 `material_convert.core` 和 `material_convert.ui`。
-- 材质 JSON 现在可声明哪些颜色已包含权重、哪些通道参数不受支持。预检与转换共用这些规则，首批用于 V-Ray 自发光和 SSS。
+- 材质 JSON 现在可声明哪些颜色已包含权重、哪些通道参数不受支持。转换与配置校验共用这些规则，首批用于 V-Ray 自发光和 SSS。
+
+### 移除
+- 移除转换预检（Dry Run）功能：**Preview Conversion** 按钮、内嵌预览面板、**Convert Selected**、逐材质复核以及 `DryRun` 日志来源。Log 页不再提供 **Dry Run** 预设和 **View in Log** 跳转。Converter 页保留 **Convert All Materials** 及其进度和结果上报。
 
 ### 文档
 - **新增 KitBash3D Storefronts 材质转换测试报告**（中英双语）：30 个方向共 1,320 次转换全部成功，往返后 1,109 例核对项与原值一致；其余 211 例差异仅涉及已关闭通道的参数（V-Ray 自发光合并颜色与权重、SSS 缺少 `subsurfaceRadius`/`subsurfaceScale` 等）。
