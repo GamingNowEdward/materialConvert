@@ -3,13 +3,13 @@ import os
 import re
 from collections import Counter
 
-from .config_schema import default_config_dir
+from ..config.schema import default_config_dir
 from .filename_match import (ChannelMatcher, normalize_stem, quality_info,
                                  quality_key, shared_keywords,
                                  strip_bit_depth_markers,
                                  strip_resolution_markers, token_matches)
-from .logger import get_logger
-from .texture_candidates import (TextureCandidate, TextureMaterialGroup,
+from ..logger import get_logger
+from .candidates import (TextureCandidate, TextureMaterialGroup,
                                      TextureScanResult, channel_config_snapshot,
                                      channel_options)
 
@@ -41,7 +41,7 @@ class TextureScanner:
         self.extra_ignore_aliases = {
             normalize_stem(str(token)) for token in (extra_ignores or [])
         }
-        # Filename matching lives in core.filename_match so the Colorspace name
+        # Filename matching lives in core.texture.filename_match so the Colorspace name
         # driver matches names by exactly the same rules.
         self._matcher = ChannelMatcher(self.channels, logger=self.log)
         self.log.debug(

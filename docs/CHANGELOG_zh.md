@@ -3,6 +3,7 @@
 ## 2026-12-16
 
 ### 变更
+- `material_convert.core` 拆分为 `config`、`scene`、`texture`、`conversion`、`builder` 和 `colorspace` 六个子包。原有五个公开入口和根目录 JSON 路径保持不变。直接引用已迁移模块的外部脚本需要更新导入路径。例如，将 `from material_convert.core.config_loader import ConfigLoader` 改为 `from material_convert.core import ConfigLoader`。构建结果和转换结果分别从 `material_convert.core.builder.results` 和 `material_convert.core.conversion.results` 导入。新增 `tests/test_core_architecture.py` 守护域间依赖方向、内部相对导入、旧扁平模块不得回归以及离线导入。
 - 启动器按路径加载独立的 `material_convert` 包，重新打开工具时保留其他工具的模块与导入顺序。自定义脚本请将 `core` 和 `ui` 导入路径更新为 `material_convert.core` 和 `material_convert.ui`。
 - 材质 JSON 现在可声明哪些颜色已包含权重、哪些通道参数不受支持。转换与配置校验共用这些规则，首批用于 V-Ray 自发光和 SSS。
 

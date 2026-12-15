@@ -9,7 +9,7 @@ from types import ModuleType
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FOREIGN = ("core", "ui", "core.config_loader", "ui.main_window", "main", "bootstrap")
+FOREIGN = ("core", "ui", "core.config.loader", "ui.main_window", "main", "bootstrap")
 MAYA = "mayapy" in Path(sys.executable).stem.lower()
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
@@ -51,7 +51,7 @@ def exercise(app):
             else:
                 for key in FOREIGN:
                     sys.modules[key] = ModuleType(key)
-        from material_convert.core.filename_match import _default_aliases
+        from material_convert.core.texture.filename_match import _default_aliases
         assert _default_aliases()
         assert window.config.get_all_material_configs()
         window = launch(app)

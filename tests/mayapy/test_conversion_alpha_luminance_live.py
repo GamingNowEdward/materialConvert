@@ -18,7 +18,7 @@ class AlphaLuminanceLive(support.MayaTestCase):
         cls.loader = support.make_loader()
 
     def _convert(self, mat, target):
-        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.conversion.converter import MaterialConverter
         result = MaterialConverter(config=self.loader).convert(mat, target)
         self.assertTrue(result.converted, result.reason)
         return result.new_material
@@ -37,7 +37,7 @@ class AlphaLuminanceLive(support.MayaTestCase):
         self.assertTrue(cmds.getAttr(tex + ".alphaIsLuminance"))
 
     def test_failed_sg_commit_preserves_shared_file_luminance(self):
-        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.conversion.converter import MaterialConverter
 
         if not support.is_plugin_loaded("vrayformaya") or not support.is_plugin_loaded("mtoa"):
             self.skipTest("V-Ray and Arnold required")
@@ -91,7 +91,7 @@ class AlphaLuminanceLive(support.MayaTestCase):
             materials.append(mat)
             textures.append(tex)
 
-        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.conversion.converter import MaterialConverter
         converter = MaterialConverter(config=self.loader)
         targets = [converter.convert(mat, "aiStandardSurface").new_material for mat in materials]
 

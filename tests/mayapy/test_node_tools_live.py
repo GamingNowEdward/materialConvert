@@ -40,8 +40,8 @@ class NodeToolsLive(support.MayaTestCase):
         self.assertTrue(cmds.objExists(target_name))
 
     def test_create_file_from_p2d_core(self):
-        from material_convert.core.builder_context import BuilderContext
-        from material_convert.core.material_builder import MaterialBuilder
+        from material_convert.core.builder.context import BuilderContext
+        from material_convert.core.builder.material_builder import MaterialBuilder
 
         ctx = BuilderContext(config_loader=self.loader)
         p2d = ctx.create_node("place2dTexture", "p2d", "ntp")

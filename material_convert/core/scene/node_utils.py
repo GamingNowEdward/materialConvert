@@ -1,6 +1,6 @@
 import maya.cmds as cmds
 
-from .logger import get_logger
+from ..logger import get_logger
 
 RENDERER_SHORT = {"arnold": "ai", "redshift": "rs", "vray": "vray"}
 

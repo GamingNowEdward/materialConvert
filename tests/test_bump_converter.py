@@ -6,9 +6,9 @@ converter must carry the source space into the target and report targets that
 cannot express it.
 """
 
-from material_convert.core.config_loader import ConfigLoader
-from material_convert.core.converters import bump as bump_module
-from material_convert.core.converters.bump import BumpConverter
+from material_convert.core.config.loader import ConfigLoader
+from material_convert.core.conversion import bump as bump_module
+from material_convert.core.conversion.bump import BumpConverter
 from material_convert.core.logger import Logger
 
 

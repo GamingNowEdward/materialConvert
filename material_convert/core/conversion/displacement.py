@@ -3,8 +3,8 @@ import maya.cmds as cmds
 from dataclasses import dataclass, field
 
 from ..logger import get_logger
-from ..node_utils import RENDERER_SHORT
-from ..results import TransferOutcome
+from ..scene.node_utils import RENDERER_SHORT
+from .results import TransferOutcome
 
 _SOURCE = "DisplacementConverter"
 
@@ -55,7 +55,7 @@ class DisplacementConverter:
         displacement (same texture plug + scale) reuse a single target
         displacement node instead of duplicating networks.
 
-        Returns a :class:`core.results.TransferOutcome`: ``ok`` False when a node
+        Returns a :class:`core.conversion.results.TransferOutcome`: ``ok`` False when a node
         could not be created/connected or a source plug could not be read;
         ``issues`` carries non-critical degradation (e.g. a scale value that
         could not be written).

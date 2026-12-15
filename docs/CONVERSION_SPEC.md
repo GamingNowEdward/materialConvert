@@ -405,7 +405,7 @@ UI supports batch conversion of multiple materials:
 4. Remaining materials are converted sequentially
 5. Newly created materials are automatically selected after conversion
 
-**Result semantics** (see `material_convert/core/results.py`): each material produces a
+**Result semantics** (see `material_convert/core/conversion/results.py`): each material produces a
 `ConversionResult` (`created` / `converted` / `wired` / `total_sgs` /
 `skipped` / `reason`). A conversion whose shading-engine reconnection failed
 for **every** SG is reported as failed (not a silent success), because the

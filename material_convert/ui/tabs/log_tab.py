@@ -1,5 +1,5 @@
 from .. import QtWidgets
-from ...core.config_validator import ConfigValidator
+from ...core.config.validator import ConfigValidator
 from ...core.logger import get_logger
 from ..log_panel import LogViewer
 from ..operation_state import OperationGuard

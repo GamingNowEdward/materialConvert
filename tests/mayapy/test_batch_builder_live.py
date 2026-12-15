@@ -19,8 +19,8 @@ class BatchBuilderLive(support.MayaTestCase):
         cls.target = "aiStandardSurface"
 
     def _bb(self):
-        from material_convert.core.builder_context import BuilderContext
-        from material_convert.core.batch_builder import BatchBuilder
+        from material_convert.core.builder.context import BuilderContext
+        from material_convert.core.builder.batch_builder import BatchBuilder
         ctx = BuilderContext(config_loader=self.loader)
         return BatchBuilder(ctx)
 

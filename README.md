@@ -168,6 +168,7 @@ Source material → [Source JSON config] → Universal format → [Target JSON c
 - **Config-driven CC types**: Color-correction node detection reads the node types defined in `config/colorCorrection.json`; adding a configured CC type requires no Python type-list update
 - **Easy extension**: Adding new renderer support = add JSON file in `config/material/`, no code changes needed
 - **Modular converters**: 4 independent modules handle attribute transfer, bump/normal, color correction, and displacement
+- **Domain-layered core**: `material_convert.core` is split into `config`, `scene`, `texture`, `conversion`, `builder`, and `colorspace` subpackages; one-way dependencies, relative internal imports and offline-safe pure modules are enforced by `tests/test_core_architecture.py`
 - **Unified imports**: PySide version detection centralized in `material_convert/ui/__init__.py`
 - **Isolated startup** loads and refreshes the `material_convert` package by path, preserving other tools’ modules and Python search order.
 - **Logging**: Unified structured logger (ERROR/WARN/SKIP/INFO/DEBUG/OK) with ring buffer; the visible Log tab mirrors the buffer via the single-consumer `drain()` API, removing rows evicted from the buffer. Log rows that carry nodes can right-click `Select Node(s)` to select them directly. Logger and UI model both retain at most `DEFAULT_MAX_RECORDS` (20,000) records
@@ -206,31 +207,46 @@ materialConvert/
 │   └── TEST_REPORT_KB3D_zh.md            # Storefronts 材质转换测试报告
 ├── material_convert/
 │   ├── core/                             # Core engine
-│   │   ├── converters/                   # Business conversion modules
+│   │   ├── builder/                      # Builder domain
+│   │   │   ├── __init__.py
+│   │   │   ├── batch_builder.py          # Batch build orchestration
+│   │   │   ├── context.py                # Material Builder shared state
+│   │   │   ├── material_builder.py       # Material Builder core logic
+│   │   │   └── results.py                # BuildResult result model
+│   │   ├── colorspace/                   # Color-space matching domain
+│   │   │   ├── __init__.py
+│   │   │   ├── channel_driver.py         # Downstream channel BFS tracing
+│   │   │   ├── matcher.py                # ColorSpaceMatcher orchestrator
+│   │   │   ├── models.py                 # Match result models / state enums (pure Python)
+│   │   │   ├── name_driver.py            # Filename-based role driver (pure Python)
+│   │   │   └── resolver.py               # Role -> actual Maya colorspace resolver
+│   │   ├── config/                       # Configuration domain
+│   │   │   ├── __init__.py
+│   │   │   ├── loader.py                 # JSON config parser
+│   │   │   ├── schema.py                 # Offline JSON structure validation (pure Python)
+│   │   │   └── validator.py              # JSON config validation (Log tab)
+│   │   ├── conversion/                   # Material conversion domain
 │   │   │   ├── __init__.py
 │   │   │   ├── attribute.py              # Attribute collection & transfer
 │   │   │   ├── bump.py                   # Bump/normal conversion
+│   │   │   ├── bump_reader.py            # Shared bump and normal network inspection
 │   │   │   ├── cc.py                     # Color correction conversion
-│   │   │   └── displacement.py           # Displacement conversion
-│   │   ├── __init__.py
-│   │   ├── batch_builder.py              # Batch build orchestration
-│   │   ├── builder_context.py            # Material Builder shared state
-│   │   ├── bump_reader.py                # Shared bump and normal network inspection
-│   │   ├── colorspace.py                 # Color-space match core (name/channel drivers + resolver + matcher)
-│   │   ├── config_loader.py              # JSON config parser
-│   │   ├── config_schema.py              # Offline JSON structure validation (pure Python)
-│   │   ├── config_validator.py           # JSON config validation (Log tab)
-│   │   ├── conversion_rules.py           # Shared weight and channel rules for conversion and validation
-│   │   ├── converter.py                  # MaterialConverter dispatcher
-│   │   ├── filename_match.py             # Shared filename -> texture-channel matching rules
-│   │   ├── logger.py                     # Unified logging module
-│   │   ├── material_builder.py           # Material Builder core logic
-│   │   ├── node_utils.py                 # Maya node utility functions
-│   │   ├── prerequisites.py              # Renderer prerequisite handling
-│   │   ├── results.py                    # ConversionResult / BuildResult result models
-│   │   ├── texture_candidates.py         # Texture candidates and channel options
-│   │   ├── texture_model.py              # Texture data model
-│   │   └── texture_scanner.py            # Directory scanning / filename-to-channel parsing
+│   │   │   ├── converter.py              # MaterialConverter dispatcher
+│   │   │   ├── displacement.py           # Displacement conversion
+│   │   │   ├── results.py                # ConversionResult / TransferOutcome models
+│   │   │   └── rules.py                  # Shared weight and channel rules
+│   │   ├── scene/                        # Scene utilities domain
+│   │   │   ├── __init__.py
+│   │   │   ├── node_utils.py             # Maya node utility functions
+│   │   │   └── prerequisites.py          # Renderer prerequisite handling
+│   │   ├── texture/                      # Texture domain
+│   │   │   ├── __init__.py
+│   │   │   ├── candidates.py             # Texture candidates and channel options
+│   │   │   ├── filename_match.py         # Shared filename -> texture-channel matching rules
+│   │   │   ├── model.py                  # Texture data model
+│   │   │   └── scanner.py                # Directory scanning / filename-to-channel parsing
+│   │   ├── __init__.py                   # Lazy public core API facade
+│   │   └── logger.py                     # Unified logging module
 │   ├── ui/                               # User interface
 │   │   ├── tabs/                         # Six functional tabs
 │   │   │   ├── __init__.py

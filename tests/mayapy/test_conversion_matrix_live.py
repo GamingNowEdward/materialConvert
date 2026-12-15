@@ -40,7 +40,7 @@ class CrossConversionMatrix(support.MayaTestCase):
         self.assertGreater(pairs, 0)
 
     def _check_pair(self, src, tgt):
-        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.conversion.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         converter = MaterialConverter(config=self.loader)

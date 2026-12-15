@@ -1,9 +1,9 @@
 import maya.cmds as cmds
 
-from ..bump_reader import BumpReader
+from .bump_reader import BumpReader
 from ..logger import get_logger
-from ..node_utils import RENDERER_SHORT, P2D_CONNECTIONS, find_connected_bn_node
-from ..results import TransferOutcome
+from ..scene.node_utils import RENDERER_SHORT, P2D_CONNECTIONS, find_connected_bn_node
+from .results import TransferOutcome
 
 _SOURCE = "BumpConverter"
 
@@ -28,7 +28,7 @@ class BumpConverter:
     def convert(self, source_mat, target_mat, source_renderer, target_renderer):
         """Convert bump/normal.
 
-        Returns a :class:`core.results.TransferOutcome`; ``ok`` False on a
+        Returns a :class:`core.conversion.results.TransferOutcome`; ``ok`` False on a
         critical conversion step.  Object-space normal maps that the target
         cannot express are reported through ``issues`` instead of silently
         becoming tangent-space maps.
@@ -79,7 +79,7 @@ class BumpConverter:
     def reuse_existing(self, source_mat, new_mat, source_renderer):
         """Same-renderer path: reuse the existing bump/normal node.
 
-        Returns a :class:`core.results.TransferOutcome`.
+        Returns a :class:`core.conversion.results.TransferOutcome`.
         """
         src_bn_config = self.config.get_bump_normal_config(source_renderer)
         if not src_bn_config:

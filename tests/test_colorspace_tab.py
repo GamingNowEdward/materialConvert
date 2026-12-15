@@ -1,5 +1,6 @@
 import pytest
 
+import maya.cmds as cmds
 import material_convert.core.colorspace as cs
 from material_convert.core.logger import Logger
 from material_convert.ui import QtCore, QtWidgets
@@ -42,17 +43,17 @@ def _mock_maya(monkeypatch, set_attr_calls, paths=None, nodes=("file1",),
             return "Raw"
         return ""
 
-    monkeypatch.setattr(cs.cmds, "ls", lambda **kwargs: list(nodes))
-    monkeypatch.setattr(cs.cmds, "getAttr", get_attr)
-    monkeypatch.setattr(cs.cmds, "setAttr", lambda *a, **k: set_attr_calls.append(a))
+    monkeypatch.setattr(cmds, "ls", lambda **kwargs: list(nodes))
+    monkeypatch.setattr(cmds, "getAttr", get_attr)
+    monkeypatch.setattr(cmds, "setAttr", lambda *a, **k: set_attr_calls.append(a))
     monkeypatch.setattr(
-        cs.cmds, "colorManagementPrefs",
+        cmds, "colorManagementPrefs",
         lambda q=False, **kwargs: ["Utility - sRGB - Texture", "Utility - Raw"],
     )
-    monkeypatch.setattr(cs.cmds, "listNodeTypes", lambda *a, **k: ["aiStandardSurface"])
-    monkeypatch.setattr(cs.cmds, "nodeType", lambda node: "transform")
+    monkeypatch.setattr(cmds, "listNodeTypes", lambda *a, **k: ["aiStandardSurface"])
+    monkeypatch.setattr(cmds, "nodeType", lambda node: "transform")
     monkeypatch.setattr(
-        cs.cmds, "listConnections", lambda node, **kwargs: channels.get(node, [])
+        cmds, "listConnections", lambda node, **kwargs: channels.get(node, [])
     )
 
 
@@ -160,7 +161,7 @@ def test_row_selection_syncs_maya(qapp, monkeypatch):
     set_attr_calls = []
     select_calls = []
     _mock_maya(monkeypatch, set_attr_calls, paths={"file1": "C:/t_baseColor.png"})
-    monkeypatch.setattr(cs.cmds, "select", lambda *a, **k: select_calls.append(a))
+    monkeypatch.setattr(cmds, "select", lambda *a, **k: select_calls.append(a))
 
     tab = ColorspaceTab(logger=Logger())
     _build(qapp, tab)
@@ -177,7 +178,7 @@ def test_refresh_does_not_sync_selection(qapp, monkeypatch):
     set_attr_calls = []
     select_calls = []
     _mock_maya(monkeypatch, set_attr_calls, paths={"file1": "C:/t_baseColor.png"})
-    monkeypatch.setattr(cs.cmds, "select", lambda *a, **k: select_calls.append(a))
+    monkeypatch.setattr(cmds, "select", lambda *a, **k: select_calls.append(a))
 
     tab = ColorspaceTab(logger=Logger())
     _build(qapp, tab)
@@ -192,7 +193,7 @@ def test_ignore_color_space_rules_sets_all_files(qapp, monkeypatch):
     select_calls = []
     _mock_maya(monkeypatch, set_attr_calls, paths={"file1": "C:/t_baseColor.png"},
                nodes=("file1", "file2"))
-    monkeypatch.setattr(cs.cmds, "select", lambda *a, **k: select_calls.append(a))
+    monkeypatch.setattr(cmds, "select", lambda *a, **k: select_calls.append(a))
 
     tab = ColorspaceTab(logger=Logger())
     _build(qapp, tab)
@@ -224,7 +225,7 @@ def test_node_tools_has_no_colorspace_ui(qapp):
 
 
 def test_node_tools_accepts_injected_config(qapp):
-    from material_convert.core.config_loader import ConfigLoader
+    from material_convert.core.config.loader import ConfigLoader
     from material_convert.ui.tabs import node_tools_tab as ntt
 
     loader = ConfigLoader()

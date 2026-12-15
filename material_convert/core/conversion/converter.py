@@ -2,12 +2,15 @@ import time
 
 import maya.cmds as cmds
 
-from .config_loader import ConfigLoader
-from .conversion_rules import limitation_active, resolve_limitations
-from . import node_utils
-from .logger import get_logger
-from .prerequisites import apply_prerequisites
-from .converters import AttributeConverter, CCConverter, BumpConverter, DisplacementConverter
+from ..config.loader import ConfigLoader
+from .rules import limitation_active, resolve_limitations
+from ..scene import node_utils
+from ..logger import get_logger
+from ..scene.prerequisites import apply_prerequisites
+from .attribute import AttributeConverter
+from .cc import CCConverter
+from .bump import BumpConverter
+from .displacement import DisplacementConverter
 from .results import ConversionResult, summarize_results
 
 _SOURCE = "MaterialConverter"
@@ -31,7 +34,7 @@ class MaterialConverter:
 
         Scene wiring is reported separately from network transfer: a material
         that was created and transferred but could not be reconnected to any of
-        its shading engines ends up ``unwired`` (see core.results), so the UI
+        its shading engines ends up ``unwired`` (see core.conversion.results), so the UI
         never presents it as a plain success while the scene still renders the
         old material.
         """

@@ -2,8 +2,8 @@ import time
 
 import maya.cmds as cmds
 
-from .builder_context import BuilderContext
-from .logger import get_logger
+from .context import BuilderContext
+from ..logger import get_logger
 from .material_builder import MaterialBuilder
 from .results import BuildResult, summarize_build_results
 

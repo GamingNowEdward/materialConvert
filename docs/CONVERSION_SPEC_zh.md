@@ -386,7 +386,7 @@ UI 支持同时批量转换多个材质：
 4. 其余材质依次转换
 5. 转换完成后自动选中新创建的材质
 
-**结果语义**（见 `material_convert/core/results.py`）：每个材质产出一个 `ConversionResult`
+**结果语义**（见 `material_convert/core/conversion/results.py`）：每个材质产出一个 `ConversionResult`
 （`created` / `converted` / `wired` / `total_sgs` / `skipped` / `reason`）。
 **所有** SG 接线均失败的转换计为失败（而非静默成功）——因为场景仍在使用旧材质。
 **SG 接线快照不完整**（任一槽读取失败）时，在改接**之前**即中止：`reason` 设为

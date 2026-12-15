@@ -1,5 +1,5 @@
-from material_convert.core.config_loader import ConfigLoader
-from material_convert.core.config_validator import ConfigValidator
+from material_convert.core.config.loader import ConfigLoader
+from material_convert.core.config.validator import ConfigValidator
 from material_convert.core.logger import LogLevel, Logger
 
 

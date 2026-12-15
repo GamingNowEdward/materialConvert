@@ -2,9 +2,9 @@ from .. import QtWidgets
 from ..feedback import qt_maya_logger
 from ..widgets import populate_material_targets
 from ..operation_state import OperationGuard
-from ...core.builder_context import BuilderContext
+from ...core.builder.context import BuilderContext
 from ...core.logger import get_logger
-from ...core.material_builder import MaterialBuilder
+from ...core.builder.material_builder import MaterialBuilder
 
 _SOURCE = "BuilderTab"
 

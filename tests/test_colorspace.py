@@ -1,3 +1,4 @@
+import maya.cmds as cmds
 import material_convert.core.colorspace as cs
 from material_convert.core.colorspace import (
     ChannelDriver,
@@ -43,7 +44,7 @@ def test_name_driver_matches_short_aliases_at_the_end_of_a_filename():
 
 
 def test_reload_name_driver_picks_up_session_overrides():
-    from material_convert.core.config_loader import ConfigLoader
+    from material_convert.core.config.loader import ConfigLoader
 
     loader = ConfigLoader()
     matcher = ColorSpaceMatcher(config_loader=loader, logger=Logger())
@@ -101,7 +102,7 @@ def test_name_driver_ambiguous_multiple_roles():
 def _channel_driver(monkeypatch, shader_types=("aiStandardSurface",)):
     log = Logger()
     driver = ChannelDriver(logger=log)
-    monkeypatch.setattr(cs.cmds, "listNodeTypes", lambda *a, **k: list(shader_types))
+    monkeypatch.setattr(cmds, "listNodeTypes", lambda *a, **k: list(shader_types))
     return driver, log
 
 
@@ -120,8 +121,8 @@ def test_trace_skips_place2d_without_warnings(monkeypatch):
             return ["place2dTexture225.outUV", "aiStandardSurface1.baseColor"]
         return []
 
-    monkeypatch.setattr(cs.cmds, "nodeType", node_type)
-    monkeypatch.setattr(cs.cmds, "listConnections", list_connections)
+    monkeypatch.setattr(cmds, "nodeType", node_type)
+    monkeypatch.setattr(cmds, "listConnections", list_connections)
 
     targets = driver.trace_channel_targets("file1")
 
@@ -142,8 +143,8 @@ def test_trace_budget_emits_single_warning(monkeypatch):
         idx = int(node[1:])
         return [f"n{idx + 1}.out"]
 
-    monkeypatch.setattr(cs.cmds, "nodeType", lambda node: "transform")
-    monkeypatch.setattr(cs.cmds, "listConnections", list_connections)
+    monkeypatch.setattr(cmds, "nodeType", lambda node: "transform")
+    monkeypatch.setattr(cmds, "listConnections", list_connections)
 
     targets = driver.trace_channel_targets("file1", max_depth=10)
 
@@ -164,8 +165,8 @@ def test_channel_match_single(monkeypatch):
             return ["aiStandardSurface1.baseColor"]
         return []
 
-    monkeypatch.setattr(cs.cmds, "nodeType", node_type)
-    monkeypatch.setattr(cs.cmds, "listConnections", list_connections)
+    monkeypatch.setattr(cmds, "nodeType", node_type)
+    monkeypatch.setattr(cmds, "listConnections", list_connections)
 
     res = driver.match("file1")
     assert res.status == DriverStatus.MATCH
@@ -183,8 +184,8 @@ def test_channel_match_consistent_channels(monkeypatch):
             return ["aiStandardSurface1.baseColor", "aiStandardSurface1.specularColor"]
         return []
 
-    monkeypatch.setattr(cs.cmds, "nodeType", node_type)
-    monkeypatch.setattr(cs.cmds, "listConnections", list_connections)
+    monkeypatch.setattr(cmds, "nodeType", node_type)
+    monkeypatch.setattr(cmds, "listConnections", list_connections)
 
     res = driver.match("file1")
     assert res.status == DriverStatus.MATCH
@@ -202,8 +203,8 @@ def test_channel_match_conflicting_channels(monkeypatch):
             return ["aiStandardSurface1.baseColor", "aiStandardSurface1.roughness"]
         return []
 
-    monkeypatch.setattr(cs.cmds, "nodeType", node_type)
-    monkeypatch.setattr(cs.cmds, "listConnections", list_connections)
+    monkeypatch.setattr(cmds, "nodeType", node_type)
+    monkeypatch.setattr(cmds, "listConnections", list_connections)
 
     res = driver.match("file1")
     assert res.status == DriverStatus.AMBIGUOUS
@@ -213,8 +214,8 @@ def test_channel_match_conflicting_channels(monkeypatch):
 def test_channel_match_no_channel(monkeypatch):
     driver, _ = _channel_driver(monkeypatch)
 
-    monkeypatch.setattr(cs.cmds, "nodeType", lambda node: "transform")
-    monkeypatch.setattr(cs.cmds, "listConnections", lambda node, **kwargs: [])
+    monkeypatch.setattr(cmds, "nodeType", lambda node: "transform")
+    monkeypatch.setattr(cmds, "listConnections", lambda node, **kwargs: [])
 
     res = driver.match("file1")
     assert res.status == DriverStatus.NO_MATCH
@@ -236,8 +237,8 @@ def test_channel_trace_depth_limit(monkeypatch):
             "d1": ["mat1.baseColor"],
         }.get(node, [])
 
-    monkeypatch.setattr(cs.cmds, "nodeType", node_type)
-    monkeypatch.setattr(cs.cmds, "listConnections", list_connections)
+    monkeypatch.setattr(cmds, "nodeType", node_type)
+    monkeypatch.setattr(cmds, "listConnections", list_connections)
 
     # material sits at depth 5; default max_depth=4 must not reach it
     assert driver.match("file1").status == DriverStatus.NO_MATCH
@@ -265,13 +266,13 @@ def _matcher(monkeypatch, available=("Utility - sRGB - Texture", "Utility - Raw"
     def node_type(node):
         return "aiStandardSurface" if node.startswith("ai") else "transform"
 
-    monkeypatch.setattr(cs.cmds, "getAttr", get_attr)
+    monkeypatch.setattr(cmds, "getAttr", get_attr)
     monkeypatch.setattr(
-        cs.cmds, "colorManagementPrefs", lambda q=False, **kwargs: list(available)
+        cmds, "colorManagementPrefs", lambda q=False, **kwargs: list(available)
     )
-    monkeypatch.setattr(cs.cmds, "listNodeTypes", lambda *a, **k: list(shader_types))
-    monkeypatch.setattr(cs.cmds, "nodeType", node_type)
-    monkeypatch.setattr(cs.cmds, "listConnections", lambda node, **kwargs: connections.get(node, []))
+    monkeypatch.setattr(cmds, "listNodeTypes", lambda *a, **k: list(shader_types))
+    monkeypatch.setattr(cmds, "nodeType", node_type)
+    monkeypatch.setattr(cmds, "listConnections", lambda node, **kwargs: connections.get(node, []))
     return matcher
 
 
@@ -373,7 +374,7 @@ def test_resolver_caches_available_spaces(monkeypatch):
         calls.append(1)
         return ["Raw", "Utility - sRGB - Texture"]
 
-    monkeypatch.setattr(cs.cmds, "colorManagementPrefs", cm_prefs)
+    monkeypatch.setattr(cmds, "colorManagementPrefs", cm_prefs)
     resolver = ColorSpaceResolver(logger=Logger())
     assert resolver.resolve("raw") == "Raw"
     assert resolver.resolve("raw") == "Raw"
@@ -389,7 +390,7 @@ def test_matcher_reads_errors_into_diagnostic(monkeypatch):
     def get_attr(plug, **kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(cs.cmds, "getAttr", get_attr)
+    monkeypatch.setattr(cmds, "getAttr", get_attr)
 
     res = matcher.match("file1")
     assert res.state == MatchState.UNMATCHED
@@ -412,8 +413,8 @@ def _match_result(node, state, prematch=""):
 
 def test_apply_matched_applies_only_matched_results(monkeypatch):
     set_attr_calls = []
-    monkeypatch.setattr(cs.cmds, "setAttr", lambda *a, **k: set_attr_calls.append(a))
-    monkeypatch.setattr(cs.cmds, "undoInfo", lambda **k: None)
+    monkeypatch.setattr(cmds, "setAttr", lambda *a, **k: set_attr_calls.append(a))
+    monkeypatch.setattr(cmds, "undoInfo", lambda **k: None)
 
     matcher = ColorSpaceMatcher(logger=Logger())
     outcome = matcher.apply_matched([
@@ -435,8 +436,8 @@ def test_apply_matched_reports_failures(monkeypatch):
     def set_attr(plug, *args, **kwargs):
         raise RuntimeError("read only")
 
-    monkeypatch.setattr(cs.cmds, "setAttr", set_attr)
-    monkeypatch.setattr(cs.cmds, "undoInfo", lambda **k: None)
+    monkeypatch.setattr(cmds, "setAttr", set_attr)
+    monkeypatch.setattr(cmds, "undoInfo", lambda **k: None)
 
     matcher = ColorSpaceMatcher(logger=log)
     outcome = matcher.apply_matched([
@@ -466,9 +467,9 @@ def test_channel_driver_marks_depth_truncation_incomplete(monkeypatch):
         "a3": ["a4.out"],
         "a4": ["aiStandardSurface1.specularColor"],
     }
-    monkeypatch.setattr(cs.cmds, "nodeType",
+    monkeypatch.setattr(cmds, "nodeType",
                         lambda node: "aiStandardSurface" if node.startswith("ai") else "transform")
-    monkeypatch.setattr(cs.cmds, "listConnections",
+    monkeypatch.setattr(cmds, "listConnections",
                         lambda node, **kwargs: connections.get(node, []))
 
     res = driver.trace_channel_targets("file1")
@@ -488,8 +489,8 @@ def test_channel_driver_marks_budget_truncation_incomplete(monkeypatch):
             return ["n0.out"]
         return ["n%d.out" % (int(node[1:]) + 1)]
 
-    monkeypatch.setattr(cs.cmds, "nodeType", lambda node: "transform")
-    monkeypatch.setattr(cs.cmds, "listConnections", list_connections)
+    monkeypatch.setattr(cmds, "nodeType", lambda node: "transform")
+    monkeypatch.setattr(cmds, "listConnections", list_connections)
 
     result = driver.match("file1")
 
@@ -554,8 +555,8 @@ def test_unmatched_with_incomplete_trace_says_so(monkeypatch):
 def test_apply_matched_revalidation_skips_stale(monkeypatch):
     matcher = _matcher(monkeypatch, paths={"file1": "C:/t_baseColor.png"})
     set_attr_calls = []
-    monkeypatch.setattr(cs.cmds, "setAttr", lambda *a, **k: set_attr_calls.append(a))
-    monkeypatch.setattr(cs.cmds, "undoInfo", lambda **k: None)
+    monkeypatch.setattr(cmds, "setAttr", lambda *a, **k: set_attr_calls.append(a))
+    monkeypatch.setattr(cmds, "undoInfo", lambda **k: None)
 
     stale_result = _match_result("file1", MatchState.MATCHED, "Utility - Raw")
     outcome = matcher.apply_matched([stale_result], revalidate=True)
@@ -568,8 +569,8 @@ def test_apply_matched_revalidation_skips_stale(monkeypatch):
 def test_apply_matched_revalidation_applies_fresh_result(monkeypatch):
     matcher = _matcher(monkeypatch, paths={"file1": "C:/t_baseColor.png"})
     set_attr_calls = []
-    monkeypatch.setattr(cs.cmds, "setAttr", lambda *a, **k: set_attr_calls.append(a))
-    monkeypatch.setattr(cs.cmds, "undoInfo", lambda **k: None)
+    monkeypatch.setattr(cmds, "setAttr", lambda *a, **k: set_attr_calls.append(a))
+    monkeypatch.setattr(cmds, "undoInfo", lambda **k: None)
 
     fresh_result = _match_result("file1", MatchState.MATCHED,
                                  "Utility - sRGB - Texture")
@@ -604,7 +605,7 @@ _SET_CONNECTIONS = {
 
 def _scan_matcher(monkeypatch, paths, connections):
     matcher = _matcher(monkeypatch, paths=paths, connections=connections)
-    monkeypatch.setattr(cs.cmds, "ls", lambda **kwargs: list(paths))
+    monkeypatch.setattr(cmds, "ls", lambda **kwargs: list(paths))
     return matcher
 
 
@@ -682,7 +683,7 @@ def test_scan_falls_back_common_keywords_per_directory(monkeypatch):
 
 
 def test_scan_enforces_manual_ignore_during_common_fallback(monkeypatch):
-    from material_convert.core.config_loader import ConfigLoader
+    from material_convert.core.config.loader import ConfigLoader
 
     loader = ConfigLoader()
     loader.set_session_overrides(None, ["METALNESS"])
@@ -692,7 +693,7 @@ def test_scan_enforces_manual_ignore_during_common_fallback(monkeypatch):
         "file_c": "C:/tex/rockC_METALNESS.png",
     }
     matcher = _matcher(monkeypatch, paths=paths, config_loader=loader)
-    monkeypatch.setattr(cs.cmds, "ls", lambda **kwargs: list(paths))
+    monkeypatch.setattr(cmds, "ls", lambda **kwargs: list(paths))
 
     results = matcher.scan()
 
@@ -702,12 +703,12 @@ def test_scan_enforces_manual_ignore_during_common_fallback(monkeypatch):
 
 
 def test_scan_picks_up_current_session_aliases(monkeypatch):
-    from material_convert.core.config_loader import ConfigLoader
+    from material_convert.core.config.loader import ConfigLoader
 
     loader = ConfigLoader()
     paths = {"file1": "C:/tex/rock_skin.png"}
     matcher = _matcher(monkeypatch, paths=paths, config_loader=loader)
-    monkeypatch.setattr(cs.cmds, "ls", lambda **kwargs: list(paths))
+    monkeypatch.setattr(cmds, "ls", lambda **kwargs: list(paths))
 
     loader.set_session_overrides({"BaseColor": ["skin"]}, None)
     results = matcher.scan()
@@ -718,8 +719,8 @@ def test_scan_picks_up_current_session_aliases(monkeypatch):
 
 def _apply_stubs(monkeypatch):
     set_attr_calls = []
-    monkeypatch.setattr(cs.cmds, "setAttr", lambda *a, **k: set_attr_calls.append(a))
-    monkeypatch.setattr(cs.cmds, "undoInfo", lambda **k: None)
+    monkeypatch.setattr(cmds, "setAttr", lambda *a, **k: set_attr_calls.append(a))
+    monkeypatch.setattr(cmds, "undoInfo", lambda **k: None)
     return set_attr_calls
 
 
@@ -760,13 +761,13 @@ def test_apply_matched_revalidation_considers_siblings(monkeypatch):
 
 
 def test_apply_matched_revalidation_uses_manual_ignores(monkeypatch):
-    from material_convert.core.config_loader import ConfigLoader
+    from material_convert.core.config.loader import ConfigLoader
 
     loader = ConfigLoader()
     loader.set_session_overrides(None, ["metalness"])
     paths = {"file1": "C:/tex/rock_COL_METALNESS.png"}
     matcher = _matcher(monkeypatch, paths=paths, config_loader=loader)
-    monkeypatch.setattr(cs.cmds, "ls", lambda **kwargs: list(paths))
+    monkeypatch.setattr(cmds, "ls", lambda **kwargs: list(paths))
     results = matcher.scan()
     assert results[0].state == MatchState.MATCHED
     set_attr_calls = _apply_stubs(monkeypatch)
@@ -788,13 +789,13 @@ def test_apply_matched_revalidation_uses_manual_ignores(monkeypatch):
 def test_apply_matched_revalidation_uses_fresh_ocio_settings(monkeypatch):
     paths = {"file1": "C:/tex/rock_baseColor.png"}
     matcher = _matcher(monkeypatch, paths=paths)
-    monkeypatch.setattr(cs.cmds, "ls", lambda **kwargs: list(paths))
+    monkeypatch.setattr(cmds, "ls", lambda **kwargs: list(paths))
     results = matcher.scan()
     assert results[0].prematch_colorspace == "Utility - sRGB - Texture"
     set_attr_calls = _apply_stubs(monkeypatch)
 
     monkeypatch.setattr(
-        cs.cmds, "colorManagementPrefs",
+        cmds, "colorManagementPrefs",
         lambda q=False, **kwargs: ["sRGB - Texture", "Utility - Raw"],
     )
     outcome = matcher.apply_matched(results, revalidate=True)

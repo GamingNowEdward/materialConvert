@@ -30,7 +30,7 @@ class ConverterFlowLive(support.MayaTestCase):
         sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name="flow_srcSG")
         cmds.connectAttr(mat + ".outColor", sg + ".surfaceShader", force=True)
 
-        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.conversion.converter import MaterialConverter
         result = MaterialConverter(config=self.loader).convert(mat, "VRayMtl")
 
         self.assertTrue(result.created)
@@ -45,7 +45,7 @@ class ConverterFlowLive(support.MayaTestCase):
 
         cmds.file(new=True, force=True)
         mat = support.create_material("aiStandardSurface", "free_src")
-        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.conversion.converter import MaterialConverter
         result = MaterialConverter(config=self.loader).convert(mat, "VRayMtl")
         self.assertTrue(result.converted)
         self.assertEqual(result.total_sgs, 0)
@@ -58,7 +58,7 @@ class ConverterFlowLive(support.MayaTestCase):
         cmds.file(new=True, force=True)
         mats = [support.create_material("aiStandardSurface", "batch%d" % i) for i in (1, 2)]
         progress = []
-        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.conversion.converter import MaterialConverter
         results = MaterialConverter(config=self.loader).convert_all(
             mats, "VRayMtl", on_progress=lambda done, total, res: progress.append((done, total)))
 
@@ -72,7 +72,7 @@ class ConverterFlowLive(support.MayaTestCase):
 
         cmds.file(new=True, force=True)
         good = support.create_material("aiStandardSurface", "good_src")
-        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.conversion.converter import MaterialConverter
         results = MaterialConverter(config=self.loader).convert_all([good, "does_not_exist"], "VRayMtl")
 
         self.assertEqual(len(results), 2)
@@ -98,8 +98,8 @@ class ConverterFlowLive(support.MayaTestCase):
 
         cmds.listConnections = boom
         try:
-            from material_convert.core.converter import MaterialConverter
-            from material_convert.core.results import summarize_results
+            from material_convert.core.conversion.converter import MaterialConverter
+            from material_convert.core.conversion.results import summarize_results
             result = MaterialConverter(config=self.loader).convert(mat, "VRayMtl")
         finally:
             cmds.listConnections = original

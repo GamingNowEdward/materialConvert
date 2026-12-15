@@ -10,7 +10,7 @@ never rescans the directory or rebuilds unrelated groups.
 import os
 from dataclasses import dataclass, field
 
-from .texture_candidates import channel_options
+from .candidates import channel_options
 
 NEW_GROUP = "__new_group__"
 

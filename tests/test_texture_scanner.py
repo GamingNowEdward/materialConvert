@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from material_convert.core.logger import LogLevel, Logger
-from material_convert.core.texture_scanner import TextureScanner
+from material_convert.core.texture.scanner import TextureScanner
 
 
 @pytest.fixture

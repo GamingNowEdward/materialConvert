@@ -17,7 +17,7 @@ class BuilderContextLive(support.MayaTestCase):
         cls.loader = support.make_loader()
 
     def _ctx(self):
-        from material_convert.core.builder_context import BuilderContext
+        from material_convert.core.builder.context import BuilderContext
         return BuilderContext(config_loader=self.loader)
 
     def test_get_naming(self):
@@ -46,6 +46,6 @@ class BuilderContextLive(support.MayaTestCase):
         self.assertEqual(cmds.nodeType(lyr), "layeredTexture")
 
     def test_clean_path(self):
-        from material_convert.core.builder_context import BuilderContext
+        from material_convert.core.builder.context import BuilderContext
         self.assertEqual(BuilderContext.clean_path("  C:/tex/a.png  "), "C:/tex/a.png")
         self.assertEqual(BuilderContext.clean_path("file:///C:/tex/a.png"), "C:/tex/a.png")

@@ -3,22 +3,22 @@ import sys
 import pytest
 import maya.cmds as cmds
 
-from material_convert.core.builder_context import BuilderContext
-from material_convert.core.config_loader import ConfigLoader
+from material_convert.core.builder.context import BuilderContext
+from material_convert.core.config.loader import ConfigLoader
 from material_convert.core.logger import LogLevel, Logger
 
 
 def test_core_builder_context_imports_without_ui():
-    """Guard: core.builder_context must import without a UI/PySide environment.
+    """Guard: core.builder.context must import without a UI/PySide environment.
 
-    After dropping the ui modules and core.builder_context's own cache, the
+    After dropping the ui modules and core.builder.context's own cache, the
     re-import must succeed and must not load any ui module.
     """
     for name in list(sys.modules):
-        if name == "material_convert.ui" or name.startswith("material_convert.ui.") or name == "material_convert.core.builder_context":
+        if name == "material_convert.ui" or name.startswith("material_convert.ui.") or name == "material_convert.core.builder.context":
             del sys.modules[name]
 
-    import material_convert.core.builder_context  # noqa: F401  must not raise
+    import material_convert.core.builder.context  # noqa: F401  must not raise
 
     assert not any(name == "material_convert.ui" or name.startswith("material_convert.ui.") for name in sys.modules)
 

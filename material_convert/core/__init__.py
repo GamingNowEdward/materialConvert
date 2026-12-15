@@ -1,8 +1,9 @@
-"""Keep configuration and rule imports usable outside Maya."""
+"""Public core API facade.
 
-from importlib import import_module
-
-from .config_loader import ConfigLoader
+Only the five established public entry points are exposed here.  Each one is
+imported lazily so offline tools can load pure modules without pulling in
+``maya.cmds``.
+"""
 
 __all__ = ["ConfigLoader", "MaterialConverter", "node_utils",
            "apply_prerequisites", "apply_attr_prerequisites"]
@@ -10,11 +11,21 @@ __all__ = ["ConfigLoader", "MaterialConverter", "node_utils",
 
 def __getattr__(name):
     # Preserve the shelf API without importing maya.cmds for offline tools.
-    if name == "MaterialConverter":
-        from .converter import MaterialConverter
-        return MaterialConverter
-    if name == "node_utils":
-        return import_module(".node_utils", __name__)
-    if name in ("apply_prerequisites", "apply_attr_prerequisites"):
-        return getattr(import_module(".prerequisites", __name__), name)
-    raise AttributeError(name)
+    if name == "ConfigLoader":
+        from .config.loader import ConfigLoader as value
+    elif name == "MaterialConverter":
+        from .conversion.converter import MaterialConverter as value
+    elif name == "node_utils":
+        from .scene import node_utils as value
+    elif name == "apply_prerequisites":
+        from .scene.prerequisites import apply_prerequisites as value
+    elif name == "apply_attr_prerequisites":
+        from .scene.prerequisites import apply_attr_prerequisites as value
+    else:
+        raise AttributeError(name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))

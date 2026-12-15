@@ -3,6 +3,7 @@
 ## 2026-12-16
 
 ### Changed
+- Reorganized `material_convert.core` into `config`, `scene`, `texture`, `conversion`, `builder`, and `colorspace`. The five public core exports and root JSON directory are unchanged. Scripts importing moved modules must update their paths. For example, replace `from material_convert.core.config_loader import ConfigLoader` with `from material_convert.core import ConfigLoader`. Import build and conversion results from `material_convert.core.builder.results` and `material_convert.core.conversion.results` respectively. `tests/test_core_architecture.py` guards the domain dependency direction, relative internal imports, removal of legacy flat modules, and offline imports.
 - The Maya launcher now loads the private `material_convert` package by path. Reopening the tool preserves other tools’ modules and import order. For custom scripts, change `from core...` and `from ui...` to `from material_convert.core...` and `from material_convert.ui...`.
 - Material JSON now declares which colors include their weights and which channel controls are unsupported. Conversion and configuration validation share the rules. The first declarations cover V-Ray emission and SSS.
 

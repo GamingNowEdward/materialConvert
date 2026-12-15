@@ -1,6 +1,6 @@
 from . import QtWidgets, shiboken
-from ..core.builder_context import BuilderContext
-from ..core.config_loader import ConfigLoader
+from ..core.builder.context import BuilderContext
+from ..core.config.loader import ConfigLoader
 from ..core.logger import get_logger
 from .feedback import show_error_dialog, report_terminal
 from .styles import FULL_STYLESHEET

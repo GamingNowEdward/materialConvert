@@ -4,11 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from material_convert.core.builder_context import BuilderContext
+from material_convert.core.builder.context import BuilderContext
 from material_convert.core.logger import LogLevel, Logger
-from material_convert.core.results import BuildResult
-from material_convert.core.filename_match import ChannelMatcher
-from material_convert.core.config_loader import ConfigLoader
+from material_convert.core.builder.results import BuildResult
+from material_convert.core.texture.filename_match import ChannelMatcher
+from material_convert.core.config.loader import ConfigLoader
 from material_convert.ui import QtCore, QtWidgets
 from material_convert.ui.tabs.batch_builder_tab import BatchBuilderTab
 

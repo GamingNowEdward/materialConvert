@@ -5,12 +5,12 @@ from .. import QtWidgets, QtCore, QtGui
 from ..widgets import populate_material_targets
 from ..feedback import show_result_banner, show_warning_banner
 from ..operation_state import OperationGuard
-from ...core.builder_context import BuilderContext
+from ...core.builder.context import BuilderContext
 from ...core.logger import get_logger
-from ...core.texture_scanner import TextureScanner
-from ...core.texture_model import NEW_GROUP, TextureScanModel
-from ...core.batch_builder import BatchBuilder
-from ...core.results import summarize_build_results
+from ...core.texture.scanner import TextureScanner
+from ...core.texture.model import NEW_GROUP, TextureScanModel
+from ...core.builder.batch_builder import BatchBuilder
+from ...core.builder.results import summarize_build_results
 
 _SOURCE = "BatchBuilderTab"
 

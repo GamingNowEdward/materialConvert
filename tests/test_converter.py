@@ -1,9 +1,9 @@
-from material_convert.core import converter as converter_module
-from material_convert.core.config_loader import ConfigLoader
-from material_convert.core.converter import MaterialConverter
-from material_convert.core.converters.attribute import TransferReport
+from material_convert.core.conversion import converter as converter_module
+from material_convert.core.config.loader import ConfigLoader
+from material_convert.core.conversion.converter import MaterialConverter
+from material_convert.core.conversion.attribute import TransferReport
 from material_convert.core.logger import LogLevel, Logger
-from material_convert.core.results import ConversionResult, TransferOutcome
+from material_convert.core.conversion.results import ConversionResult, TransferOutcome
 
 
 def _converter(logger=None):

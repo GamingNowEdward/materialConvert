@@ -1,7 +1,7 @@
 import maya.cmds as cmds
 
-from .config_loader import ConfigLoader
-from .logger import get_logger
+from ..config.loader import ConfigLoader
+from ..logger import get_logger
 
 _SOURCE = "BuilderContext"
 

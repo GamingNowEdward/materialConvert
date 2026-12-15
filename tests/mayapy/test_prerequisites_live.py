@@ -21,7 +21,7 @@ class PrerequisitesLive(support.MayaTestCase):
         if cfg is None:
             self.skipTest("VRayMtl missing")
         mat = support.create_material("VRayMtl", "pre_src")
-        from material_convert.core import prerequisites
+        from material_convert.core.scene import prerequisites
         outcome = prerequisites.apply_prerequisites(mat, cfg)
         self.assertTrue(outcome, "material prerequisites must succeed")
         self.assertEqual(outcome.failures, [])
@@ -35,7 +35,7 @@ class PrerequisitesLive(support.MayaTestCase):
             self.skipTest("redshift4maya not installed")
         cfg = self.loader.get_material_config("RedshiftMaterial")
         mat = support.create_material("RedshiftMaterial", "pre_rs")
-        from material_convert.core import prerequisites
+        from material_convert.core.scene import prerequisites
         outcome = prerequisites.apply_attr_prerequisites(mat, cfg, "metallic")
         self.assertTrue(outcome)
         self.assertEqual(cmds.getAttr(mat + ".refl_fresnel_mode"), 2)
@@ -48,7 +48,7 @@ class PrerequisitesLive(support.MayaTestCase):
         cfg.prerequisites = {"bad": {"attribute": "definitelyNotAnAttr", "value": 1}}
         try:
             mat = support.create_material("VRayMtl", "pre_bad")
-            from material_convert.core import prerequisites
+            from material_convert.core.scene import prerequisites
             outcome = prerequisites.apply_prerequisites(mat, cfg)  # must not raise
         finally:
             cfg.prerequisites = saved

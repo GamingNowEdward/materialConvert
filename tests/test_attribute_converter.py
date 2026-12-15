@@ -1,8 +1,8 @@
 import pytest
 
-from material_convert.core.config_loader import ConfigLoader, MaterialConfig
-from material_convert.core.converters import attribute as attribute_module
-from material_convert.core.converters.attribute import AttributeConverter
+from material_convert.core.config.loader import ConfigLoader, MaterialConfig
+from material_convert.core.conversion import attribute as attribute_module
+from material_convert.core.conversion.attribute import AttributeConverter
 from material_convert.core.logger import LogLevel, Logger
 
 
@@ -28,7 +28,7 @@ class FakeUtils:
 
 class FakeCC:
     def transfer(self, *args, **kwargs):
-        from material_convert.core.results import TransferOutcome
+        from material_convert.core.conversion.results import TransferOutcome
 
         return TransferOutcome()
 
@@ -524,7 +524,7 @@ def test_weighted_vray_emission_texture(vray_emission, weight):
 
 
 def test_dynamic_weight_uses_all_channels_and_preserves_converted_cc(vray_emission, monkeypatch):
-    from material_convert.core.results import TransferOutcome
+    from material_convert.core.conversion.results import TransferOutcome
     transfer, conv, writes, outputs, _ = vray_emission
     calls = []
 

@@ -1,8 +1,8 @@
 import maya.cmds as cmds
 
 from ..logger import get_logger
-from ..node_utils import RENDERER_SHORT
-from ..results import TransferOutcome
+from ..scene.node_utils import RENDERER_SHORT
+from .results import TransferOutcome
 
 _SOURCE = "CCConverter"
 
@@ -130,7 +130,7 @@ class CCConverter:
     def transfer(self, cc_entry, target_plug, target_renderer):
         """Convert one CC chain without mutating the source network.
 
-        Returns a :class:`core.results.TransferOutcome`.  Three topologies are
+        Returns a :class:`core.conversion.results.TransferOutcome`.  Three topologies are
         distinguished:
 
         * ``direct``      -- the source CC feeds the material attribute itself;

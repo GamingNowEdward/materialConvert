@@ -6,10 +6,12 @@ material is not silently reported as fully converted, and non-critical channel
 failures surface as ``with_issues`` instead of a plain success.
 """
 
-from material_convert.core.results import (
+from material_convert.core.builder.results import (
     BuildResult,
-    ConversionResult,
     summarize_build_results,
+)
+from material_convert.core.conversion.results import (
+    ConversionResult,
     summarize_results,
 )
 

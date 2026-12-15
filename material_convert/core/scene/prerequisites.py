@@ -2,7 +2,7 @@ import maya.cmds as cmds
 
 from dataclasses import dataclass, field
 
-from .logger import get_logger
+from ..logger import get_logger
 
 _SOURCE = "prerequisites"
 

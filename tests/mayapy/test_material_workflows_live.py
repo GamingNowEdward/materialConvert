@@ -16,10 +16,10 @@ class MaterialWorkflowLive(support.MayaTestCase):
             self.skipTest("Arnold required")
 
     def test_edited_build_uses_correct_paths_and_can_be_undone_once(self):
-        from material_convert.core.batch_builder import BatchBuilder
-        from material_convert.core.builder_context import BuilderContext
-        from material_convert.core.texture_model import TextureScanModel
-        from material_convert.core.texture_scanner import TextureScanner
+        from material_convert.core.builder.batch_builder import BatchBuilder
+        from material_convert.core.builder.context import BuilderContext
+        from material_convert.core.texture.model import TextureScanModel
+        from material_convert.core.texture.scanner import TextureScanner
 
         root = Path(self.temp_dir())
         for name in ("Cliff", "Pebble"):

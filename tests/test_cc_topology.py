@@ -7,8 +7,8 @@ copied instead, and deeper chains are reported as an explicit limitation.
 
 import types
 
-from material_convert.core.converters import cc as cc_module
-from material_convert.core.converters.cc import CCConverter
+from material_convert.core.conversion import cc as cc_module
+from material_convert.core.conversion.cc import CCConverter
 from material_convert.core.logger import Logger
 
 

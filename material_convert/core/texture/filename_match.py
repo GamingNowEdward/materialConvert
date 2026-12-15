@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 
-from .logger import get_logger
+from ..logger import get_logger
 
 #: An alias token shared by at least this fraction of a texture set is treated as
 #: a set-wide suffix (part of the material name), not as the marker of that
@@ -34,7 +34,7 @@ _GLUED_SUFFIX_RE = re.compile(r"\d+k?")
 @lru_cache(maxsize=1)
 def _default_aliases():
     """Standalone quality queries use the same aliases as a default scan."""
-    from .config_loader import ConfigLoader
+    from ..config.loader import ConfigLoader
     return ChannelMatcher(ConfigLoader().get_texture_channels()).aliases
 
 

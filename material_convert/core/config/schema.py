@@ -33,7 +33,7 @@ class ConfigIssue:
 
 
 def default_config_dir():
-    return str(Path(__file__).resolve().parents[2] / "config")
+    return str(Path(__file__).resolve().parents[3] / "config")
 
 
 def _load_json(path, issues):

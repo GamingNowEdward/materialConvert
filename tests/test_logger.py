@@ -277,7 +277,7 @@ def test_dropped_critical_counts_critical_evicted_by_noncritical_write():
     assert [r.message for r in log.poll(0)] == ["i1", "i2"]
 
 def test_node_utils_identify_node_type_uses_injected_logger():
-    import material_convert.core.node_utils as node_utils
+    import material_convert.core.scene.node_utils as node_utils
 
     log = Logger()
     node_utils.identify_node_type("mat", logger=log)
@@ -359,13 +359,13 @@ def test_drain_preserves_nodes():
 
 
 def test_node_name_from_plug():
-    import material_convert.core.node_utils as node_utils
+    import material_convert.core.scene.node_utils as node_utils
 
     assert node_utils.node_name_from_plug("pSphere1.tx") == "pSphere1"
     assert node_utils.node_name_from_plug("pSphere1.rotatePivot.translateX") == "pSphere1"
 
 def test_connect_quiet_suppresses_success_debug():
-    import material_convert.core.builder_context as builder_context
+    import material_convert.core.builder.context as builder_context
 
     log = Logger()
     ctx = builder_context.BuilderContext(logger=log)
@@ -375,7 +375,7 @@ def test_connect_quiet_suppresses_success_debug():
 
 
 def test_connect_quiet_still_logs_error_with_nodes(monkeypatch):
-    import material_convert.core.builder_context as builder_context
+    import material_convert.core.builder.context as builder_context
 
     log = Logger()
     ctx = builder_context.BuilderContext(logger=log)

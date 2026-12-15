@@ -2,7 +2,7 @@
 
 import pytest
 
-from material_convert.core.builder_context import BuilderContext
+from material_convert.core.builder.context import BuilderContext
 from material_convert.core.logger import Logger
 from material_convert.ui import QtCore, QtWidgets
 from material_convert.ui.tabs import batch_builder_tab as tab_module

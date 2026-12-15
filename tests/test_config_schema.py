@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from material_convert.core import config_schema
-from material_convert.core.config_loader import ConfigLoader
+from material_convert.core.config import schema as config_schema
+from material_convert.core.config.loader import ConfigLoader
 
 
 def _base(tmp_path):
@@ -302,7 +302,7 @@ def test_extra_nodes_require_type_and_path(tmp_path):
 
 
 def test_loader_keeps_first_duplicate_and_sorts_files(tmp_path, monkeypatch):
-    from material_convert.core.config_loader import ConfigLoader
+    from material_convert.core.config.loader import ConfigLoader
     from material_convert.core.logger import get_logger
 
     _base(tmp_path)

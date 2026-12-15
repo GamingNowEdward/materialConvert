@@ -109,7 +109,7 @@ def is_plugin_loaded(name):
 
 
 def make_loader():
-    from material_convert.core.config_loader import ConfigLoader
+    from material_convert.core.config.loader import ConfigLoader
 
     return ConfigLoader()
 
@@ -162,8 +162,8 @@ def create_material(node_type, name):
 def build_material(loader, node_type, name, input_paths, channel_options=None,
                    use_full_chain=True):
     """Build a material via MaterialBuilder (used to set up complex source nets)."""
-    from material_convert.core.builder_context import BuilderContext
-    from material_convert.core.material_builder import MaterialBuilder
+    from material_convert.core.builder.context import BuilderContext
+    from material_convert.core.builder.material_builder import MaterialBuilder
 
     ctx = BuilderContext(config_loader=loader)
     builder = MaterialBuilder(ctx, config=loader)

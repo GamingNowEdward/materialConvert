@@ -4,7 +4,7 @@ import maya.cmds as cmds
 
 from dataclasses import dataclass, field
 
-from ..conversion_rules import (
+from .rules import (
     FOLDED_TO_INDEPENDENT,
     INDEPENDENT_TO_FOLDED,
     folded_weight_keys,
@@ -12,8 +12,8 @@ from ..conversion_rules import (
     target_weight_for_folded_color,
 )
 from ..logger import get_logger
-from ..prerequisites import apply_attr_prerequisites
-from ..results import TransferOutcome
+from ..scene.prerequisites import apply_attr_prerequisites
+from .results import TransferOutcome
 
 _SOURCE = "AttributeConverter"
 
@@ -26,7 +26,7 @@ class TransferReport(TransferOutcome):
     (prerequisites, CC chains) and must fail the material; ``issues`` holds
     non-critical channel failures that leave a partially-built material.  A
     ``critical`` entry is also mirrored into ``critical`` of the shared
-    :class:`core.results.TransferOutcome` contract.
+    :class:`core.conversion.results.TransferOutcome` contract.
     """
     issues: list = field(default_factory=list)
     critical: list = field(default_factory=list)

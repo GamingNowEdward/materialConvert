@@ -1,11 +1,11 @@
 from .. import QtWidgets, QtCore
 import maya.cmds as cmds
 
-from ...core.config_loader import ConfigLoader
-from ...core.converter import MaterialConverter
+from ...core.config.loader import ConfigLoader
+from ...core.conversion.converter import MaterialConverter
 from ...core.logger import get_logger
-from ...core.results import summarize_results
-from ...core import node_utils
+from ...core.conversion.results import summarize_results
+from ...core.scene import node_utils
 from ..widgets import populate_material_targets
 from ..feedback import show_result_banner
 from ..operation_state import OperationGuard

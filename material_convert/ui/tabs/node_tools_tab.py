@@ -1,8 +1,8 @@
 from .. import QtWidgets, cmds
-from ...core.builder_context import BuilderContext, DEFAULT_MATERIALS
-from ...core.config_loader import ConfigLoader
+from ...core.builder.context import BuilderContext, DEFAULT_MATERIALS
+from ...core.config.loader import ConfigLoader
 from ...core.logger import get_logger
-from ...core.material_builder import MaterialBuilder
+from ...core.builder.material_builder import MaterialBuilder
 from ..operation_state import OperationGuard
 
 _SOURCE = "NodeToolsTab"

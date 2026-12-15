@@ -4,9 +4,9 @@ A builder prerequisite is one ``{"attribute": ..., "value": ...}`` entry; it mus
 never be a silent no-op when it cannot be applied.
 """
 
-from material_convert.core import prerequisites as prerequisites_module
+from material_convert.core.scene import prerequisites as prerequisites_module
 from material_convert.core.logger import Logger
-from material_convert.core.prerequisites import apply_prerequisite_dict
+from material_convert.core.scene.prerequisites import apply_prerequisite_dict
 
 
 def _patch(monkeypatch, setattr_error=None):

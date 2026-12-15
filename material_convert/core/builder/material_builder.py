@@ -1,9 +1,9 @@
 import maya.cmds as cmds
 
-from .builder_context import BuilderContext
-from .logger import get_logger
-from .prerequisites import apply_prerequisites, apply_prerequisite_dict
-from . import node_utils
+from .context import BuilderContext
+from ..logger import get_logger
+from ..scene.prerequisites import apply_prerequisites, apply_prerequisite_dict
+from ..scene import node_utils
 
 _SOURCE = "MaterialBuilder"
 

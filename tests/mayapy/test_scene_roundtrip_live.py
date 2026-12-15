@@ -42,7 +42,7 @@ class SceneRoundTripLive(support.MayaTestCase):
         self.assertEqual(cmds.nodeType(mat), "aiStandardSurface")
         self.assertIsNotNone(support.upstream_plug(mat + ".baseColor"))
 
-        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.conversion.converter import MaterialConverter
         result = MaterialConverter(config=self.loader).convert(mat, "VRayMtl")
         self.assertTrue(result.converted, result.reason)
 

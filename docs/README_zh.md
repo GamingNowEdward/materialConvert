@@ -167,6 +167,7 @@ concrete-45_s050-g025.jpg   -> 需要同时处理 s050 和 g025
 - **CC 节点类型配置驱动**：颜色校正节点识别直接读取 `config/colorCorrection.json` 定义的节点类型；新增已配置的 CC 节点类型无需维护 Python 类型列表
 - **易于扩展**：新增渲染器支持 = 在 `config/material/` 添加 JSON 文件，无需改代码
 - **模块化转换器**：4 个独立模块分别处理属性传递、凹凸/法线、颜色校正、置换
+- **按域分层的 core**：`material_convert.core` 拆分为 `config`、`scene`、`texture`、`conversion`、`builder`、`colorspace` 子包；单向依赖、内部相对导入与可离线导入的纯模块由 `tests/test_core_architecture.py` 守护
 - **统一导入**：PySide 版本探测集中在 `material_convert/ui/__init__.py`
 - **独立启动**。按路径加载并重载 `material_convert` 包，保留其他工具的模块和 Python 搜索路径。
 - **日志系统**：统一结构化 Logger（ERROR/WARN/SKIP/INFO/DEBUG/OK）+ 环形缓冲；Log 标签页仅在可见时通过单消费者 `drain()` 镜像同步缓冲区，已淘汰的行同步从表格移除。带节点的日志可右键 `Select Node(s)` 直接选择对应节点。Logger 与 UI 模型最多各保留 `DEFAULT_MAX_RECORDS`（20,000）条记录
@@ -205,31 +206,46 @@ materialConvert/
 │   └── TEST_REPORT_KB3D_zh.md            # Storefronts 材质转换测试报告（中文）
 ├── material_convert/
 │   ├── core/                             # 核心引擎
-│   │   ├── converters/                   # 业务转换模块
+│   │   ├── builder/                      # Builder 域
+│   │   │   ├── __init__.py
+│   │   │   ├── batch_builder.py          # 批量构建编排
+│   │   │   ├── context.py                # Material Builder 共享状态
+│   │   │   ├── material_builder.py       # Material Builder 核心逻辑
+│   │   │   └── results.py                # BuildResult 结果模型
+│   │   ├── colorspace/                   # 色彩空间匹配域
+│   │   │   ├── __init__.py
+│   │   │   ├── channel_driver.py         # 下游通道 BFS 追踪
+│   │   │   ├── matcher.py                # ColorSpaceMatcher 调度器
+│   │   │   ├── models.py                 # 匹配结果模型 / 状态枚举（纯 Python）
+│   │   │   ├── name_driver.py            # 文件名角色驱动（纯 Python）
+│   │   │   └── resolver.py               # role → 实际 Maya colorspace 解析
+│   │   ├── config/                       # 配置域
+│   │   │   ├── __init__.py
+│   │   │   ├── loader.py                 # JSON 配置解析
+│   │   │   ├── schema.py                 # 离线 JSON 结构校验（纯 Python）
+│   │   │   └── validator.py              # JSON 配置校验（Log 标签页）
+│   │   ├── conversion/                   # 材质转换域
 │   │   │   ├── __init__.py
 │   │   │   ├── attribute.py              # 属性收集与传递
 │   │   │   ├── bump.py                   # 凹凸/法线转换
+│   │   │   ├── bump_reader.py            # 凹凸和法线网络读取
 │   │   │   ├── cc.py                     # 颜色校正转换
-│   │   │   └── displacement.py           # 置换转换
-│   │   ├── __init__.py
-│   │   ├── batch_builder.py              # 批量构建编排
-│   │   ├── builder_context.py            # Material Builder 共享状态
-│   │   ├── bump_reader.py                # 凹凸和法线网络读取
-│   │   ├── colorspace.py                 # 色彩空间匹配核心（name/channel driver + resolver + matcher）
-│   │   ├── config_loader.py              # JSON 配置解析
-│   │   ├── config_schema.py              # 离线 JSON 结构校验（纯 Python）
-│   │   ├── config_validator.py           # JSON 配置校验（Log 标签页）
-│   │   ├── conversion_rules.py           # 转换与校验共用的权重和通道规则
-│   │   ├── converter.py                  # MaterialConverter 调度器
-│   │   ├── filename_match.py             # 文件名→通道匹配规则（扫描器与 Colorspace 共用）
-│   │   ├── logger.py                     # 统一日志模块
-│   │   ├── material_builder.py           # Material Builder 核心逻辑
-│   │   ├── node_utils.py                 # Maya 节点工具函数
-│   │   ├── prerequisites.py              # 渲染器前提条件处理
-│   │   ├── results.py                    # ConversionResult / BuildResult 结果模型
-│   │   ├── texture_candidates.py         # 贴图候选项与通道选项
-│   │   ├── texture_model.py              # 贴图数据模型
-│   │   └── texture_scanner.py            # 目录扫描 / 文件名→通道解析
+│   │   │   ├── converter.py              # MaterialConverter 调度器
+│   │   │   ├── displacement.py           # 置换转换
+│   │   │   ├── results.py                # ConversionResult / TransferOutcome 模型
+│   │   │   └── rules.py                  # 转换与校验共用的权重和通道规则
+│   │   ├── scene/                        # 场景工具域
+│   │   │   ├── __init__.py
+│   │   │   ├── node_utils.py             # Maya 节点工具函数
+│   │   │   └── prerequisites.py          # 渲染器前提条件处理
+│   │   ├── texture/                      # 贴图域
+│   │   │   ├── __init__.py
+│   │   │   ├── candidates.py             # 贴图候选项与通道选项
+│   │   │   ├── filename_match.py         # 文件名→通道匹配规则（扫描器与 Colorspace 共用）
+│   │   │   ├── model.py                  # 贴图数据模型
+│   │   │   └── scanner.py                # 目录扫描 / 文件名→通道解析
+│   │   ├── __init__.py                   # 轻量延迟加载公开 API 门面
+│   │   └── logger.py                     # 统一日志模块
 │   ├── ui/                               # 用户界面
 │   │   ├── tabs/                         # 六个功能标签页
 │   │   │   ├── __init__.py

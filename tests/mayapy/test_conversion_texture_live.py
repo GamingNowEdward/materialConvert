@@ -48,7 +48,7 @@ class TextureConversionLive(support.MayaTestCase):
         self.assertGreater(checked, 0)
 
     def _check_channel(self, src, tgt, common_attr, src_attr, tgt_attr, out):
-        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.conversion.converter import MaterialConverter
 
         cmds.file(new=True, force=True)
         mat = support.create_material(src.node_type, "tex_%s" % common_attr)
@@ -82,7 +82,7 @@ class TextureConversionLive(support.MayaTestCase):
         tex = cmds.shadingNode("file", asTexture=True, name="vinv_tex")
         cmds.connectAttr(tex + ".outAlpha", mat + ".reflectionGlossiness", force=True)
 
-        from material_convert.core.converter import MaterialConverter
+        from material_convert.core.conversion.converter import MaterialConverter
         result = MaterialConverter(config=self.loader).convert(mat, "aiStandardSurface")
         self.assertTrue(result.converted, result.reason)
         target = result.new_material

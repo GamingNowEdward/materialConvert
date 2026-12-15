@@ -36,8 +36,8 @@ class FailureReportingLive(support.MayaTestCase):
         cmds.connectAttr(md + ".outputX", bn + ".bumpMap", force=True)
         cmds.connectAttr(bn + ".outValue", src + ".normalCamera", force=True)
 
-        from material_convert.core.converter import MaterialConverter
-        from material_convert.core.results import summarize_results
+        from material_convert.core.conversion.converter import MaterialConverter
+        from material_convert.core.conversion.results import summarize_results
         result = MaterialConverter(config=self.loader).convert(src, "VRayMtl")
 
         self.assertFalse(result.converted)
@@ -62,8 +62,8 @@ class FailureReportingLive(support.MayaTestCase):
 
         cmds.setAttr = flaky
         try:
-            from material_convert.core.converter import MaterialConverter
-            from material_convert.core.results import summarize_results
+            from material_convert.core.conversion.converter import MaterialConverter
+            from material_convert.core.conversion.results import summarize_results
             result = MaterialConverter(config=self.loader).convert(src, "VRayMtl")
         finally:
             cmds.setAttr = original
@@ -79,9 +79,9 @@ class FailureReportingLive(support.MayaTestCase):
     def test_batch_builder_surfaces_channel_issues(self):
         self._require("aiStandardSurface")
 
-        from material_convert.core.builder_context import BuilderContext
-        from material_convert.core.batch_builder import BatchBuilder
-        from material_convert.core.results import summarize_build_results
+        from material_convert.core.builder.context import BuilderContext
+        from material_convert.core.builder.batch_builder import BatchBuilder
+        from material_convert.core.builder.results import summarize_build_results
 
         bb = BatchBuilder(BuilderContext(config_loader=self.loader))
 

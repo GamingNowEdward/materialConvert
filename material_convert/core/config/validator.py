@@ -4,9 +4,9 @@ from dataclasses import dataclass
 
 import maya.cmds as _cmds
 
-from . import config_schema
-from .config_loader import ConfigLoader
-from .logger import get_logger, LogLevel as Level
+from . import schema as config_schema
+from .loader import ConfigLoader
+from ..logger import get_logger, LogLevel as Level
 
 
 @dataclass

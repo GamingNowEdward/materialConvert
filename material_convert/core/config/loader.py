@@ -2,8 +2,8 @@ import copy
 import json
 import os
 
-from .config_schema import default_config_dir, validate_conversion_rules
-from .logger import get_logger
+from .schema import default_config_dir, validate_conversion_rules
+from ..logger import get_logger
 
 
 def normalize_keyword(kw):
@@ -437,7 +437,7 @@ class ConfigLoader:
     def get_texture_channels(self):
         """The ``channels`` block of ``texture_channels.json`` (single source).
 
-        Consumed by ``core.filename_match.ChannelMatcher`` so the Batch Builder
+        Consumed by ``core.texture.filename_match.ChannelMatcher`` so the Batch Builder
         scanner and the Colorspace name driver match file names identically.
         Session-only overrides (see :meth:`set_session_overrides`) replace the
         alias list of the channels they name.

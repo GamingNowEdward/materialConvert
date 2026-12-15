@@ -99,7 +99,12 @@ With Maya 2024 on Windows:
 Pure-suite files added by the reliability work:
 `test_displacement_converter.py`, `test_bump_legacy.py`, `test_bump_converter.py`,
 `test_cc_topology.py`, `test_busy_guard.py`, `test_config_schema.py`,
-`test_main_entry.py`.
+`test_main_entry.py`, `test_core_architecture.py`.
+
+`test_core_architecture.py` guards the domain-based `core/` layout with AST
+checks (allowed cross-domain dependencies, relative internal imports, no UI
+imports, no legacy forwarding modules) and a clean subprocess check for offline
+`models` / `NameDriver` imports plus root JSON config path resolution.
 
 ## Manual UI checklist (not automatable in CI)
 
