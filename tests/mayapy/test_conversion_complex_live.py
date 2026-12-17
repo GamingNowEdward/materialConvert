@@ -2,8 +2,13 @@
 
 Each available source renderer is built with the full Builder pipeline
 (``file -> CC -> layeredTexture`` for colour, ``file -> ramp`` for roughness) and
-converted to every other renderer; the target chains must be wired and the source
-networks must survive untouched.
+converted to every other material.  Cross-renderer colour chains through the
+layeredTexture replace the source CC in place: one target CC is created, the
+layeredTexture stays in place (no clone), the old CC keeps its input
+disconnected, and both source and target materials use the same final
+layeredTexture plug.  Same-renderer conversions reuse the existing layered chain
+unchanged.  Roughness stays connected and the shading engine is rewired in both
+cases.
 """
 
 from __future__ import annotations
@@ -46,21 +51,100 @@ class ComplexConversionLive(support.MayaTestCase):
         )
         src_base = "%s.%s" % (mat, src.get_maya_attr("baseColor"))
         src_rough = "%s.%s" % (mat, src.get_maya_attr("specularRoughness"))
-        self.assertIsNotNone(support.upstream_plug(src_base))
-        self.assertIsNotNone(support.upstream_plug(src_rough))
+        src_base_up = support.upstream_plug(src_base)
+        src_rough_up = support.upstream_plug(src_rough)
+        self.assertIsNotNone(src_base_up)
+        self.assertIsNotNone(src_rough_up)
+
+        lyr = src_base_up.split(".")[0]
+        self.assertEqual(cmds.nodeType(lyr), "layeredTexture")
+        src_cc_cfg = self.loader.get_cc_target_config(src.renderer)
+        self.assertIsNotNone(src_cc_cfg)
+        lyr_inputs = [
+            support.upstream_plug("%s.inputs[%d].color" % (lyr, index))
+            for index in range(3)
+        ]
+        self.assertIsNotNone(lyr_inputs[1])
+        cc = lyr_inputs[1].split(".")[0]
+        self.assertEqual(lyr_inputs[1], "%s.%s" % (cc, src_cc_cfg.output))
+        self.assertEqual(cmds.nodeType(cc), src_cc_cfg.node_type)
+        cc_input_up = support.upstream_plug("%s.%s" % (cc, src_cc_cfg.input))
+        self.assertIsNotNone(cc_input_up)
+
+        source_sgs = cmds.listConnections(
+            "%s.%s" % (mat, src.material_output), type="shadingEngine") or []
+        self.assertEqual(len(source_sgs), 1)
+        source_sg = source_sgs[0]
+        self.assertEqual(support.upstream_plug(source_sg + ".surfaceShader"),
+                         "%s.%s" % (mat, src.material_output))
 
         result = MaterialConverter(config=self.loader).convert(mat, tgt.node_type)
         self.assertTrue(result.converted, result.reason)
         target = result.new_material
+        target_base = "%s.%s" % (target, tgt.get_maya_attr("baseColor"))
+        target_rough = "%s.%s" % (target, tgt.get_maya_attr("specularRoughness"))
 
-        self.assertIsNotNone(support.upstream_plug("%s.%s" % (target, tgt.get_maya_attr("baseColor"))),
-                             "target baseColor chain not connected")
-        self.assertIsNotNone(support.upstream_plug("%s.%s" % (target, tgt.get_maya_attr("specularRoughness"))),
-                             "target roughness chain not connected")
+        # shading engine rewired to the new material in every case
+        self.assertEqual(result.total_sgs, 1)
+        self.assertEqual(result.wired, 1)
+        self.assertEqual(support.upstream_plug(source_sg + ".surfaceShader"),
+                         "%s.%s" % (target, tgt.material_output))
 
-        # source chains preserved
-        self.assertIsNotNone(support.upstream_plug(src_base))
-        self.assertIsNotNone(support.upstream_plug(src_rough))
+        # roughness stays connected; its source ramp is reused
+        self.assertEqual(support.upstream_plug(target_rough), src_rough_up)
+        # the intermediate layeredTexture is reused and the target uses the
+        # same final plug as the source material
+        self.assertEqual(support.upstream_plug(target_base), src_base_up)
+        self.assertEqual(set(cmds.ls(type="layeredTexture") or []), {lyr})
+        self.assertTrue(cmds.objExists(cc))
+        self.assertEqual(support.upstream_plug(src_base), src_base_up)
+        self.assertEqual(support.upstream_plug(src_rough), src_rough_up)
+
+        if src.renderer == tgt.renderer:
+            # same renderer: reuse the original layered chain directly, no CC
+            # conversion, no clone and no multi-hop issue
+            self.assertEqual(
+                [support.upstream_plug("%s.inputs[%d].color" % (lyr, index))
+                 for index in range(3)],
+                lyr_inputs,
+            )
+            self.assertEqual(
+                support.upstream_plug("%s.%s" % (cc, src_cc_cfg.input)),
+                cc_input_up)
+            self.assertEqual(set(cmds.ls(type=src_cc_cfg.node_type) or []), {cc})
+            self.assertFalse(
+                any("multi-hop" in issue for issue in result.issues),
+                "same-renderer conversion must not report multi-hop: %r" % (result.issues,),
+            )
+        else:
+            # cross renderer: in-place CC replacement redirects the layered
+            # input to one new target CC; old CC is kept with input disconnected
+            self.assertFalse(
+                any("multi-hop" in issue for issue in result.issues),
+                "in-place CC conversion must not report multi-hop: %r" % (result.issues,),
+            )
+            tgt_cc_cfg = self.loader.get_cc_target_config(tgt.renderer)
+            self.assertIsNotNone(tgt_cc_cfg)
+            target_ccs = [
+                node for node in (cmds.ls(type=tgt_cc_cfg.node_type) or [])
+                if node != cc
+            ]
+            self.assertEqual(len(target_ccs), 1, target_ccs)
+            tgt_cc = target_ccs[0]
+            expected_lyr_inputs = list(lyr_inputs)
+            expected_lyr_inputs[1] = "%s.%s" % (
+                tgt_cc, src_cc_cfg.output)
+            self.assertEqual(
+                [support.upstream_plug("%s.inputs[%d].color" % (lyr, index))
+                 for index in range(3)],
+                expected_lyr_inputs,
+            )
+            self.assertIsNone(
+                support.upstream_plug("%s.%s" % (cc, src_cc_cfg.input)))
+            self.assertEqual(
+                support.upstream_plug("%s.%s" % (tgt_cc, tgt_cc_cfg.input)),
+                cc_input_up)
+            self.assertEqual(set(cmds.ls(type=src_cc_cfg.node_type) or []), {cc})
         return True
 
     def test_vray_complex_roughness_chain_inverted_at_target_edge(self):

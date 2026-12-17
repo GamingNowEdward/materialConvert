@@ -229,6 +229,7 @@ from material_convert.core.config.loader import ConfigLoader as Loader
 from material_convert.core.config.schema import default_config_dir, run_all
 from material_convert.core.texture.scanner import TextureScanner
 from material_convert.core.conversion.results import ConversionResult
+from material_convert.core.conversion import cc_mapping, cc_parameters
 from material_convert.core.builder.results import BuildResult
 from material_convert.core.conversion import rules
 
@@ -252,6 +253,10 @@ assert DriverStatus.MATCH.value == "MATCH"
 assert MatchState.MATCHED.value == "MATCHED"
 assert ConversionResult(material="m").material == "m"
 assert BuildResult(material="m").material == "m"
+assert cc_parameters.PARAM_GAIN == "gain"
+assert cc_mapping.encode_value((2.0, 2.0, 2.0), next(
+    m for m in Loader().get_cc_target_config("redshift").target_mode_configs[0].params
+    if m.parameter == "gain"), None) == 2.0
 """
     result = subprocess.run(
         [sys.executable, "-S", "-c", script],

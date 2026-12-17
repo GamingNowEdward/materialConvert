@@ -1,0 +1,21 @@
+{
+  "node_type": "colorCorrect",
+  "renderer": "maya",
+  "plugin": "lookdevKit",
+  "default_target": true,
+  "input": "inColor",
+  "output": "outColor",
+  "target_modes": ["default"],
+  "modes": [
+    {
+      "id": "default",
+      "when": [],
+      "params": [
+        {"parameter": "gain", "attribute": "valGain", "encoding": "broadcast_float", "range": [0.0, null], "writable": false},
+        {"parameter": "offset", "attribute": "colOffset", "encoding": "identity_rgb", "writable": false},
+        {"parameter": "saturation", "attribute": "satGain", "encoding": "identity_float", "algorithm": "unknown", "range": [0.0, null], "writable": false},
+        {"parameter": "hue", "attribute": "hueShift", "encoding": "hue_degrees", "period": 360.0, "center": 0.0, "range": [0.0, null], "algorithm": "unknown", "writable": false}
+      ]
+    }
+  ]
+}

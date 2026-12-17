@@ -37,35 +37,30 @@ class NodeUtilsLive(support.MayaTestCase):
         self.assertEqual(node_utils.node_name_from_plug(""), "")
         self.assertEqual(node_utils.node_name_from_plug(None), "")
 
-    def test_create_cc_node_and_set_params_for_available_renderers(self):
+    def test_create_cc_node_and_raw_attr_helpers_for_available_renderers(self):
         from material_convert.core.scene import node_utils
 
         renderers = {"maya"} | {c.renderer for c in support.available_material_configs(self.loader)}
+        checked = 0
         for renderer in sorted(renderers):
-            cc = self.loader.get_color_correction_config(renderer)
+            cc = self.loader.get_cc_target_config(renderer)
             if not cc or not cc.node_type:
                 continue
             with self.subTest(renderer=renderer):
                 node = node_utils.create_cc_node(cc, base_name="cc_%s" % renderer)
                 self.assertEqual(cmds.nodeType(node), cc.node_type)
-
-                params = {"gamma": 0.5, "contrast": 0.6, "gain": 0.7, "saturation": 0.8}
-                node_utils.set_cc_params(node, params, cc)
-                for common_name, attr in (("gamma", cc.gamma), ("contrast", cc.contrast),
-                                          ("gain", cc.gain), ("saturation", cc.saturation)):
-                    if not attr or not cmds.objExists("%s.%s" % (node, attr)):
-                        continue
-                    if cmds.getAttr("%s.%s" % (node, attr), type=True) not in ("float", "double"):
-                        continue
-                    self.assertAlmostEqual(
-                        float(cmds.getAttr("%s.%s" % (node, attr))),
-                        params[common_name], places=5,
-                        msg="%s.%s" % (node, attr))
+                self.assertTrue(node_utils.cc_attribute_exists(node, cc.input))
+                raw = node_utils.read_cc_raw_attr(node, cc.input)
+                self.assertIsNotNone(raw)
+                # No incoming connection on a freshly created CC input.
+                self.assertFalse(node_utils.is_cc_attr_driven(node, cc.input))
+                checked += 1
+        self.assertGreater(checked, 0)
 
     def test_is_cc_node(self):
         from material_convert.core.scene import node_utils
 
-        cc_config = self.loader.get_color_correction_config("maya")
+        cc_config = self.loader.get_cc_target_config("maya")
         cc = node_utils.create_cc_node(cc_config, base_name="isCcNode")
         self.assertTrue(node_utils.is_cc_node(cc, self.loader))
         mat = support.create_material("aiStandardSurface", "notCcMat")

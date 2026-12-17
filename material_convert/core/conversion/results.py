@@ -63,6 +63,9 @@ class ConversionResult:
     #: had to be rolled back.  Keeps the "k of N were connected" diagnostic that
     #: the failure path would otherwise discard.
     wired_before_rollback: int = 0
+    #: Human-readable CC edge rollback failures collected when a conversion
+    #: aborts after mutating source CC wiring.
+    rollback_failures: list = field(default_factory=list)
 
     @property
     def unwired(self):

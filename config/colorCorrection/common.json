@@ -1,0 +1,11 @@
+{
+  "parameters": {
+    "gain": {"type": "rgb", "neutral": [1.0, 1.0, 1.0], "combine": "multiply"},
+    "offset": {"type": "rgb", "neutral": [0.0, 0.0, 0.0], "combine": "add"},
+    "gamma": {"type": "float", "neutral": 1.0, "combine": "single"},
+    "contrast": {"type": "float", "neutral": 1.0, "combine": "single"},
+    "contrast_pivot": {"type": "float", "neutral": null, "combine": "single"},
+    "saturation": {"type": "float", "neutral": 1.0, "combine": "single"},
+    "hue": {"type": "float", "neutral": 0.0, "combine": "single"}
+  }
+}

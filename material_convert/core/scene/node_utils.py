@@ -172,7 +172,7 @@ def collect_attribute_info(material, attr_names, logger=None):
 def is_cc_node(node, config, logger=None):
     """Return whether *node* is a configured color-correction node.
 
-    The supported types come from ``colorCorrection.json`` through
+    The supported types come from ``config/colorCorrection/`` through
     ``ConfigLoader`` so renderer extensions do not require a code edit here.
     """
     log = _log_or_default(logger)
@@ -185,67 +185,39 @@ def is_cc_node(node, config, logger=None):
         return False
 
 
-def _hue_to_offset(value, cc_config):
-    """Renderer hue value -> generic offset angle [-180, 180] (0 = no change)."""
-    if not cc_config.hue_range:
-        return value
-    lo, hi = cc_config.hue_range
-    if lo == -hi:
-        return value * (180.0 / hi)
-    center = cc_config.hue_center
-    offset = value - center
-    if offset > 180.0:
-        offset -= 360.0
-    elif offset < -180.0:
-        offset += 360.0
-    return offset
+def cc_attribute_exists(cc_node, attr):
+    """Raw attribute existence query for CC parameter/switch collection."""
+    return bool(cmds.objExists(f"{cc_node}.{attr}"))
 
 
-def _offset_to_hue(offset, cc_config):
-    """Generic offset angle [-180, 180] -> renderer hue value."""
-    if not cc_config.hue_range:
-        return offset
-    lo, hi = cc_config.hue_range
-    if lo == -hi:
-        return offset * (hi / 180.0)
-    return (offset + cc_config.hue_center) % 360.0
+def read_cc_raw_attr(cc_node, attr):
+    """Raw Maya getAttr for a CC attribute (no interpretation)."""
+    return cmds.getAttr(f"{cc_node}.{attr}")
 
 
-def collect_cc_chain_params(cc_node, cc_config, logger=None, issues=None):
-    log = _log_or_default(logger)
-    params = {}
+def is_cc_attr_driven(cc_node, attr):
+    """Whether a CC attribute has an incoming connection."""
+    return bool(cmds.listConnections(
+        f"{cc_node}.{attr}", source=True, destination=False) or [])
 
-    for common_name, attr_name in [("gamma", cc_config.gamma), ("contrast", cc_config.contrast),
-                                    ("gain", cc_config.gain), ("hue", cc_config.hue),
-                                    ("saturation", cc_config.saturation)]:
-        if not attr_name:
-            continue
-        try:
-            val = cmds.getAttr(f"{cc_node}.{attr_name}")
-            if common_name == "hue" and val is not None and cc_config.hue_range:
-                val = _hue_to_offset(val, cc_config)
-            params[common_name] = val
-            log.debug(f"Read CC {cc_node}.{attr_name} = {val!r}", source=_SOURCE, nodes=(cc_node,))
-        except Exception as exc:
-            params[common_name] = None
-            log.warn(f"Failed to read CC {cc_node}.{attr_name}: {exc}", source=_SOURCE, nodes=(cc_node,))
-            if issues is not None:
-                issues.append(
-                    f"CC {cc_node}.{attr_name}: failed to read {common_name}: {exc}")
 
-    input_plug = None
-    if cc_config.input:
-        try:
-            conns = cmds.listConnections(f"{cc_node}.{cc_config.input}", plugs=True, source=True) or []
-            if conns:
-                input_plug = conns[0]
-                log.debug(f"CC {cc_node} input connection: {input_plug}", source=_SOURCE, nodes=(cc_node,))
-            else:
-                log.debug(f"CC {cc_node} has no input connection on {cc_config.input}", source=_SOURCE, nodes=(cc_node,))
-        except Exception as exc:
-            log.warn(f"Failed to query CC input on {cc_node}.{cc_config.input}: {exc}", source=_SOURCE, nodes=(cc_node,))
+def set_cc_raw_attr(cc_node, attr, value):
+    """Raw Maya setAttr for a CC attribute (no encoding/validation)."""
+    target = f"{cc_node}.{attr}"
+    if isinstance(value, (tuple, list)):
+        cmds.setAttr(target, *value)
+    else:
+        cmds.setAttr(target, value)
 
-    return params, input_plug
+
+def get_cc_input_plug(cc_node, input_attr):
+    """Upstream plug feeding the configured CC input attribute, if any."""
+    if not input_attr:
+        return None
+    conns = cmds.listConnections(
+        f"{cc_node}.{input_attr}", plugs=True, source=True,
+        destination=False) or []
+    return conns[0] if conns else None
 
 
 def create_cc_node(cc_config, base_name=None, logger=None):
@@ -255,37 +227,6 @@ def create_cc_node(cc_config, base_name=None, logger=None):
     node = cmds.shadingNode(cc_config.node_type, **kwargs)
     _log_or_default(logger).debug(f"Created CC node {node}", source=_SOURCE, nodes=(node,))
     return node
-
-
-def set_cc_params(cc_node, params, cc_config, logger=None):
-    log = _log_or_default(logger)
-    issues = []
-    param_map = {
-        "gamma": cc_config.gamma,
-        "contrast": cc_config.contrast,
-        "gain": cc_config.gain,
-        "hue": cc_config.hue,
-        "saturation": cc_config.saturation,
-    }
-
-    for common_name, target_attr in param_map.items():
-        if not target_attr:
-            continue
-        val = params.get(common_name)
-        if val is None:
-            continue
-        write_val = val
-        try:
-            if common_name == "hue" and cc_config.hue_range:
-                write_val = _offset_to_hue(val, cc_config)
-            cmds.setAttr(f"{cc_node}.{target_attr}", write_val)
-            log.debug(f"Set CC {cc_node}.{target_attr} = {write_val!r}", source=_SOURCE, nodes=(cc_node,))
-        except Exception as exc:
-            log.warn(f"Failed to set {target_attr} on {cc_node}: {exc}", source=_SOURCE, nodes=(cc_node,))
-            issues.append(
-                f"CC {cc_node}.{target_attr}: failed to set {common_name} "
-                f"to {write_val!r}: {exc}")
-    return issues
 
 
 def create_target_material(node_type, base_name, logger=None):

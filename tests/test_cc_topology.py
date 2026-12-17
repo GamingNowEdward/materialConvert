@@ -1,41 +1,88 @@
-"""Unit tests for CC chain topology handling.
-
-The source material's own graph must never be rewritten: a shared intermediate
-node (layeredTexture / ramp / ...) between the source CC and the material is
-copied instead, and deeper chains are reported as an explicit limitation.
-"""
+"""In-place CC replacement and recovery tests."""
 
 import types
 
+from material_convert.core.config.loader import ConfigLoader
 from material_convert.core.conversion import cc as cc_module
 from material_convert.core.conversion.cc import CCConverter
+from material_convert.core.conversion.cc_mapping import SourceAnalysis
 from material_convert.core.logger import Logger
+
+_LOADER = ConfigLoader()
+_ARNOLD_CC = _LOADER.get_cc_config_by_node_type("aiColorCorrect")
 
 
 class FakeUtils:
     def __init__(self):
         self.created = []
         self.smart_connects = []
-        self.params = []
-        self.collect_issues = []
-        self.set_issues = []
+        self.values = {}
+        self.driven = set()
+        self.read_errors = {}
+        self.write_errors = {}
+        self.existence_errors = {}
+        self.driver_errors = {}
+        self.input_plug = "file1.outColor"
+        self.input_error = None
+        self.create_error = None
+        self.connect_error = None
+
+    def set_value(self, node, attr, value):
+        self.values[(node, attr)] = value
+
+    def populate_neutral_arnold(self, node="cc1"):
+        for attr, value in {
+            "multiply": (1.0, 1.0, 1.0),
+            "exposure": 0.0,
+            "add": (0.0, 0.0, 0.0),
+            "gamma": 1.0,
+            "contrastPivot": 0.18,
+            "contrast": 1.0,
+            "saturation": 1.0,
+            "hueShift": 0.0,
+        }.items():
+            self.set_value(node, attr, value)
 
     def create_cc_node(self, cc_config, base_name=None, logger=None):
+        if self.create_error is not None:
+            raise self.create_error
         self.created.append(base_name)
         return "newCC"
 
-    def set_cc_params(self, node, params, cc_config, logger=None):
-        self.params.append((node, dict(params)))
-        return list(self.set_issues)
-
     def smart_connect(self, src, dst, logger=None):
+        if self.connect_error is not None and self.connect_error(src, dst):
+            return False
         self.smart_connects.append((src, dst))
         return True
 
-    def collect_cc_chain_params(self, cc_node, cc_config, logger=None, issues=None):
-        if issues is not None:
-            issues.extend(self.collect_issues)
-        return {}, None
+    def cc_attribute_exists(self, node, attr):
+        error = self.existence_errors.get((node, attr))
+        if error is not None:
+            raise error
+        return (node, attr) in self.values
+
+    def read_cc_raw_attr(self, node, attr):
+        error = self.read_errors.get((node, attr))
+        if error is not None:
+            raise error
+        return self.values[(node, attr)]
+
+    def is_cc_attr_driven(self, node, attr):
+        error = self.driver_errors.get((node, attr))
+        if error is not None:
+            raise error
+        return (node, attr) in self.driven
+
+    def set_cc_raw_attr(self, node, attr, value):
+        error = self.write_errors.get((node, attr))
+        if error is not None:
+            raise error
+        self.values[(node, attr)] = value
+
+    def get_cc_input_plug(self, node, input_attr):
+        if self.input_error is not None:
+            raise self.input_error
+        return self.input_plug
 
     @staticmethod
     def node_name_from_plug(plug):
@@ -47,11 +94,11 @@ class FakeConfig:
         self.cc_config = cc_config
         self.materials = set(materials)
 
-    def get_color_correction_config(self, renderer):
+    def get_cc_target_config(self, renderer):
         return self.cc_config
 
-    def identify_cc_renderer(self, node_type):
-        return "arnold" if node_type else None
+    def get_cc_config_by_node_type(self, node_type):
+        return self.cc_config if node_type else None
 
     def get_material_config(self, node_type):
         return object() if node_type in self.materials else None
@@ -60,31 +107,35 @@ class FakeConfig:
 class FakeCmds:
     def __init__(self):
         self.upstream = {}
+        self.downstream = {}
+        self.history = {}
         self.node_types = {}
-        self.duplicates = {}
-        self.input_pairs = {}
         self.connect_calls = []
-        self.disconnect_calls = []
-        self.duplicate_error = None
         self.connect_errors = {}
 
-    def listConnections(self, node_or_plug, source=True, destination=False,
+    def listConnections(self, node_or_plug, source=True, destination=True,
                         plugs=False, connections=False):
-        if connections and plugs:
-            return list(self.input_pairs.get(node_or_plug, []))
-        return list(self.upstream.get(node_or_plug, []))
+        if connections and destination and not source:
+            return [plug for src, dests in self.downstream.items()
+                    if src.split(".")[0] == node_or_plug
+                    for dest in dests for plug in (src, dest)]
+        if source and destination:
+            return (list(self.upstream.get(node_or_plug, []))
+                    + list(self.downstream.get(node_or_plug, [])))
+        if source:
+            return list(self.upstream.get(node_or_plug, []))
+        if destination:
+            return list(self.downstream.get(node_or_plug, []))
+        return []
+
+    def listHistory(self, node, future=False, pdo=False, **kwargs):
+        return list(self.history.get(node, []))
+
+    def disconnectAttr(self, src, dst):
+        self.upstream.pop(dst, None)
 
     def nodeType(self, node):
         return self.node_types.get(node, "layeredTexture")
-
-    def duplicate(self, node, upstreamNodes=False, name=None):
-        if self.duplicate_error is not None:
-            raise self.duplicate_error
-        clone = self.duplicates.get(node, name or (node + "_conv"))
-        return [clone]
-
-    def disconnectAttr(self, src, dst):
-        self.disconnect_calls.append((src, dst))
 
     def connectAttr(self, src, dst, force=True):
         error = self.connect_errors.get(dst)
@@ -93,26 +144,21 @@ class FakeCmds:
         self.connect_calls.append((src, dst))
 
 
-def _cc_config():
-    return types.SimpleNamespace(
-        node_type="colorCorrect", input="inColor", output="outColor")
-
-
-def _make(monkeypatch, cmds=None, utils=None, config=None):
+def _make(monkeypatch, cmds=None, utils=None, config=None, populate=True):
     fake_cmds = cmds or FakeCmds()
     monkeypatch.setattr(cc_module, "cmds", fake_cmds)
     fake_utils = utils or FakeUtils()
-    converter = CCConverter(config or FakeConfig(_cc_config()), fake_utils,
-                            logger=Logger())
+    if populate:
+        fake_utils.populate_neutral_arnold()
+    converter = CCConverter(config or _LOADER, fake_utils, logger=Logger())
     return converter, fake_cmds, fake_utils
 
 
 def _entry(**overrides):
     entry = {
         "cc_node": "cc1",
-        "cc_node_name": "cc1",
-        "cc_out_dests": [],
-        "params": {"gamma": 1.0},
+        "cc_config": _ARNOLD_CC,
+        "source_analysis": SourceAnalysis(mode=_ARNOLD_CC.modes[0]),
         "input_plug": "file1.outColor",
         "output_plug": "cc1.outColor",
     }
@@ -130,83 +176,66 @@ def test_direct_topology_connects_target_plug(monkeypatch):
     assert ("newCC.outColor", "mat.baseColor") in utils.smart_connects
 
 
-def test_single_hop_copies_intermediate_node(monkeypatch):
+def test_indirect_chain_reuses_last_output_and_exact_consumer_plug(monkeypatch):
     converter, fake, utils = _make(monkeypatch)
-    fake.upstream["layered1.inputs[1].color"] = ["cc1.outColor"]
-    fake.input_pairs["layered1_conv"] = [
-        "layered1_conv.inputs[1].color", "cc1.outColor",
+    fake.downstream["cc1.outColorR"] = ["multiply1.input1X"]
+    outcome = converter.transfer(
+        _entry(output_plug="multiply1.output"), "mat.baseColor", "arnold")
+    assert outcome and not outcome.unsupported
+    assert fake.connect_calls == [("newCC.outColorR", "multiply1.input1X")]
+    assert ("multiply1.output", "mat.baseColor") in utils.smart_connects
+
+
+def test_mixed_direct_and_indirect_reuses_one_replacement(monkeypatch):
+    converter, fake, utils = _make(monkeypatch)
+    fake.node_types.update({
+        "cc1": "aiColorCorrect",
+        "layered1": "layeredTexture",
+        "layered2": "layeredTexture",
+        "mat": "aiStandardSurface",
+    })
+    fake.downstream["cc1.outColor"] = [
+        "mat.baseColor",
+        "layered1.inputs[1].color",
     ]
+    fake.history["layered2"] = ["layered2", "layered1", "cc1"]
+    attr_info = {
+        "baseColor": {
+            "connection": {"node": "cc1", "plug": "cc1.outColor"},
+        },
+        "specularColor": {
+            "connection": {"node": "layered2", "plug": "layered2.outColor"},
+        },
+    }
 
-    outcome = converter.transfer(
-        _entry(output_plug="layered1.outColor",
-               cc_out_dests=["layered1.inputs[1].color"]),
-        "mat.baseColor", "arnold")
+    cc_cache = converter.collect_chains(attr_info)
+    direct = converter.transfer(
+        cc_cache["baseColor"], "newMat.baseColor", "arnold")
+    indirect = converter.transfer(
+        cc_cache["specularColor"], "newMat.specularColor", "arnold")
 
-    assert outcome
-    # the source intermediate node is not touched: only the copy is rewired
-    assert ("cc1.outColor", "layered1_conv.inputs[1].color") in fake.disconnect_calls
-    assert ("newCC.outColor", "layered1_conv.inputs[1].color") in fake.connect_calls
-    assert ("layered1_conv.outColor", "mat.baseColor") in fake.connect_calls
-    assert not any("layered1.inputs" in dst for _src, dst in fake.connect_calls)
-
-
-def test_single_hop_does_not_restore_source_chain(monkeypatch):
-    converter, fake, _utils = _make(monkeypatch)
-    fake.upstream["layered1.inputs[1].color"] = ["cc1.outColor"]
-    fake.input_pairs["layered1_conv"] = []
-
-    converter.transfer(
-        _entry(output_plug="layered1.outColor",
-               cc_out_dests=["layered1.inputs[1].color"]),
-        "mat.baseColor", "arnold")
-
-    # no connection back onto the source material attribute
-    assert not any(dst == "mat.baseColor" and src.startswith("cc1.")
-                   for src, dst in fake.connect_calls)
+    assert direct
+    assert not direct.unsupported
+    assert ("newCC.outColor", "newMat.baseColor") in utils.smart_connects
+    assert indirect
+    assert not indirect.unsupported
+    assert utils.created == ["cc1_ai"]
+    assert fake.connect_calls == [
+        ("newCC.outColor", "mat.baseColor"),
+        ("newCC.outColor", "layered1.inputs[1].color"),
+    ]
+    assert ("layered2.outColor", "newMat.specularColor") in utils.smart_connects
 
 
-def test_multi_hop_chain_is_reported_as_unsupported(monkeypatch):
+def test_partial_redirect_failure_restores_original(monkeypatch):
     converter, fake, utils = _make(monkeypatch)
-    # the intermediate node's CC slot is not driven by the source CC
-    fake.upstream["layered1.inputs[1].color"] = ["otherNode.outColor"]
-
-    outcome = converter.transfer(
-        _entry(output_plug="layered1.outColor",
-               cc_out_dests=["layered1.inputs[1].color"]),
-        "mat.baseColor", "arnold")
-
-    assert outcome                      # conversion of the material is not failed
-    assert outcome.unsupported          # ... but the limitation is reported
-    assert utils.created == []           # no useless CC node is created
-    assert fake.connect_calls == []
-
-
-def test_single_hop_copy_failure_is_critical(monkeypatch):
-    converter, fake, _utils = _make(monkeypatch)
-    fake.upstream["layered1.inputs[1].color"] = ["cc1.outColor"]
-    fake.duplicate_error = RuntimeError("cannot duplicate")
-
-    outcome = converter.transfer(
-        _entry(output_plug="layered1.outColor",
-               cc_out_dests=["layered1.inputs[1].color"]),
-        "mat.baseColor", "arnold")
-
-    assert not outcome
-    assert any("failed to copy intermediate node" in item for item in outcome.critical)
-
-
-def test_single_hop_input_connect_failure_is_critical(monkeypatch):
-    converter, fake, _utils = _make(monkeypatch)
-    fake.upstream["layered1.inputs[1].color"] = ["cc1.outColor"]
-    fake.connect_errors["layered1_conv.inputs[1].color"] = RuntimeError("locked")
-
-    outcome = converter.transfer(
-        _entry(output_plug="layered1.outColor",
-               cc_out_dests=["layered1.inputs[1].color"]),
-        "mat.baseColor", "arnold")
-
-    assert not outcome
-    assert any("inputs[1].color" in item for item in outcome.critical)
+    fake.downstream["cc1.outColor"] = ["first.color", "locked.color"]
+    fake.connect_errors["locked.color"] = RuntimeError("locked")
+    outcome = converter.transfer(_entry(), "target.baseColor", "arnold")
+    assert not outcome and outcome.critical
+    assert fake.connect_calls == [
+        ("newCC.outColor", "first.color"), ("cc1.outColor", "first.color")]
+    assert not converter._converted
 
 
 def test_target_without_cc_config_connects_raw_input(monkeypatch):
@@ -220,19 +249,47 @@ def test_target_without_cc_config_connects_raw_input(monkeypatch):
     assert utils.created == []
 
 
-def test_direct_topology_with_non_material_downstream_still_wires_target(monkeypatch):
-    """A shared CC that also drives a non-material node must still wire the
-    new material channel (it is never part of the CC's downstream list)."""
-    converter, fake, utils = _make(monkeypatch)
-    entry = _entry(cc_out_dests=["lay1.inputs[0].color"])
+def test_indirect_source_without_target_cc_config_never_connects_raw(monkeypatch):
+    config = FakeConfig(None)
+    converter, fake, utils = _make(monkeypatch, config=config)
 
-    outcome = converter.transfer(entry, "mat.baseColor", "arnold")
+    outcome = converter.transfer(
+        _entry(output_plug="layered1.outColor"),
+        "mat.baseColor", "arnold")
 
     assert outcome
-    # the external downstream follows the new CC ...
-    assert ("newCC.outColor", "lay1.inputs[0].color") in utils.smart_connects
-    # ... and the target material channel is wired explicitly
-    assert ("newCC.outColor", "mat.baseColor") in utils.smart_connects
+    assert outcome.unsupported
+    assert "layered1" in outcome.unsupported[0]
+    assert utils.smart_connects == []
+    assert utils.created == []
+    assert fake.connect_calls == []
+
+
+def test_cache_selects_mode_once_and_skips_unmatched_parameters(monkeypatch):
+    from unittest.mock import Mock
+
+    converter, _fake, utils = _make(monkeypatch)
+    config = _LOADER.get_cc_config_by_node_type("VRayColorCorrection")
+    select = Mock(wraps=cc_module.cc_mapping.select_source_mode)
+    read = Mock(wraps=converter._read_parameter)
+    monkeypatch.setattr(cc_module.cc_mapping, "select_source_mode", select)
+    monkeypatch.setattr(converter, "_read_parameter", read)
+    utils.set_value("cc1", "adv_exposure_mode", 0)
+    for switch in (0, 99):
+        select.reset_mock()
+        read.reset_mock()
+        utils.set_value("cc1", "lightness_mode", switch)
+        cache = {}
+        converter._cache(cache, "baseColor", "cc1", config, {"plug": "cc1.outColor"})
+        select.assert_called_once()
+        analysis = cache["baseColor"]["source_analysis"]
+        if switch == 0:
+            assert analysis.mode.id == "standard"
+            assert [call.args[1] for call in read.call_args_list] == [
+                mapping.attribute for mapping in analysis.mode.params]
+        else:
+            read.assert_not_called()
+            assert analysis.issues[0].reason_code == "no_mode_match"
 
 
 def test_cache_records_source_output_slot(monkeypatch):
@@ -240,9 +297,12 @@ def test_cache_records_source_output_slot(monkeypatch):
     converter, _fake, _utils = _make(monkeypatch)
     cache = {}
 
-    converter._cache(cache, "specularRoughness", "cc1", "arnold", {"plug": "cc1.outAlpha"})
+    converter._cache(cache, "specularRoughness", "cc1", _ARNOLD_CC,
+                     {"plug": "cc1.outAlpha"})
 
     assert cache["specularRoughness"]["source_output_attr"] == "outAlpha"
+    assert cache["specularRoughness"]["source_analysis"].mode is not None
+    assert cache["specularRoughness"]["input_plug"] == "file1.outColor"
 
 
 def test_cache_ignores_foreign_output_plug(monkeypatch):
@@ -251,18 +311,21 @@ def test_cache_ignores_foreign_output_plug(monkeypatch):
 
     # the material is fed through an intermediate node, so the CC output slot is
     # unknown here
-    converter._cache(cache, "baseColor", "cc1", "arnold", {"plug": "lay1.outColor"})
+    converter._cache(cache, "baseColor", "cc1", _ARNOLD_CC,
+                     {"plug": "lay1.outColor"})
 
     assert cache["baseColor"]["source_output_attr"] is None
 
 
 def test_cc_scalar_channel_prefers_source_output_slot(monkeypatch):
     """A CC driving a float channel connects through outAlpha, not outColor."""
-    converter, _fake, utils = _make(monkeypatch)
+    converter, fake, utils = _make(monkeypatch)
     cache = {}
-    converter._cache(cache, "specularRoughness", "cc1", "arnold", {"plug": "cc1.outAlpha"})
+    converter._cache(cache, "specularRoughness", "cc1", _ARNOLD_CC,
+                     {"plug": "cc1.outAlpha"})
 
-    outcome = converter.transfer(cache["specularRoughness"], "mat.specularRoughness", "arnold")
+    outcome = converter.transfer(cache["specularRoughness"],
+                                 "mat.specularRoughness", "arnold")
 
     assert outcome
     assert ("newCC.outAlpha", "mat.specularRoughness") in utils.smart_connects
@@ -271,41 +334,60 @@ def test_cc_scalar_channel_prefers_source_output_slot(monkeypatch):
 
 def test_cc_param_read_failure_is_reported_as_issue(monkeypatch):
     converter, _fake, utils = _make(monkeypatch)
-    read_issue = "CC cc1.gamma: failed to read gamma: boom"
-    utils.collect_issues = [read_issue]
+    utils.read_errors[("cc1", "gamma")] = RuntimeError("boom")
     cache = {}
-    converter._cache(cache, "baseColor", "cc1", "arnold",
+    converter._cache(cache, "baseColor", "cc1", _ARNOLD_CC,
                      {"plug": "cc1.outColor"})
 
     outcome = converter.transfer(cache["baseColor"], "mat.baseColor", "arnold")
 
     assert outcome
-    assert outcome.issues == [read_issue]
+    assert outcome.issues
+    issue = outcome.issues[0]
+    assert "cc1.gamma" in issue
+    assert "gamma" in issue and "boom" in issue
+    assert "raw=" in issue and "attempted=" in issue
+
+
+def test_cc_mode_switch_failure_blocks_connection_and_cache(monkeypatch):
+    converter, _fake, utils = _make(monkeypatch)
+    utils.write_errors[("newCC", "lightness_mode")] = RuntimeError("locked mode")
+    cache = {}
+    converter._cache(cache, "baseColor", "cc1", _ARNOLD_CC,
+                     {"plug": "cc1.outColor"})
+
+    result = converter.transfer(cache["baseColor"], "mat.baseColor", "vray")
+
+    assert not result
+    assert any("mode" in item and "locked mode" in item for item in result.critical)
+    assert not utils.smart_connects
+    assert not converter._converted
 
 
 def test_cc_param_write_failure_is_non_critical_and_keeps_connection(monkeypatch):
     converter, _fake, utils = _make(monkeypatch)
-    write_issue = "CC newCC.gamma: failed to set gamma to 2.5: locked"
-    utils.set_issues = [write_issue]
+    utils.set_value("cc1", "gamma", 2.0)
+    utils.write_errors[("newCC", "gamma")] = RuntimeError("locked")
+    cache = {}
+    converter._cache(cache, "baseColor", "cc1", _ARNOLD_CC,
+                     {"plug": "cc1.outColor"})
 
-    outcome = converter.transfer(
-        _entry(params={"gamma": 2.5}), "mat.baseColor", "arnold")
+    outcome = converter.transfer(cache["baseColor"], "mat.baseColor", "arnold")
 
     assert outcome
-    assert outcome.issues == [write_issue]
+    assert outcome.issues
+    assert "write_failed" in outcome.issues[0]
+    assert "gamma" in outcome.issues[0] and "2.0" in outcome.issues[0]
     assert ("newCC.outColor", "mat.baseColor") in utils.smart_connects
 
 
-def test_shared_cc_param_issue_is_counted_once_and_reset_per_material(monkeypatch):
+def test_source_issue_is_counted_once_and_reset_per_material(monkeypatch):
     converter, _fake, utils = _make(monkeypatch)
-    read_issue = "CC cc1.gamma: failed to read gamma: boom"
-    write_issue = "CC newCC.gamma: failed to set gamma to 2.5: locked"
-    utils.collect_issues = [read_issue]
-    utils.set_issues = [write_issue]
+    utils.read_errors[("cc1", "gamma")] = RuntimeError("boom")
     cache = {}
-    converter._cache(cache, "baseColor", "cc1", "arnold",
+    converter._cache(cache, "baseColor", "cc1", _ARNOLD_CC,
                      {"plug": "cc1.outColor"})
-    converter._cache(cache, "specularColor", "cc1", "arnold",
+    converter._cache(cache, "specularColor", "cc1", _ARNOLD_CC,
                      {"plug": "cc1.outColor"})
 
     first = converter.transfer(cache["baseColor"], "mat.baseColor", "arnold")
@@ -314,33 +396,19 @@ def test_shared_cc_param_issue_is_counted_once_and_reset_per_material(monkeypatc
 
     assert first.ok and second.ok
     assert utils.created == ["cc1_ai"]
-    assert first.issues == [read_issue, write_issue]
+    assert first.issues == [first.issues[0]]
+    assert "cc1.gamma" in first.issues[0]
     assert second.issues == []
     assert ("newCC.outColor", "mat.specularColor") in utils.smart_connects
 
     converter.reset()
+    utils.created.clear()
     cache = {}
-    converter._cache(cache, "baseColor", "cc1", "arnold",
+    converter._cache(cache, "baseColor", "cc1", _ARNOLD_CC,
                      {"plug": "cc1.outColor"})
     next_material = converter.transfer(
         cache["baseColor"], "mat2.baseColor", "arnold")
     assert next_material.ok
-    assert next_material.issues == [read_issue, write_issue]
-    assert utils.created == ["cc1_ai", "cc1_ai"]
-
-
-def test_legacy_collect_params_signature_still_works(monkeypatch):
-    class LegacyUtils(FakeUtils):
-        def collect_cc_chain_params(self, cc_node, cc_config, logger=None):
-            return {"gamma": 1.0}, "file1.outColor"
-
-    utils = LegacyUtils()
-    converter, _fake, _utils = _make(monkeypatch, utils=utils)
-    cache = {}
-    converter._cache(cache, "baseColor", "cc1", "arnold",
-                     {"plug": "cc1.outColor"})
-
-    outcome = converter.transfer(cache["baseColor"], "mat.baseColor", "arnold")
-
-    assert outcome
-    assert utils.params[0][1] == {"gamma": 1.0}
+    assert next_material.issues
+    assert "cc1.gamma" in next_material.issues[0]
+    assert utils.created == ["cc1_ai"]

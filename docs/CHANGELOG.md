@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-17
+
+### Added
+- **Final color-correction (CC) behavior**: source mode is selected once per collection and cached as one analysis; missing/ambiguous switches, read failures and driven switches report an unknown mode without guessing. Pure-Python `cc_parameters.py` and `cc_mapping.py` implement the common parameters (`gain`, `offset`, `gamma`, `contrast`/`contrast_pivot`, `saturation`, `hue`), exact source-mode matching, target selection (full coverage → most represented parameters → `target_modes` order), algorithm-family/pivot checks and ordered encoding/readback with float32 tolerance. Mode switches and `derived` outputs are written in order; mode/node/input/critical wiring failures block the SG commit, while unrepresentable, `writable: false`, out-of-scope or write/readback failures become deduplicated WARN `issues` and keep usable wiring.
+- **Single-source color-correction configuration**: `config/colorCorrection/` is the single source (`common.json` plus one `<node_type>.json` per node, unique `default_target` per renderer); mappings declare `writable`, `accepts` and `derived` capabilities with no renderer hardcodes or helper nodes. Source-read merging removes duplicate cache fields; mapping cleanup removes mapping `type` and the `common.json` hue period, derives native/common types through `cc_encoding.py`, and migrates all built-in configs, tests and guides with no old-format dual read.
+- **Measured mappings and 0.05 limit**: Redshift `updated` supports Saturation S in [0,1] to Arnold `saturation`; Gamma g in {1.5,2} with Level L in {1,1.25,2} goes to Arnold (`gamma=g`, `multiply=L`, `exposure=0`) or V-Ray `advanced_gain` (`adv_contrast=g`, `adv_base=1`, `adv_brightness=L**g`, one gain path). V-Ray Advanced saturation uses native 0 as neutral; nonzero values including +1 remain report-only. S>1, S<0, Level<0, unmeasured Gamma/Level, Gamma+Saturation (Arnold), saturation to V-Ray and non-neutral contrast report WARN while keeping representable parameters; images are not scanned and unknown texture pixels are assumed nonnegative. The **0.05** linear RGB absolute channel limit applies only to 24 ACEScg ColorChecker patches against Redshift 2027.1.0 updated mode: Saturation 0.7/Level 2 → Arnold 0.00580 pass (V-Ray 0.18616 report-only), Gamma 1.5/Level 1.25 → 0.00316 pass both, Contrast 0.1 → 0.21662 report-only. No new render results were produced in this closeout.
+- **In-place CC replacement and shared networks**: cross-renderer conversion replaces upstream CC nodes in place, including intermediate chains at any depth and serial CC chains. It transfers the connected input or constant RGB (verified by readback), redirects all downstream signal plugs—including source material and unselected materials sharing the CC—to the replacement, disconnects the replaced old links and keeps the old node. Intermediate nodes stay in place; no clones or CC compensation nodes are created. Same-renderer conversion reuses the existing CC chain, and a shared source CC is converted once per batch and reused. **Save the scene first:** in-place replacement changes the original network and can affect unselected shared consumers. Batch conversion is one Undo chunk; a failed material rolls back its CC rewiring and reports rollback failures while earlier successful materials stay.
+
+### Changed
+- **Alpha Is Luminance logging** now uses `INFO` for newly enabled nodes and `DEBUG` for nodes already enabled. Neither adds an issue. Failures still log `WARN` and add a non-critical issue. The enabling rules are unchanged.
+
+### Tests
+- In-memory scene checks for Arnold and V-Ray each confirmed 203/203 shading group assignments and 49/49 CC replacements (48 color outputs and one red component). Issues affected 9 and 40 materials respectively, including Alpha Is Luminance changes, one unwritten contrast per target and 36 unwritten saturation values for V-Ray. These 9/40 counts predate the Alpha Is Luminance logging change; no new totals are inferred. No rendering or scene saves.
+- Latest verification: **606 offline tests passed** and **5 targeted Maya 2024 Alpha Is Luminance tests passed**. The earlier full-suite results above (605 offline; 116/119 Maya 2024) remain historical.
+- Merged duplicate downstream wiring tests and moved CC experiments into the Git-ignored local archive `opencode/cc_lab/`. The default suite passed 605 tests. The archive passed 54 tests and 54 subtests separately.
+- Guard: `python -B scripts/check_no_silent_pass.py` passes.
+- Maya 2024 integration suite passed 116 of 119 tests. Three displacement failure tests were skipped because no cross-renderer pair met their node requirements.
+
 ## 2026-12-16
 
 ### Fixed
@@ -52,7 +70,7 @@
 
 ## 2026-10-25
 
-### Fixed (silent correctness, P0)
+### Fixes for incorrect or missing material connections
 - **Builder full chain produced a dead ramp**: `_build_scalar_chain` created a bare `ramp` node without any `colorEntryList`, so its output was constant and a texture driving `vCoord` had no effect — while the build still reported success. `MaterialBuilder._configure_ramp()` now writes the configured stops (`builder_naming.json` → `ramp_stops`, default black→white), and the ramp→material connection uses `smart_connect` so a non-float target falls back to the ramp's `outColor`
 - **CC direct + non-material downstream left the target channel unwired**: `cc.py` only connected `target_plug` in the `else` branch, so a CC that also drove a non-material node (layeredTexture/…) produced a material whose channel was empty while reporting `converted=True`. The target channel is now always wired explicitly, and `_external_cc_destinations` excludes it
 - **The Full chain toggle was unclear about which channels it covers**: `_build_scalar_chain`'s `use_full_chain` is now required (a future omission fails at the call site) and applies to `specularRoughness` only — `metallic` and `opacity` are explicit direct passthroughs (`False`), since routing them through the ramp would only insert a meaningless remap node (opacity is even a color attribute on several renderers)

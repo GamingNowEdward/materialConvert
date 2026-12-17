@@ -237,7 +237,7 @@ class MaterialBuilder:
             self.log.skip(f"{common_attr}: no target attribute mapping", source=_SOURCE)
             return False
         tex = make_tex(common_attr, name_key)
-        cc_config = self.config.get_color_correction_config(renderer)
+        cc_config = self.config.get_cc_target_config(renderer)
         self._connect_color_channel(
             m_node, renderer, base_name, name_key, common_attr, attr_name, tex,
             use_full_chain, cc_config, mat_config,

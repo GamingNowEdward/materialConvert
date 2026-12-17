@@ -9,9 +9,12 @@ This module is pure Python (no Maya import) and is unit-tested by the CI suite.
 """
 
 import json
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
+
+from .cc_encoding import CC_DERIVED_ENCODING_TYPES, CC_ENCODING_TYPES
 
 VALID_RENDERERS = ("arnold", "redshift", "vray")
 
@@ -243,14 +246,40 @@ def _validate_prerequisite(filename, path, spec, issues):
 
 
 # --------------------------------------------------------------------------- #
-# Renderer configs (bumpNormal.json / colorCorrection.json)
+# Renderer configs (bumpNormal.json / colorCorrection/)
 # --------------------------------------------------------------------------- #
+
+CC_PARAMETER_FIELDS = frozenset({"type", "neutral", "combine"})
+CC_NODE_FIELDS = frozenset({
+    "node_type", "renderer", "plugin", "default_target",
+    "input", "output", "target_modes", "modes",
+})
+CC_MODE_FIELDS = frozenset({"id", "when", "unsupported_reason", "params"})
+CC_CONDITION_FIELDS = frozenset({"attribute", "value"})
+CC_MAPPING_FIELDS = frozenset({
+    "parameter", "attribute", "encoding", "algorithm",
+    "fixed_pivot", "range", "period", "center", "writable",
+    "accepts", "derived", "target_only",
+})
+CC_ACCEPTS_FIELDS = frozenset({"range", "values", "requires"})
+CC_DERIVED_FIELDS = frozenset({
+    "parameter", "attribute", "encoding", "range", "value",
+})
+CC_PARAMETER_TYPES = frozenset({"rgb", "float"})
+CC_COMBINES = frozenset({"multiply", "add", "single"})
+CC_DERIVED_ENCODINGS = frozenset(CC_DERIVED_ENCODING_TYPES)
+CC_ALGORITHMS = {
+    "contrast": frozenset({"linear", "power"}),
+    "saturation": frozenset({"hsv_scale", "midpoint_scale", "unknown"}),
+    "hue": frozenset({"hsv_rotation", "unknown"}),
+}
+
 
 def validate_renderer_files(config_dir=None, issues=None):
     config_dir = config_dir or default_config_dir()
     issues = issues if issues is not None else []
     _validate_bump_normal(os.path.join(config_dir, "bumpNormal.json"), issues)
-    _validate_color_correction(os.path.join(config_dir, "colorCorrection.json"), issues)
+    validate_color_correction_files(config_dir, issues)
     return issues
 
 
@@ -360,46 +389,572 @@ def _validate_bn_section(filename, path, data, issues):
                                                   f"{field} must be a string"))
 
 
-def _validate_color_correction(path, issues):
-    filename = "colorCorrection.json"
-    raw = _load_json(path, issues)
-    if raw is None:
-        return
+def _finite_number(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(float(value)))
+
+
+def _check_unknown_fields(filename, path, data, allowed, issues):
+    for key in data:
+        if key not in allowed:
+            field_path = f"{path}.{key}" if path else key
+            issues.append(ConfigIssue(filename, field_path, "ERROR",
+                                      f"unknown field '{key}'"))
+
+
+def _canonical_switch_value(value):
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    return float(value)
+
+
+def _validate_cc_common(raw, issues):
+    filename = "common.json"
+    params = {}
     if not isinstance(raw, dict):
         issues.append(ConfigIssue(filename, "", "ERROR", "top level must be an object"))
-        return
+        return params
+    _check_unknown_fields(filename, "", raw, frozenset({"parameters"}), issues)
+    parameters = raw.get("parameters")
+    if not isinstance(parameters, dict):
+        issues.append(ConfigIssue(filename, "parameters", "ERROR",
+                                  "missing or invalid 'parameters' object"))
+        return params
 
-    for renderer, data in _renderer_entries(raw, filename, issues):
-        material = data.get("material")
-        if not isinstance(material, dict):
-            issues.append(ConfigIssue(filename, f"{renderer}.material", "ERROR",
-                                      "missing 'material' object"))
+    for name, spec in parameters.items():
+        path = f"parameters.{name}"
+        if not isinstance(name, str) or not name.strip():
+            issues.append(ConfigIssue(filename, path, "ERROR",
+                                      "parameter name must be a non-empty string"))
             continue
-        for field in ("node_type", "input", "output"):
-            _require_string(filename, f"{renderer}.material", material, field, issues)
+        if not isinstance(spec, dict):
+            issues.append(ConfigIssue(filename, path, "ERROR", "parameter must be an object"))
+            continue
+        _check_unknown_fields(filename, path, spec, CC_PARAMETER_FIELDS, issues)
 
-        for section in ("base", "color"):
-            section_data = data.get(section)
-            if section_data is None:
+        param_type = spec.get("type")
+        if param_type not in CC_PARAMETER_TYPES:
+            issues.append(ConfigIssue(filename, f"{path}.type", "ERROR",
+                                      f"invalid parameter type {param_type!r}"))
+
+        combine = spec.get("combine")
+        if combine not in CC_COMBINES:
+            issues.append(ConfigIssue(filename, f"{path}.combine", "ERROR",
+                                      f"invalid combine {combine!r}"))
+        elif param_type in CC_PARAMETER_TYPES:
+            if param_type == "rgb" and combine not in ("multiply", "add"):
+                issues.append(ConfigIssue(filename, f"{path}.combine", "ERROR",
+                                          "rgb parameters require combine 'multiply' or 'add'"))
+            elif param_type == "float" and combine != "single":
+                issues.append(ConfigIssue(filename, f"{path}.combine", "ERROR",
+                                          "float parameters require combine 'single'"))
+
+        if "neutral" not in spec:
+            issues.append(ConfigIssue(filename, f"{path}.neutral", "ERROR",
+                                      "missing neutral value"))
+        else:
+            neutral = spec["neutral"]
+            if param_type == "rgb":
+                if not (isinstance(neutral, (list, tuple)) and len(neutral) == 3
+                        and all(_finite_number(v) for v in neutral)):
+                    issues.append(ConfigIssue(filename, f"{path}.neutral", "ERROR",
+                                              "rgb neutral must be three finite numbers"))
+            elif param_type == "float":
+                if neutral is None:
+                    if name != "contrast_pivot":
+                        issues.append(ConfigIssue(filename, f"{path}.neutral", "ERROR",
+                                                  "neutral may only be null for contrast_pivot"))
+                elif not _finite_number(neutral):
+                    issues.append(ConfigIssue(filename, f"{path}.neutral", "ERROR",
+                                              "float neutral must be a finite number"))
+
+        params[name] = {
+            "type": param_type,
+            "combine": combine,
+        }
+    return params
+
+
+def _validate_cc_condition(filename, path, condition, issues):
+    if not isinstance(condition, dict):
+        issues.append(ConfigIssue(filename, path, "ERROR", "condition must be an object"))
+        return None
+    _check_unknown_fields(filename, path, condition, CC_CONDITION_FIELDS, issues)
+    attribute = condition.get("attribute")
+    if not isinstance(attribute, str) or not attribute.strip():
+        issues.append(ConfigIssue(filename, f"{path}.attribute", "ERROR",
+                                  "missing condition attribute"))
+    if "value" not in condition:
+        issues.append(ConfigIssue(filename, f"{path}.value", "ERROR", "missing condition value"))
+    else:
+        value = condition["value"]
+        if not (isinstance(value, bool) or _finite_number(value)):
+            issues.append(ConfigIssue(filename, f"{path}.value", "ERROR",
+                                      "condition value must be a boolean or finite number"))
+    if isinstance(attribute, str) and attribute.strip() and "value" in condition:
+        value = condition["value"]
+        if isinstance(value, bool) or _finite_number(value):
+            return attribute, value
+    return None
+
+
+def _validate_cc_range_field(filename, path, value, issues):
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        issues.append(ConfigIssue(filename, path, "ERROR",
+                                  "range must be a two-element array"))
+        return
+    lo, hi = value
+    if lo is not None and not _finite_number(lo):
+        issues.append(ConfigIssue(filename, path, "ERROR",
+                                  "range minimum must be null or a finite number"))
+    if hi is not None and not _finite_number(hi):
+        issues.append(ConfigIssue(filename, path, "ERROR",
+                                  "range maximum must be null or a finite number"))
+    if _finite_number(lo) and _finite_number(hi) and float(lo) > float(hi):
+        issues.append(ConfigIssue(filename, path, "ERROR",
+                                  "range minimum must not exceed maximum"))
+
+
+def _validate_cc_accepts(filename, path, accepts, param_info, issues):
+    if not isinstance(accepts, dict):
+        issues.append(ConfigIssue(filename, path, "ERROR",
+                                  "accepts must be an object"))
+        return
+    _check_unknown_fields(filename, path, accepts, CC_ACCEPTS_FIELDS, issues)
+    if not any(key in accepts for key in CC_ACCEPTS_FIELDS):
+        issues.append(ConfigIssue(filename, path, "ERROR",
+                                  "accepts must declare range, values or requires"))
+    if "range" in accepts:
+        _validate_cc_range_field(filename, f"{path}.range", accepts["range"], issues)
+    if "values" in accepts:
+        values = accepts["values"]
+        if not isinstance(values, list) or not values:
+            issues.append(ConfigIssue(filename, f"{path}.values", "ERROR",
+                                      "values must be a non-empty array"))
+        elif not all(_finite_number(value) for value in values):
+            issues.append(ConfigIssue(filename, f"{path}.values", "ERROR",
+                                      "values must contain finite numbers"))
+    if "requires" in accepts:
+        requires = accepts["requires"]
+        if not isinstance(requires, dict):
+            issues.append(ConfigIssue(filename, f"{path}.requires", "ERROR",
+                                      "requires must be an object"))
+        else:
+            for name, required_values in requires.items():
+                req_path = f"{path}.requires.{name}"
+                if name not in param_info:
+                    issues.append(ConfigIssue(filename, req_path, "ERROR",
+                                              f"parameter '{name}' is not declared in common.json"))
+                if (not isinstance(required_values, list) or not required_values
+                        or not all(_finite_number(value) for value in required_values)):
+                    issues.append(ConfigIssue(filename, req_path, "ERROR",
+                                              "required values must be a non-empty array of finite numbers"))
+
+
+def _validate_cc_derived(filename, path, derived, param_info, issues):
+    if not isinstance(derived, list) or not derived:
+        issues.append(ConfigIssue(filename, path, "ERROR",
+                                  "derived must be a non-empty array"))
+        return
+    seen = set()
+    for index, item in enumerate(derived):
+        item_path = f"{path}[{index}]"
+        if not isinstance(item, dict):
+            issues.append(ConfigIssue(filename, item_path, "ERROR",
+                                      "derived output must be an object"))
+            continue
+        _check_unknown_fields(filename, item_path, item, CC_DERIVED_FIELDS, issues)
+        attribute = item.get("attribute")
+        if not isinstance(attribute, str) or not attribute.strip():
+            issues.append(ConfigIssue(filename, f"{item_path}.attribute", "ERROR",
+                                      "missing derived attribute name"))
+        elif attribute in seen:
+            issues.append(ConfigIssue(filename, f"{item_path}.attribute", "ERROR",
+                                      f"duplicate derived attribute '{attribute}'"))
+        else:
+            seen.add(attribute)
+        encoding = item.get("encoding")
+        if not isinstance(encoding, str) or encoding not in CC_DERIVED_ENCODINGS:
+            issues.append(ConfigIssue(filename, f"{item_path}.encoding", "ERROR",
+                                      f"unknown derived encoding {encoding!r}"))
+        elif encoding == "constant":
+            if "value" not in item:
+                issues.append(ConfigIssue(filename, f"{item_path}.value", "ERROR",
+                                          "constant encoding requires value"))
+            elif not _finite_number(item["value"]):
+                issues.append(ConfigIssue(filename, f"{item_path}.value", "ERROR",
+                                          "constant value must be a finite number"))
+            if "parameter" in item:
+                issues.append(ConfigIssue(filename, f"{item_path}.parameter", "ERROR",
+                                          "constant encoding must not declare parameter"))
+        elif encoding == "power":
+            parameter = item.get("parameter")
+            if parameter not in param_info:
+                issues.append(ConfigIssue(filename, f"{item_path}.parameter", "ERROR",
+                                          f"power encoding requires a declared parameter, got {parameter!r}"))
+            if "value" in item:
+                issues.append(ConfigIssue(filename, f"{item_path}.value", "ERROR",
+                                          "power encoding must not declare value"))
+        if "range" in item:
+            _validate_cc_range_field(filename, f"{item_path}.range", item["range"], issues)
+
+
+def _validate_cc_mapping(filename, path, mapping, index, param_info, issues):
+    if not isinstance(mapping, dict):
+        issues.append(ConfigIssue(filename, path, "ERROR", "parameter mapping must be an object"))
+        return None
+    _check_unknown_fields(filename, path, mapping, CC_MAPPING_FIELDS, issues)
+
+    parameter = mapping.get("parameter")
+    attribute = mapping.get("attribute")
+    encoding = mapping.get("encoding")
+
+    if "writable" in mapping and not isinstance(mapping["writable"], bool):
+        issues.append(ConfigIssue(filename, f"{path}.writable", "ERROR",
+                                  "writable must be a boolean"))
+    if "target_only" in mapping and not isinstance(mapping["target_only"], bool):
+        issues.append(ConfigIssue(filename, f"{path}.target_only", "ERROR",
+                                  "target_only must be a boolean"))
+    if "accepts" in mapping:
+        _validate_cc_accepts(filename, f"{path}.accepts", mapping["accepts"],
+                             param_info, issues)
+    if "derived" in mapping:
+        _validate_cc_derived(filename, f"{path}.derived", mapping["derived"],
+                             param_info, issues)
+
+    if not isinstance(parameter, str) or not parameter.strip():
+        issues.append(ConfigIssue(filename, f"{path}.parameter", "ERROR",
+                                  "missing parameter name"))
+        parameter = None
+    elif parameter not in param_info:
+        issues.append(ConfigIssue(filename, f"{path}.parameter", "ERROR",
+                                  f"parameter '{parameter}' is not declared in common.json"))
+        parameter = None
+
+    if not isinstance(attribute, str) or not attribute.strip():
+        issues.append(ConfigIssue(filename, f"{path}.attribute", "ERROR",
+                                  "missing attribute name"))
+    encoding_info = (CC_ENCODING_TYPES.get(encoding)
+                     if isinstance(encoding, str) else None)
+    if encoding_info is None:
+        issues.append(ConfigIssue(filename, f"{path}.encoding", "ERROR",
+                                  f"unknown encoding {encoding!r}"))
+    spec = param_info.get(parameter) if parameter else None
+    if encoding_info is not None:
+        if spec and spec.get("type") != encoding_info.common:
+            requirement = ("an rgb parameter" if encoding_info.common == "rgb"
+                           else "a float parameter")
+            issues.append(ConfigIssue(filename, f"{path}.encoding", "ERROR",
+                                      f"{encoding} requires {requirement}"))
+        if encoding == "hue_degrees" and parameter not in (None, "hue"):
+            issues.append(ConfigIssue(filename, f"{path}.encoding", "ERROR",
+                                      "hue_degrees is only valid for hue"))
+        if parameter == "hue" and encoding != "hue_degrees":
+            issues.append(ConfigIssue(filename, f"{path}.encoding", "ERROR",
+                                      "hue requires hue_degrees encoding"))
+
+    algorithm = mapping.get("algorithm")
+    if parameter in CC_ALGORITHMS:
+        allowed = CC_ALGORITHMS[parameter]
+        if algorithm not in allowed:
+            issues.append(ConfigIssue(filename, f"{path}.algorithm", "ERROR",
+                                      f"invalid algorithm {algorithm!r} for '{parameter}'"))
+    elif "algorithm" in mapping:
+        issues.append(ConfigIssue(filename, f"{path}.algorithm", "ERROR",
+                                  "algorithm is only valid for contrast, saturation and hue"))
+
+    if "fixed_pivot" in mapping:
+        if parameter != "contrast":
+            issues.append(ConfigIssue(filename, f"{path}.fixed_pivot", "ERROR",
+                                      "fixed_pivot is only valid for contrast"))
+        elif algorithm != "linear":
+            issues.append(ConfigIssue(filename, f"{path}.fixed_pivot", "ERROR",
+                                      "fixed_pivot is only valid for linear contrast"))
+        if not _finite_number(mapping["fixed_pivot"]):
+            issues.append(ConfigIssue(filename, f"{path}.fixed_pivot", "ERROR",
+                                      "fixed_pivot must be a finite number"))
+
+    if encoding == "hue_degrees":
+        if "period" not in mapping:
+            issues.append(ConfigIssue(filename, f"{path}.period", "ERROR",
+                                      "hue_degrees requires period"))
+        elif not _finite_number(mapping["period"]) or float(mapping["period"]) <= 0:
+            issues.append(ConfigIssue(filename, f"{path}.period", "ERROR",
+                                      "period must be a finite number > 0"))
+        if "center" not in mapping:
+            issues.append(ConfigIssue(filename, f"{path}.center", "ERROR",
+                                      "hue_degrees requires center"))
+        elif not _finite_number(mapping["center"]):
+            issues.append(ConfigIssue(filename, f"{path}.center", "ERROR",
+                                      "center must be a finite number"))
+    else:
+        for field in ("period", "center"):
+            if field in mapping:
+                issues.append(ConfigIssue(filename, f"{path}.{field}", "ERROR",
+                                          f"{field} is only valid with hue_degrees"))
+
+    if "range" in mapping:
+        _validate_cc_range_field(filename, f"{path}.range", mapping["range"], issues)
+
+    return {
+        "index": index,
+        "parameter": parameter,
+        "attribute": attribute,
+        "algorithm": algorithm,
+        "has_fixed_pivot": "fixed_pivot" in mapping,
+    }
+
+
+def _validate_cc_mode(filename, path, mode, param_info, issues):
+    if not isinstance(mode, dict):
+        issues.append(ConfigIssue(filename, path, "ERROR", "mode must be an object"))
+        return None
+    _check_unknown_fields(filename, path, mode, CC_MODE_FIELDS, issues)
+
+    mode_id = mode.get("id")
+    if not isinstance(mode_id, str) or not mode_id.strip():
+        issues.append(ConfigIssue(filename, f"{path}.id", "ERROR",
+                                  "mode id must be a non-empty string"))
+    unsupported = None
+    if "unsupported_reason" in mode:
+        unsupported = mode["unsupported_reason"]
+        if not isinstance(unsupported, str) or not unsupported.strip():
+            issues.append(ConfigIssue(filename, f"{path}.unsupported_reason", "ERROR",
+                                      "unsupported_reason must be a non-empty string"))
+
+    conditions = []
+    when = mode.get("when")
+    seen_conditions = {}
+    if not isinstance(when, list):
+        issues.append(ConfigIssue(filename, f"{path}.when", "ERROR",
+                                  "when must be an array"))
+    else:
+        for j, condition in enumerate(when):
+            result = _validate_cc_condition(filename, f"{path}.when[{j}]", condition, issues)
+            if result is None:
                 continue
-            if not isinstance(section_data, dict):
-                issues.append(ConfigIssue(filename, f"{renderer}.{section}", "ERROR",
-                                          "section must be an object"))
+            attr, value = result
+            canonical = _canonical_switch_value(value)
+            if attr in seen_conditions:
+                if seen_conditions[attr] == canonical:
+                    issues.append(ConfigIssue(filename, f"{path}.when[{j}].attribute", "ERROR",
+                                              f"duplicate condition for attribute '{attr}'"))
+                else:
+                    issues.append(ConfigIssue(filename, f"{path}.when[{j}].attribute", "ERROR",
+                                              f"conflicting conditions for attribute '{attr}'"))
+            else:
+                seen_conditions[attr] = canonical
+                conditions.append((attr, canonical))
+
+    mappings = []
+    params = mode.get("params")
+    if not isinstance(params, list):
+        issues.append(ConfigIssue(filename, f"{path}.params", "ERROR",
+                                  "params must be an array"))
+    else:
+        for j, mapping in enumerate(params):
+            result = _validate_cc_mapping(filename, f"{path}.params[{j}]", mapping,
+                                          j, param_info, issues)
+            if result is not None:
+                mappings.append(result)
+
+    by_parameter = {}
+    for item in mappings:
+        param = item["parameter"]
+        if param:
+            by_parameter.setdefault(param, []).append(item)
+    for param, items in by_parameter.items():
+        spec = param_info.get(param)
+        combine = spec.get("combine") if spec else "single"
+        if len(items) > 1 and combine not in ("multiply", "add"):
+            for item in items[1:]:
+                issues.append(ConfigIssue(
+                    filename, f"{path}.params[{item['index']}].parameter", "ERROR",
+                    f"duplicate mapping for parameter '{param}' (combine is '{combine}')"))
+
+    for item in mappings:
+        if item["parameter"] != "contrast" or item["algorithm"] != "linear":
+            continue
+        has_pivot_mapping = "contrast_pivot" in by_parameter
+        fixed = item["has_fixed_pivot"]
+        if fixed and has_pivot_mapping:
+            issues.append(ConfigIssue(
+                filename, f"{path}.params[{item['index']}].fixed_pivot", "ERROR",
+                "linear contrast requires exactly one of fixed_pivot or a "
+                "contrast_pivot mapping (both declared)"))
+        elif not fixed and not has_pivot_mapping:
+            issues.append(ConfigIssue(
+                filename, f"{path}.params[{item['index']}].algorithm", "ERROR",
+                "linear contrast requires either fixed_pivot or a contrast_pivot "
+                "mapping in the same mode"))
+
+    return {
+        "id": mode_id,
+        "path": path,
+        "unsupported": "unsupported_reason" in mode,
+        "conditions": conditions,
+    }
+
+
+def _validate_cc_node(filename, raw, param_info, issues):
+    if not isinstance(raw, dict):
+        issues.append(ConfigIssue(filename, "", "ERROR", "top level must be an object"))
+        return None
+    _check_unknown_fields(filename, "", raw, CC_NODE_FIELDS, issues)
+
+    node_type = raw.get("node_type")
+    if not isinstance(node_type, str) or not node_type.strip():
+        issues.append(ConfigIssue(filename, "node_type", "ERROR",
+                                  "missing node_type string"))
+        node_type = None
+    elif filename != f"{node_type}.json":
+        issues.append(ConfigIssue(
+            filename, "node_type", "ERROR",
+            f"node_type '{node_type}' does not match filename '{filename}'"))
+
+    for field in ("renderer", "plugin", "input", "output"):
+        _require_string(filename, "", raw, field, issues)
+
+    default_target = raw.get("default_target")
+    if "default_target" not in raw:
+        issues.append(ConfigIssue(filename, "default_target", "ERROR",
+                                  "missing boolean default_target"))
+    elif not isinstance(default_target, bool):
+        issues.append(ConfigIssue(filename, "default_target", "ERROR",
+                                  "default_target must be a boolean"))
+        default_target = None
+
+    modes = []
+    mode_paths = {}
+    mode_by_id = {}
+    raw_modes = raw.get("modes")
+    if not isinstance(raw_modes, list):
+        issues.append(ConfigIssue(filename, "modes", "ERROR", "modes must be an array"))
+    else:
+        for i, mode in enumerate(raw_modes):
+            path = f"modes[{i}]"
+            parsed = _validate_cc_mode(filename, path, mode, param_info, issues)
+            if parsed is None:
                 continue
-            for key, value in section_data.items():
-                field_path = f"{renderer}.{section}.{key}"
-                if key == "hue_range":
-                    if not (isinstance(value, (list, tuple)) and len(value) == 2
-                            and all(isinstance(v, (int, float)) for v in value)):
-                        issues.append(ConfigIssue(filename, field_path, "ERROR",
-                                                  "must be a two-number range"))
-                elif key == "hue_center":
-                    if not isinstance(value, (int, float)):
-                        issues.append(ConfigIssue(filename, field_path, "ERROR",
-                                                  "must be a number"))
-                elif not isinstance(value, str):
-                    issues.append(ConfigIssue(filename, field_path, "ERROR",
-                                              "must be an attribute name string"))
+            modes.append(parsed)
+            mode_id = parsed["id"]
+            if isinstance(mode_id, str) and mode_id.strip():
+                if mode_id in mode_by_id:
+                    issues.append(ConfigIssue(filename, f"{path}.id", "ERROR",
+                                              f"duplicate mode id '{mode_id}'"))
+                else:
+                    mode_by_id[mode_id] = parsed
+                    mode_paths[mode_id] = path
+
+    for i, first in enumerate(modes):
+        for second in modes[i + 1:]:
+            first_map = dict(first["conditions"])
+            second_map = dict(second["conditions"])
+            shared = set(first_map) & set(second_map)
+            if all(first_map[attr] == second_map[attr] for attr in shared):
+                issues.append(ConfigIssue(
+                    filename, second["path"] + ".when", "ERROR",
+                    f"modes '{first['id']}' and '{second['id']}' are ambiguous: "
+                    "both can match the same switch values"))
+
+    target_modes = raw.get("target_modes")
+    if not isinstance(target_modes, list):
+        issues.append(ConfigIssue(filename, "target_modes", "ERROR",
+                                  "target_modes must be an array"))
+        target_modes = None
+    else:
+        seen_targets = set()
+        for k, mode_id in enumerate(target_modes):
+            path = f"target_modes[{k}]"
+            if not isinstance(mode_id, str) or not mode_id.strip():
+                issues.append(ConfigIssue(filename, path, "ERROR",
+                                          "target mode id must be a non-empty string"))
+                continue
+            if mode_id in seen_targets:
+                issues.append(ConfigIssue(filename, path, "ERROR",
+                                          f"duplicate target mode '{mode_id}'"))
+                continue
+            seen_targets.add(mode_id)
+            if mode_id not in mode_by_id:
+                issues.append(ConfigIssue(filename, path, "ERROR",
+                                          f"target mode '{mode_id}' is not declared"))
+            elif mode_by_id[mode_id]["unsupported"]:
+                issues.append(ConfigIssue(filename, path, "ERROR",
+                                          f"target mode '{mode_id}' is unsupported"))
+
+    if default_target is True and isinstance(target_modes, list) and not target_modes:
+        issues.append(ConfigIssue(filename, "target_modes", "ERROR",
+                                  "default_target node must declare at least one target mode"))
+
+    return {
+        "filename": filename,
+        "node_type": node_type,
+        "renderer": raw.get("renderer") if isinstance(raw.get("renderer"), str) else None,
+        "default_target": default_target,
+        "target_modes": target_modes,
+    }
+
+
+def validate_color_correction_files(config_dir=None, issues=None):
+    config_dir = config_dir or default_config_dir()
+    issues = issues if issues is not None else []
+    cc_dir = os.path.join(config_dir, "colorCorrection")
+    if not os.path.isdir(cc_dir):
+        issues.append(ConfigIssue("colorCorrection", "", "ERROR",
+                                  f"color correction config directory is missing: {cc_dir}"))
+        return issues
+
+    common_path = os.path.join(cc_dir, "common.json")
+    common_raw = _load_json(common_path, issues)
+    param_info = _validate_cc_common(common_raw, issues) if common_raw is not None else {}
+
+    seen_node_types = {}
+    nodes = []
+    try:
+        filenames = sorted(os.listdir(cc_dir))
+    except Exception as exc:  # noqa: silent-fallback reported as a ConfigIssue
+        issues.append(ConfigIssue("colorCorrection", "", "ERROR",
+                                  f"failed to list color correction config directory: {exc}"))
+        return issues
+    for filename in filenames:
+        if not filename.endswith(".json") or filename == "common.json":
+            continue
+        raw = _load_json(os.path.join(cc_dir, filename), issues)
+        if raw is None:
+            continue
+        node = _validate_cc_node(filename, raw, param_info, issues)
+        if node is None:
+            continue
+        nodes.append(node)
+        node_type = node.get("node_type")
+        if isinstance(node_type, str) and node_type:
+            if node_type in seen_node_types:
+                issues.append(ConfigIssue(
+                    filename, "node_type", "ERROR",
+                    f"duplicate node_type '{node_type}' "
+                    f"(already defined in {seen_node_types[node_type]})"))
+            else:
+                seen_node_types[node_type] = filename
+
+    by_renderer = {}
+    for node in nodes:
+        renderer = node.get("renderer")
+        if isinstance(renderer, str) and renderer:
+            by_renderer.setdefault(renderer, []).append(node)
+    for renderer in sorted(by_renderer):
+        group = by_renderer[renderer]
+        defaults = [node for node in group if node.get("default_target") is True]
+        if not defaults:
+            issues.append(ConfigIssue(
+                group[0]["filename"], "default_target", "ERROR",
+                f"renderer '{renderer}' has no default_target node"))
+        elif len(defaults) > 1:
+            names = ", ".join(node["filename"] for node in defaults)
+            for node in defaults:
+                issues.append(ConfigIssue(
+                    node["filename"], "default_target", "ERROR",
+                    f"renderer '{renderer}' has multiple default_target nodes: {names}"))
+    return issues
 
 
 # --------------------------------------------------------------------------- #
@@ -480,16 +1035,30 @@ def validate_cross_references(config_dir=None, issues=None):
             if isinstance(material, dict) and isinstance(material.get("renderer"), str):
                 material_renderers.add(material["renderer"])
 
-    for config_filename in ("bumpNormal.json", "colorCorrection.json"):
-        raw = _load_json(os.path.join(config_dir, config_filename), issues)
-        if not isinstance(raw, dict):
-            continue
-        for renderer in raw:
+    bump_raw = _load_json(os.path.join(config_dir, "bumpNormal.json"), issues)
+    if isinstance(bump_raw, dict):
+        for renderer in bump_raw:
             if renderer == "common" or renderer == "maya":
                 continue
             if material_renderers and renderer not in material_renderers:
                 issues.append(ConfigIssue(
-                    config_filename, renderer, "ERROR",
+                    "bumpNormal.json", renderer, "ERROR",
+                    f"renderer '{renderer}' has no material config"))
+
+    cc_dir = os.path.join(config_dir, "colorCorrection")
+    if os.path.isdir(cc_dir):
+        for filename in sorted(os.listdir(cc_dir)):
+            if not filename.endswith(".json") or filename == "common.json":
+                continue
+            raw = _load_json(os.path.join(cc_dir, filename), issues)
+            if not isinstance(raw, dict):
+                continue
+            renderer = raw.get("renderer")
+            if not isinstance(renderer, str) or renderer == "maya":
+                continue
+            if material_renderers and renderer not in material_renderers:
+                issues.append(ConfigIssue(
+                    filename, "renderer", "ERROR",
                     f"renderer '{renderer}' has no material config"))
 
     return issues

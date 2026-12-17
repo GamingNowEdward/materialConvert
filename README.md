@@ -31,6 +31,8 @@ On Windows, double-click `copy_launch.bat` to copy the command. Older buttons th
 - Batch convert PBR materials between Arnold / Redshift / V-Ray
 - Auto-detect material types, one-click convert all
 - Supports bump/normal nodes, color correction nodes, and displacement nodes
+- Cross-renderer conversion replaces upstream CC nodes in place, including intermediate chains at any depth and serial CC chains: it transfers the connected input or constant RGB (verified by readback), redirects every downstream signal plug (source material, unselected shared consumers, intermediate nodes, and exact outputs such as `outAlpha`/components) to the target CC, disconnects the replaced old links, and keeps the old node. Intermediate nodes stay in place; no clones or CC compensation nodes are created. Same-renderer conversion reuses the existing CC chain unchanged. See [CC conversion](docs/CONVERSION_SPEC.md#cc).
+- **Save the scene before converting:** in-place CC replacement changes the original network and can affect unselected materials that share a CC. CC parameters keep the existing mode/encoding limits, readback checks, and WARN issues. A source CC shared across a batch is converted once and reused. Batch conversion is one Undo step; a failed material rolls back its CC rewiring and reports rollback failures, while earlier successful materials stay converted.
 - Preserves roughness semantics: source channels stored as glossiness (e.g. V-Ray `reflectionGlossiness`) are inverted automatically
 - Preserves normal-space semantics: object-space normal maps keep their space on targets that expose a switch, and unsupported targets are reported instead of silently downgraded
 - Transactional shading-engine commit: a failed SG connection rolls the touched SGs back to their previous wiring and reports it
@@ -152,7 +154,7 @@ Single letters (`d`/`b`/`s`/`g`…) have no built-in table because their meaning
 
 - Global structured log viewer with level, source, and text filters
 - Opening the log leaves the Maya selection unchanged. To select the nodes involved in a particular finding, right-click its log entry and choose **Select Node**.
-- Config Validation controls for checking all JSON config spelling against actual Maya node types (materials / `bumpNormal.json` / `colorCorrection.json`)
+- Config Validation controls for checking all JSON config spelling against actual Maya node types (materials / `bumpNormal.json` / `colorCorrection/`)
 - Creates temporary nodes to check `node_type` and every mapped attribute (incl. prerequisites, invert and displacement), then cleans up
 - Renderers without an installed plugin are auto-loaded when possible, otherwise skipped entirely (never misreported as spelling errors)
 
@@ -165,7 +167,7 @@ Source material → [Source JSON config] → Universal format → [Target JSON c
 
 ### Key Design Principles
 - **Config-driven**: All renderer mappings defined in JSON files, zero hardcoded attribute names in Python code
-- **Config-driven CC types**: Color-correction node detection reads the node types defined in `config/colorCorrection.json`; adding a configured CC type requires no Python type-list update
+- **Config-driven CC types**: Color-correction node detection reads the node types defined in `config/colorCorrection/`; adding a configured CC type requires no Python type-list update
 - **Easy extension**: Adding new renderer support = add JSON file in `config/material/`, no code changes needed
 - **Modular converters**: 4 independent modules handle attribute transfer, bump/normal, color correction, and displacement
 - **Domain-layered core**: `material_convert.core` is split into `config`, `scene`, `texture`, `conversion`, `builder`, and `colorspace` subpackages; one-way dependencies, relative internal imports and offline-safe pure modules are enforced by `tests/test_core_architecture.py`
@@ -191,7 +193,12 @@ materialConvert/
 │   │   └── VRayMtl.json
 │   ├── builder_naming.json               # Material Builder naming conventions
 │   ├── bumpNormal.json                   # Bump/normal node mappings
-│   ├── colorCorrection.json              # Color correction node mappings
+│   ├── colorCorrection/                  # Color correction node mappings
+│   │   ├── aiColorCorrect.json
+│   │   ├── colorCorrect.json
+│   │   ├── common.json
+│   │   ├── RedshiftColorCorrection.json
+│   │   └── VRayColorCorrection.json
 │   ├── colorSpace.json                   # Color space auto-match rules
 │   └── texture_channels.json             # Batch Builder filename-to-channel rules
 ├── docs/                                 # Documentation
@@ -222,6 +229,7 @@ materialConvert/
 │   │   │   └── resolver.py               # Role -> actual Maya colorspace resolver
 │   │   ├── config/                       # Configuration domain
 │   │   │   ├── __init__.py
+│   │   │   ├── cc_encoding.py            # CC encoding table shared by schema and loader
 │   │   │   ├── loader.py                 # JSON config parser
 │   │   │   ├── schema.py                 # Offline JSON structure validation (pure Python)
 │   │   │   └── validator.py              # JSON config validation (Log tab)
@@ -231,6 +239,8 @@ materialConvert/
 │   │   │   ├── bump.py                   # Bump/normal conversion
 │   │   │   ├── bump_reader.py            # Shared bump and normal network inspection
 │   │   │   ├── cc.py                     # Color correction conversion
+│   │   │   ├── cc_mapping.py             # Pure-Python CC mapping and target-mode selection
+│   │   │   ├── cc_parameters.py          # Pure-Python CC parameter contract and read states
 │   │   │   ├── converter.py              # MaterialConverter dispatcher
 │   │   │   ├── displacement.py           # Displacement conversion
 │   │   │   ├── results.py                # ConversionResult / TransferOutcome models

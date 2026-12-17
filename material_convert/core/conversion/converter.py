@@ -54,13 +54,53 @@ class MaterialConverter:
             self._convert_depth -= 1
 
     def _convert_impl(self, source_mat, target_node_type):
-        self.cc_converter.reset()
+        if self._in_batch:
+            self.cc_converter.begin_material()
+        else:
+            self.cc_converter.reset()
         if not self._in_batch:
             # A standalone conversion starts a new scene-query scope; during a
             # batch the index is shared across materials (see convert_all).
             self.bump_converter.reset_index()
+        self.cc_converter.begin_transaction()
         result = ConversionResult(material=source_mat)
+        try:
+            self._convert_material(source_mat, target_node_type, result)
+        except Exception as exc:
+            self.logger.error(f"Conversion failed for {source_mat}: {exc}")
+            self._rollback_cc_edges(result, source_mat)
+            raise
+        if result.converted:
+            self.cc_converter.commit_transaction()
+        else:
+            self._rollback_cc_edges(result, source_mat)
+        return result
 
+    def _rollback_cc_edges(self, result, source_mat):
+        had_changes = self.cc_converter.has_transaction_changes()
+        try:
+            failures = self.cc_converter.rollback_transaction()
+        except Exception as exc:
+            message = f"CC edge rollback failed for {source_mat}: {exc}"
+            self.logger.error(message, nodes=(source_mat,))
+            failures = [message]
+        if failures:
+            result.restored = False
+            result.rollback_failures.extend(failures)
+            self.logger.error(
+                f"Failed to rollback CC edges for {source_mat}: "
+                f"{'; '.join(failures)}",
+                nodes=(source_mat,),
+            )
+            if result.reason:
+                result.reason = f"{result.reason}; CC edge rollback failed"
+            else:
+                result.reason = "CC edge rollback failed"
+        elif had_changes and not result.sg_failures:
+            result.restored = True
+        return failures
+
+    def _convert_material(self, source_mat, target_node_type, result):
         with self.logger.scope(source=_SOURCE, material=source_mat, target=target_node_type):
             try:
                 source_node_type = node_utils.identify_node_type(source_mat, logger=self.logger)
@@ -148,7 +188,8 @@ class MaterialConverter:
                     cc_cache = {}
                     bump_outcome = self.bump_converter.reuse_existing(source_mat, new_mat, source_renderer)
                 else:
-                    cc_cache = self.cc_converter.collect_chains(attr_info)
+                    cc_cache = self.cc_converter.collect_chains(
+                        attr_info, target_renderer=target_renderer)
                     bump_outcome = self.bump_converter.convert(source_mat, new_mat, source_renderer, target_renderer)
 
                 # Limitations (e.g. an object-space normal on a target without a
@@ -507,6 +548,7 @@ class MaterialConverter:
         self._in_batch = True
         self._limit_notices.clear()
         self.bump_converter.reset_index()
+        self.cc_converter.begin_batch()
         try:
             cmds.undoInfo(openChunk=True)
         except Exception as exc:
@@ -524,6 +566,7 @@ class MaterialConverter:
                         self.logger.warn(f"Progress callback failed after {index}/{total}: {exc}", source=_SOURCE)
         finally:
             self._in_batch = False
+            self.cc_converter.end_batch()
             self.bump_converter.reset_index()
             try:
                 cmds.undoInfo(closeChunk=True)

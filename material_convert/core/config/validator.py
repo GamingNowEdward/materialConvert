@@ -1,4 +1,5 @@
 import json
+import math
 import os
 from dataclasses import dataclass
 
@@ -31,7 +32,6 @@ class ConfigValidator:
         self._plugin_cache = {}
         self.log = logger or get_logger()
         self._bn_raw = None
-        self._cc_raw = None
 
     def _reset(self):
         self._results = []
@@ -369,66 +369,174 @@ class ConfigValidator:
                 return cfg.node_type
         return ""
 
+    def _cc_attr_exists(self, node, node_type, attr, scope, path):
+        try:
+            exists = bool(self.cmds.attributeQuery(attr, node=node, exists=True))
+        except Exception as exc:  # noqa: silent-fallback reported via _add
+            self._add(Level.ERROR, scope,
+                      f"{path}: attributeQuery failed for '{attr}' on '{node_type}': {exc}",
+                      nodes=(node,))
+            return False
+        if not exists:
+            self._add(Level.ERROR, scope,
+                      f"{path}: attribute '{attr}' NOT FOUND on '{node_type}'",
+                      nodes=(node,))
+            return False
+        self._add(Level.OK, scope, f"{path}: attribute '{attr}' found on '{node_type}'",
+                  nodes=(node,))
+        return True
+
+    def _cc_attr_type(self, node, node_type, attr, scope, path):
+        try:
+            attr_type = self.cmds.attributeQuery(attr, node=node, attributeType=True)
+        except Exception as exc:  # noqa: silent-fallback reported via _add
+            self._add(Level.ERROR, scope,
+                      f"{path}: failed to query attribute type for '{attr}' "
+                      f"on '{node_type}': {exc}", nodes=(node,))
+            return None
+        if not isinstance(attr_type, str) or not attr_type:
+            self._add(Level.ERROR, scope,
+                      f"{path}: attribute type for '{attr}' on '{node_type}' is unavailable",
+                      nodes=(node,))
+            return None
+        return attr_type
+
+    def _cc_attr_bound(self, node, attr, bound):
+        try:
+            value = self.cmds.attributeQuery(attr, node=node, **{bound: True})
+        except Exception as exc:  # noqa: silent-fallback query fails when no hard bound exists
+            return None
+        if isinstance(value, (list, tuple)):
+            if not value:
+                return None
+            value = value[0]
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        return None
+
+    def _cc_enum_count(self, node, attr):
+        try:
+            enum_values = self.cmds.attributeQuery(attr, node=node, listEnum=True)
+        except Exception as exc:
+            self.log.debug(f"listEnum failed for {attr}: {exc}",
+                           source="ConfigValidator", nodes=(node,))
+            return None
+        if isinstance(enum_values, (list, tuple)):
+            names = []
+            for item in enum_values:
+                if isinstance(item, str):
+                    names.extend(part for part in item.split(":") if part != "")
+            return len(names) if names else None
+        if isinstance(enum_values, str):
+            names = [part for part in enum_values.split(":") if part != ""]
+            return len(names) if names else None
+        return None
+
+    def _validate_cc_condition(self, node, node_type, condition, scope, path):
+        attr = condition.attribute
+        attr_path = f"{path}.attribute"
+        if not self._cc_attr_exists(node, node_type, attr, scope, attr_path):
+            return
+        attr_type = self._cc_attr_type(node, node_type, attr, scope, attr_path)
+        if not attr_type:
+            return
+        value = condition.value
+        if attr_type == "bool":
+            valid = isinstance(value, bool)
+            if not valid and isinstance(value, (int, float)) and not isinstance(value, bool):
+                valid = float(value) in (0.0, 1.0)
+            if not valid:
+                self._add(Level.ERROR, scope,
+                          f"{path}.value: value {value!r} is invalid for boolean "
+                          f"attribute '{attr}'", nodes=(node,))
+        elif attr_type == "enum":
+            count = self._cc_enum_count(node, attr)
+            valid = (isinstance(value, (int, float)) and not isinstance(value, bool)
+                     and float(value).is_integer())
+            if valid and count is not None:
+                valid = 0 <= int(value) < count
+            if not valid:
+                self._add(Level.ERROR, scope,
+                          f"{path}.value: value {value!r} is invalid for enum "
+                          f"attribute '{attr}'", nodes=(node,))
+        elif attr_type in ("long", "short", "byte", "int"):
+            valid = (isinstance(value, (int, float)) and not isinstance(value, bool)
+                     and float(value).is_integer())
+            if not valid:
+                self._add(Level.ERROR, scope,
+                          f"{path}.value: value {value!r} is invalid for integer "
+                          f"attribute '{attr}'", nodes=(node,))
+        elif attr_type in ("float", "double"):
+            if not (isinstance(value, (int, float)) and not isinstance(value, bool)
+                    and math.isfinite(float(value))):
+                self._add(Level.ERROR, scope,
+                          f"{path}.value: value {value!r} is invalid for numeric "
+                          f"attribute '{attr}'", nodes=(node,))
+        else:
+            self._add(Level.ERROR, scope,
+                      f"{path}.value: attribute '{attr}' has unsupported condition type "
+                      f"'{attr_type}'", nodes=(node,))
+
+    def _validate_cc_attribute(self, node, node_type, attr, declared_type,
+                               attr_range, scope, path):
+        attr_path = f"{path}.attribute"
+        if not self._cc_attr_exists(node, node_type, attr, scope, attr_path):
+            return
+        attr_type = self._cc_attr_type(node, node_type, attr, scope, attr_path)
+        if attr_type:
+            expected = ("float3", "double3") if declared_type == "rgb" else ("float", "double")
+            if attr_type not in expected:
+                self._add(Level.ERROR, scope,
+                          f"{path}.type: attribute '{attr}' on '{node_type}' has type "
+                          f"'{attr_type}', expected '{declared_type}'", nodes=(node,))
+        if attr_range is None:
+            return
+        declared_min, declared_max = attr_range
+        hard_min = self._cc_attr_bound(node, attr, "min")
+        hard_max = self._cc_attr_bound(node, attr, "max")
+        tolerance = 1e-6
+        if (declared_min is not None and hard_min is not None
+                and declared_min < hard_min - tolerance):
+            self._add(Level.ERROR, scope,
+                      f"{path}.range: minimum {declared_min!r} is below hard minimum "
+                      f"{hard_min!r} of '{attr}'", nodes=(node,))
+        if (declared_max is not None and hard_max is not None
+                and declared_max > hard_max + tolerance):
+            self._add(Level.ERROR, scope,
+                      f"{path}.range: maximum {declared_max!r} exceeds hard maximum "
+                      f"{hard_max!r} of '{attr}'", nodes=(node,))
+
+    def _validate_cc_mapping(self, node, node_type, mapping, scope, path):
+        self._validate_cc_attribute(
+            node, node_type, mapping.attribute, mapping.type,
+            mapping.range, scope, path)
+        for k, derived in enumerate(mapping.derived):
+            self._validate_cc_attribute(
+                node, node_type, derived.attribute, derived.type,
+                derived.range, scope, f"{path}.derived[{k}]")
+
     def validate_color_correction(self):
-        for renderer in sorted(self.loader.get_all_cc_configs()):
-            cc = self.loader.get_color_correction_config(renderer)
-            scope = f"colorCorrection/{renderer}"
-            plugin = self._plugin_for_renderer(renderer)
-            if self._check_plugin(plugin, scope) == "skip":
+        for node_type in sorted(self.loader.get_all_cc_configs()):
+            config = self.loader.get_cc_config_by_node_type(node_type)
+            scope = f"colorCorrection/{node_type}"
+            if self._check_plugin(config.plugin, scope) == "skip":
                 continue
 
-            if not cc.node_type:
-                self._add(Level.ERROR, scope, "missing cc node_type")
-                continue
-
-            node = self._create_temp(cc.node_type, "utility", scope)
+            node = self._create_temp(config.node_type, "utility", scope)
             if not node:
                 continue
 
-            raw = self._cc_raw or self._read_raw("colorCorrection.json")
-            self._cc_raw = raw
-            renderer_data = raw.get(renderer, {}) if isinstance(raw.get(renderer, {}), dict) else {}
-            material_data = renderer_data.get("material", {}) if isinstance(renderer_data.get("material", {}), dict) else {}
+            for field, attr in (("input", config.input), ("output", config.output)):
+                if attr:
+                    self._cc_attr_exists(node, config.node_type, attr, scope, field)
 
-            def material_defined(field):
-                return field in material_data
-
-            for label, attr in (("output", cc.output),
-                                ("input", cc.input)):
-                if not attr:
-                    continue
-                if not material_defined(label):
-                    self._add(Level.SKIP, scope,
-                              f"{label} uses common default, skipped")
-                    continue
-                self._check_attr(node, cc.node_type, attr, scope,
-                                 f"{label} -> '{attr}'")
-
-            base_data = renderer_data.get("base", {}) if isinstance(renderer_data.get("base", {}), dict) else {}
-            color_data = renderer_data.get("color", {}) if isinstance(renderer_data.get("color", {}), dict) else {}
-
-            def section_defined(section_data, field):
-                return field in section_data
-
-            for label, attr in (("gamma", cc.gamma), ("contrast", cc.contrast),
-                                ("gain", cc.gain)):
-                if not attr:
-                    self._add(Level.SKIP, scope, f"{label}: empty, skipped")
-                    continue
-                if not section_defined(base_data, label):
-                    self._add(Level.SKIP, scope,
-                              f"{label} uses common default, skipped")
-                    continue
-                self._check_attr(node, cc.node_type, attr, scope,
-                                 f"{label} -> '{attr}'")
-
-            for label, attr in (("hue", cc.hue), ("saturation", cc.saturation)):
-                if not attr:
-                    self._add(Level.SKIP, scope, f"{label}: empty, skipped")
-                    continue
-                if not section_defined(color_data, label):
-                    self._add(Level.SKIP, scope,
-                              f"{label} uses common default, skipped")
-                    continue
-                self._check_attr(node, cc.node_type, attr, scope,
-                                 f"{label} -> '{attr}'")
+            for i, mode in enumerate(config.modes):
+                mode_path = f"modes[{i}]"
+                for j, condition in enumerate(mode.when):
+                    self._validate_cc_condition(
+                        node, config.node_type, condition, scope,
+                        f"{mode_path}.when[{j}]")
+                for j, mapping in enumerate(mode.params):
+                    self._validate_cc_mapping(
+                        node, config.node_type, mapping, scope,
+                        f"{mode_path}.params[{j}]")

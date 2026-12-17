@@ -31,6 +31,8 @@ Windows 用户也可双击 `copy_launch.bat` 复制命令。旧版先将项目�
 - 在 Arnold / Redshift / V-Ray 间批量转换 PBR 材质
 - 自动识别材质类型，一键全部转换
 - 支持 bump/normal 节点、颜色校正节点、置换节点的连带转换
+- 跨渲染器转换会原地替换上游 CC（含任意深度的中间链与串联 CC）：转移已连接输入或常量 RGB（回读验证），将源 CC 的全部下游信号插槽重定向到目标 CC（源材质、未选中的共享材质、中间节点及 `outAlpha`/分量等精确输出），断开被替换的旧连接并保留旧节点。中间节点留在原位；不复制节点，也不插入 CC 补偿/辅助节点。同渲染器转换直接复用既有 CC 链。见[颜色校正转换](CONVERSION_SPEC_zh.md#cc)。
+- **转换前请先保存场景**：原地 CC 替换会改写原网络，并可能影响共享该 CC 的未选中材质。CC 参数保留现有模式/编码限制、回读检查与 WARN issues。同一批次内共享源 CC 只转换一次并复用；整批转换是一个 Undo 步骤，失败材质会回滚其 CC 接线并上报回滚失败，之前成功的材质保持不变。
 - 保留粗糙度语义：源材质以 glossiness 存储的通道（如 V-Ray `reflectionGlossiness`）自动反转
 - 保留法线空间语义：object-space 法线在带空间开关的目标上保持 object，目标不支持时显式上报而不静默降级
 - SG 接线事务化：任一 SG 接线失败会回滚已改写的 SG 并在结果中断言恢复情况
@@ -151,7 +153,7 @@ concrete-45_s050-g025.jpg   -> 需要同时处理 s050 和 g025
 
 - 全局结构化日志查看器，支持按级别、来源和文本过滤
 - 打开日志不会改变 Maya 中的选择。要定位某个问题涉及的节点，右键点击对应日志，选择 **Select Node**。
-- 面板顶部提供 Config Validation，可在 Maya 中校验全部 JSON 配置的拼写（材质 / `bumpNormal.json` / `colorCorrection.json`）
+- 面板顶部提供 Config Validation，可在 Maya 中校验全部 JSON 配置的拼写（材质 / `bumpNormal.json` / `colorCorrection/`）
 - 创建临时节点校验 `node_type` 与每个映射属性（含 prerequisites、invert 与 displacement），结束后自动清理
 - 未安装插件的渲染器尽可能自动加载，加载失败则整组跳过（绝不误报为拼写错误）
 
@@ -164,7 +166,7 @@ concrete-45_s050-g025.jpg   -> 需要同时处理 s050 和 g025
 
 ### 核心设计原则
 - **配置驱动**：所有渲染器映射定义在 JSON 文件中，Python 代码中零硬编码属性名
-- **CC 节点类型配置驱动**：颜色校正节点识别直接读取 `config/colorCorrection.json` 定义的节点类型；新增已配置的 CC 节点类型无需维护 Python 类型列表
+- **CC 节点类型配置驱动**：颜色校正节点识别直接读取 `config/colorCorrection/` 定义的节点类型；新增已配置的 CC 节点类型无需维护 Python 类型列表
 - **易于扩展**：新增渲染器支持 = 在 `config/material/` 添加 JSON 文件，无需改代码
 - **模块化转换器**：4 个独立模块分别处理属性传递、凹凸/法线、颜色校正、置换
 - **按域分层的 core**：`material_convert.core` 拆分为 `config`、`scene`、`texture`、`conversion`、`builder`、`colorspace` 子包；单向依赖、内部相对导入与可离线导入的纯模块由 `tests/test_core_architecture.py` 守护
@@ -190,7 +192,12 @@ materialConvert/
 │   │   └── VRayMtl.json
 │   ├── builder_naming.json               # Material Builder 命名约定
 │   ├── bumpNormal.json                   # 凹凸/法线节点映射（input/output 统一 schema）
-│   ├── colorCorrection.json              # 颜色校正节点映射
+│   ├── colorCorrection/                  # 颜色校正节点映射
+│   │   ├── aiColorCorrect.json
+│   │   ├── colorCorrect.json
+│   │   ├── common.json
+│   │   ├── RedshiftColorCorrection.json
+│   │   └── VRayColorCorrection.json
 │   ├── colorSpace.json                   # 色彩空间自动匹配规则
 │   └── texture_channels.json             # Batch Builder 文件名→通道规则
 ├── docs/                                 # 文档
@@ -221,6 +228,7 @@ materialConvert/
 │   │   │   └── resolver.py               # role → 实际 Maya colorspace 解析
 │   │   ├── config/                       # 配置域
 │   │   │   ├── __init__.py
+│   │   │   ├── cc_encoding.py            # schema 与 loader 共用的 CC 编码类型表
 │   │   │   ├── loader.py                 # JSON 配置解析
 │   │   │   ├── schema.py                 # 离线 JSON 结构校验（纯 Python）
 │   │   │   └── validator.py              # JSON 配置校验（Log 标签页）
@@ -230,6 +238,8 @@ materialConvert/
 │   │   │   ├── bump.py                   # 凹凸/法线转换
 │   │   │   ├── bump_reader.py            # 凹凸和法线网络读取
 │   │   │   ├── cc.py                     # 颜色校正转换
+│   │   │   ├── cc_mapping.py             # CC 映射与目标模式选择（纯 Python）
+│   │   │   ├── cc_parameters.py          # CC 通用参数契约与读取状态（纯 Python）
 │   │   │   ├── converter.py              # MaterialConverter 调度器
 │   │   │   ├── displacement.py           # 置换转换
 │   │   │   ├── results.py                # ConversionResult / TransferOutcome 模型
@@ -289,6 +299,7 @@ materialConvert/
 - [CONVERSION_SPEC_zh.md](CONVERSION_SPEC_zh.md) — 转换规格说明（中文）
 - [CONFIG_GUIDE.md](CONFIG_GUIDE.md) — 渲染器 JSON 配置编写指南（英文）
 - [CONFIG_GUIDE_zh.md](CONFIG_GUIDE_zh.md) — 渲染器 JSON 配置编写指南（中文）
+- 颜色校正转换说明 — [简体中文](CONVERSION_SPEC_zh.md#cc)
 - 更新日志 — [简体中文](CHANGELOG_zh.md) · [English](CHANGELOG.md)
 - KitBash3D Storefronts 材质转换测试报告 — [简体中文](TEST_REPORT_KB3D_zh.md) · [English](TEST_REPORT_KB3D.md)
 

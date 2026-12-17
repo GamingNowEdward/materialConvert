@@ -1,0 +1,59 @@
+{
+  "node_type": "VRayColorCorrection",
+  "renderer": "vray",
+  "plugin": "vrayformaya",
+  "default_target": true,
+  "input": "texture_map",
+  "output": "outColor",
+  "target_modes": ["advanced_gain", "standard"],
+  "modes": [
+    {
+      "id": "standard",
+      "when": [{"attribute": "lightness_mode", "value": 0}],
+      "params": [
+        {"parameter": "offset", "attribute": "brightness", "encoding": "broadcast_float", "range": [-1.0, 1.0]},
+        {"parameter": "contrast", "attribute": "contrast", "encoding": "identity_float", "algorithm": "linear", "fixed_pivot": 0.5, "range": [0.0, 2.0]},
+        {"parameter": "saturation", "attribute": "saturation", "encoding": "plus_one_float", "algorithm": "midpoint_scale", "range": [-1.0, 1.0]},
+        {"parameter": "hue", "attribute": "hue_shift", "encoding": "hue_degrees", "period": 360.0, "center": 0.0, "range": [-180.0, 180.0], "algorithm": "hsv_rotation"}
+      ]
+    },
+    {
+      "id": "advanced_gain",
+      "when": [
+        {"attribute": "lightness_mode", "value": 1},
+        {"attribute": "adv_exposure_mode", "value": 0}
+      ],
+      "params": [
+        {"parameter": "gain", "attribute": "adv_brightness", "encoding": "broadcast_float", "range": [-10.0, 10.0]},
+        {"parameter": "offset", "attribute": "adv_offset", "encoding": "broadcast_float", "range": [-2.0, 2.0]},
+        {"parameter": "contrast", "attribute": "adv_contrast", "encoding": "identity_float", "algorithm": "power", "range": [0.01, null], "writable": false},
+        {"parameter": "gamma", "attribute": "adv_contrast", "encoding": "identity_float", "range": [0.01, null], "target_only": true, "accepts": {"values": [1.5, 2.0], "requires": {"gain": [1.0, 1.25, 2.0], "offset": [0.0]}}, "derived": [{"attribute": "adv_base", "encoding": "constant", "value": 1.0, "range": [0.01, null]}, {"attribute": "adv_brightness", "encoding": "power", "parameter": "gain", "range": [-10.0, 10.0]}]},
+        {"parameter": "saturation", "attribute": "saturation", "encoding": "plus_one_float", "algorithm": "unknown", "range": [-1.0, 1.0], "writable": false},
+        {"parameter": "hue", "attribute": "hue_shift", "encoding": "hue_degrees", "period": 360.0, "center": 0.0, "range": [-180.0, 180.0], "algorithm": "hsv_rotation", "writable": false}
+      ]
+    },
+    {
+      "id": "advanced_fstops",
+      "when": [
+        {"attribute": "lightness_mode", "value": 1},
+        {"attribute": "adv_exposure_mode", "value": 1}
+      ],
+      "params": [
+        {"parameter": "gain", "attribute": "adv_brightness", "encoding": "pow2_stops", "range": [-10.0, 10.0]},
+        {"parameter": "offset", "attribute": "adv_offset", "encoding": "broadcast_float", "range": [-2.0, 2.0]},
+        {"parameter": "contrast", "attribute": "adv_contrast", "encoding": "identity_float", "algorithm": "power", "range": [0.01, null], "writable": false},
+        {"parameter": "saturation", "attribute": "saturation", "encoding": "plus_one_float", "algorithm": "unknown", "range": [-1.0, 1.0], "writable": false},
+        {"parameter": "hue", "attribute": "hue_shift", "encoding": "hue_degrees", "period": 360.0, "center": 0.0, "range": [-180.0, 180.0], "algorithm": "hsv_rotation", "writable": false}
+      ]
+    },
+    {
+      "id": "advanced_printer",
+      "when": [
+        {"attribute": "lightness_mode", "value": 1},
+        {"attribute": "adv_exposure_mode", "value": 2}
+      ],
+      "unsupported_reason": "Printer Lights mode is unsupported",
+      "params": []
+    }
+  ]
+}

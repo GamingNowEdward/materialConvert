@@ -1,0 +1,39 @@
+{
+  "node_type": "RedshiftColorCorrection",
+  "renderer": "redshift",
+  "plugin": "redshift4maya",
+  "default_target": true,
+  "input": "input",
+  "output": "outColor",
+  "target_modes": ["default"],
+  "modes": [
+    {
+      "id": "default",
+      "when": [
+        {"attribute": "xsiMode", "value": false},
+        {"attribute": "updatedMode", "value": false}
+      ],
+      "params": [
+        {"parameter": "gain", "attribute": "level", "encoding": "broadcast_float"},
+        {"parameter": "gamma", "attribute": "gamma", "encoding": "identity_float", "range": [0.0, 100.0], "writable": false},
+        {"parameter": "contrast", "attribute": "contrast", "encoding": "scale2_float", "algorithm": "linear", "fixed_pivot": 0.5, "range": [0.0, 1.0], "writable": false},
+        {"parameter": "saturation", "attribute": "saturation", "encoding": "identity_float", "algorithm": "hsv_scale", "range": [0.0, 65536.0], "writable": false},
+        {"parameter": "hue", "attribute": "hue", "encoding": "hue_degrees", "period": 360.0, "center": 0.0, "range": [0.0, 360.0], "algorithm": "hsv_rotation", "writable": false}
+      ]
+    },
+    {
+      "id": "updated",
+      "when": [
+        {"attribute": "xsiMode", "value": false},
+        {"attribute": "updatedMode", "value": true}
+      ],
+      "params": [
+        {"parameter": "gain", "attribute": "level", "encoding": "broadcast_float", "accepts": {"range": [0.0, null]}},
+        {"parameter": "gamma", "attribute": "gamma", "encoding": "identity_float", "range": [0.0, 100.0], "accepts": {"values": [1.5, 2.0], "requires": {"gain": [1.0, 1.25, 2.0]}}},
+        {"parameter": "contrast", "attribute": "contrast", "encoding": "scale2_float", "algorithm": "linear", "fixed_pivot": 0.5, "range": [0.0, 1.0], "writable": false},
+        {"parameter": "saturation", "attribute": "saturation", "encoding": "identity_float", "algorithm": "hsv_scale", "range": [0.0, 65536.0], "accepts": {"range": [0.0, 1.0]}},
+        {"parameter": "hue", "attribute": "hue", "encoding": "hue_degrees", "period": 360.0, "center": 0.0, "range": [0.0, 360.0], "algorithm": "hsv_rotation", "writable": false}
+      ]
+    }
+  ]
+}

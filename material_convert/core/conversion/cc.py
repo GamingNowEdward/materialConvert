@@ -2,6 +2,19 @@ import maya.cmds as cmds
 
 from ..logger import get_logger
 from ..scene.node_utils import RENDERER_SHORT
+from . import cc_mapping
+from .cc_parameters import (
+    CCConfigurationError,
+    CCEncodeError,
+    CCModeError,
+    CommonParameterValue,
+    RawObservation,
+    SwitchReading,
+    make_issue,
+    mapping_unavailable_reason,
+    raw_rgb,
+    values_close,
+)
 from .results import TransferOutcome
 
 _SOURCE = "CCConverter"
@@ -14,21 +27,222 @@ class CCConverter:
         self.utils = utils
         self.log = logger or get_logger()
         self._converted = {}
+        self._generated_targets = set()
         self._reported_issues = set()
+        self._source_entries = {}
+        self._transaction = None
 
     def reset(self):
         self.log.debug("CC conversion cache reset", source=_SOURCE)
         self._converted.clear()
+        self._generated_targets.clear()
         self._reported_issues.clear()
+        self._source_entries.clear()
+        self._transaction = None
 
-    def _record_issues(self, outcome, issues):
-        for issue in issues or ():
-            if not issue or issue in self._reported_issues:
+    def begin_batch(self):
+        self.reset()
+
+    def end_batch(self):
+        self.reset()
+
+    def begin_material(self):
+        """Clear per-material state while keeping the batch source cache."""
+        self._reported_issues.clear()
+        self._source_entries.clear()
+        self._transaction = None
+
+    def begin_transaction(self):
+        self._transaction = {"changes": [], "mappings": []}
+
+    def commit_transaction(self):
+        self._transaction = None
+
+    def has_transaction_changes(self):
+        return bool(self._transaction and self._transaction["changes"])
+
+    @staticmethod
+    def _node_from_plug(plug):
+        return (plug or "").split(".", 1)[0]
+
+    @staticmethod
+    def _attr_from_plug(plug):
+        parts = (plug or "").split(".", 1)
+        return parts[1] if len(parts) == 2 else ""
+
+    def _remap_plug(self, plug, mapping):
+        if not plug:
+            return plug
+        holder = self._node_from_plug(plug)
+        replacement = mapping.get(holder)
+        if not replacement:
+            return plug
+        return f"{replacement}.{self._attr_from_plug(plug)}"
+
+    def _connect_edge(self, src, dst):
+        try:
+            return bool(
+                self.utils.smart_connect(src, dst, logger=self.log))
+        except Exception as exc:
+            self.log.error(
+                f"Failed to connect CC edge {src} -> {dst}: {exc}",
+                source=_SOURCE,
+                nodes=(self._node_from_plug(src), self._node_from_plug(dst)),
+            )
+            return False
+
+    def _connect_cc_edge(self, src, dst):
+        try:
+            cmds.connectAttr(src, dst, force=True)
+            return True
+        except Exception as exc:
+            self.log.error(
+                f"Failed to connect CC edge {src} -> {dst}: {exc}",
+                source=_SOURCE,
+                nodes=(self._node_from_plug(src), self._node_from_plug(dst)),
+            )
+            return False
+
+    def _disconnect_edge(self, src, dst):
+        """Disconnect one edge, returning ``(ok, actually_changed)``."""
+        try:
+            cmds.disconnectAttr(src, dst)
+            return True, True
+        except Exception as exc:
+            self.log.error(
+                f"Failed to disconnect CC edge {src} -> {dst}: {exc}",
+                source=_SOURCE,
+                nodes=(self._node_from_plug(src), self._node_from_plug(dst)),
+            )
+            return False, False
+
+    def rollback_transaction(self):
+        transaction = self._transaction
+        self._transaction = None
+        if transaction is None:
+            return []
+        failures = []
+        for change in reversed(transaction["changes"]):
+            kind = change.get("kind")
+            if kind == "redirect":
+                dst = change["dst"]
+                old_src = change["old_src"]
+                if not self._connect_cc_edge(old_src, dst):
+                    message = (
+                        f"failed to restore CC edge {old_src} -> {dst} "
+                        f"while rolling back")
+                    failures.append(message)
+            elif kind == "disconnect_input":
+                src = change["src"]
+                dst = change["dst"]
+                if not self._connect_cc_edge(src, dst):
+                    message = (
+                        f"failed to restore old CC input {src} -> {dst} "
+                        f"while rolling back")
+                    failures.append(message)
+        for source_node, target_node in reversed(transaction["mappings"]):
+            if self._converted.get(source_node) == target_node:
+                del self._converted[source_node]
+            self._generated_targets.discard(target_node)
+        if failures:
+            for failure in failures:
+                self.log.error(
+                    f"CC edge rollback failure: {failure}",
+                    source=_SOURCE,
+                    nodes=tuple(
+                        node for change in transaction["changes"]
+                        for node in (
+                            self._node_from_plug(change.get("src")
+                                                 or change.get("old_src")),
+                            self._node_from_plug(change.get("new_src")),
+                            self._node_from_plug(change.get("dst")),
+                        ) if node
+                    ),
+                )
+        elif transaction["changes"]:
+            self.log.info(
+                f"Rolled back {len(transaction['changes'])} CC edge change(s)",
+                source=_SOURCE,
+            )
+        return failures
+
+    def _record_issue(self, outcome, issue, target_renderer=None):
+        if issue is None:
+            return
+        if target_renderer is not None:
+            issue = issue.with_target(target_renderer)
+        key = issue.key()
+        if key in self._reported_issues:
+            if issue.critical:
+                outcome.ok = False
+                if issue.message not in outcome.critical:
+                    outcome.critical.append(issue.message)
+            return
+        self._reported_issues.add(key)
+        nodes = (issue.source_node,) if issue.source_node else ()
+        if issue.critical:
+            outcome.ok = False
+            outcome.critical.append(issue.message)
+            self.log.error(issue.message, source=_SOURCE, nodes=nodes)
+        else:
+            outcome.issues.append(issue.message)
+            self.log.warn(issue.message, source=_SOURCE, nodes=nodes)
+
+    def _query_node_type(self, node):
+        try:
+            return cmds.nodeType(node)
+        except Exception as exc:
+            self.log.warn(
+                f"Failed to identify node type for {node}: {exc}",
+                source=_SOURCE, nodes=(node,),
+            )
+            return None
+
+    def _discover_upstream_cc_nodes(self, start_node, target_renderer=None):
+        """Follow actual inputs too, since Maya history can omit utility branches."""
+        try:
+            history = cmds.listHistory(start_node, future=False, pdo=True) or []
+        except Exception as exc:
+            self.log.warn(f"Cannot read history of {start_node}: {exc}",
+                          source=_SOURCE, nodes=(start_node,))
+            history = []
+        pending = [start_node, *history]
+        visited = set()
+        discovered = []
+        for node in pending:
+            if not node or node in visited:
                 continue
-            self._reported_issues.add(issue)
-            outcome.issues.append(issue)
+            visited.add(node)
+            node_type = self._query_node_type(node)
+            config = (self.config.get_cc_config_by_node_type(node_type)
+                      if node_type else None)
+            if (config and node not in self._generated_targets
+                    and config.renderer != target_renderer):
+                discovered.append((node, config))
+            try:
+                inputs = cmds.listConnections(
+                    node, source=True, destination=False, plugs=True) or []
+            except Exception as exc:
+                self.log.warn(f"Cannot read inputs of {node}: {exc}",
+                              source=_SOURCE, nodes=(node,))
+                inputs = []
+            if not inputs and config and config.input:
+                input_dest = f"{node}.{config.input}"
+                try:
+                    inputs = cmds.listConnections(
+                        input_dest, source=True, destination=False,
+                        plugs=True) or []
+                except Exception as exc:
+                    self.log.warn(
+                        f"Cannot read CC input of {input_dest}: {exc}",
+                        source=_SOURCE, nodes=(node,),
+                    )
+                    inputs = []
+            pending.extend(self._node_from_plug(plug) for plug in inputs)
+        return discovered
 
-    def collect_chains(self, attr_info):
+    def collect_chains(self, attr_info, target_renderer=None):
+        self._source_entries.clear()
         cc_cache = {}
         for attr_name, data in attr_info.items():
             conn = data.get("connection")
@@ -37,140 +251,382 @@ class CCConverter:
             node = conn.get("node")
             if not node:
                 continue
+            plug = conn.get("plug")
+            holder = self._node_from_plug(plug) if plug else node
 
-            try:
-                cc_node_type = cmds.nodeType(node)
-            except Exception as exc:
-                self.log.warn(f"Failed to identify node type for {node}: {exc}", source=_SOURCE, nodes=(node,))
+            discovered = self._discover_upstream_cc_nodes(
+                node, target_renderer=target_renderer)
+            if not discovered:
                 continue
 
-            src_cc_renderer = self.config.identify_cc_renderer(cc_node_type)
-            if src_cc_renderer:
-                self.log.debug(f"{attr_name}: direct CC node {node} ({src_cc_renderer})", source=_SOURCE, nodes=(node,))
-                self._cache(cc_cache, attr_name, node, src_cc_renderer, conn)
-                continue
+            entries = []
+            for h_node, src_cc_config in discovered:
+                base = self._source_entries.get(h_node)
+                if base is None:
+                    entry_output = plug if holder == h_node else None
+                    base = self._build_source_entry(
+                        h_node, src_cc_config, entry_output)
+                    self._source_entries[h_node] = base
+                entry = dict(base)
+                entry["output_plug"] = plug
+                entry["attr_connection_plug"] = plug
+                entry["source_output_attr"] = (
+                    self._attr_from_plug(plug) if holder == h_node else None)
+                entry["cc_config"] = src_cc_config
+                entries.append(entry)
 
-            try:
-                history = cmds.listHistory(node, future=False, pdo=True) or []
-            except Exception as exc:
-                self.log.warn(f"Failed to query history for {node}: {exc}", source=_SOURCE, nodes=(node,))
-                continue
+            primary = next(
+                (entry for entry in entries
+                 if entry.get("cc_node") == holder),
+                entries[0],
+            )
+            attr_entry = dict(primary)
+            attr_entry["output_plug"] = plug
+            attr_entry["attr_connection_plug"] = plug
+            attr_entry["source_output_attr"] = (
+                self._attr_from_plug(plug) if holder == primary.get("cc_node")
+                else None)
+            attr_entry["cc_entries"] = entries
+            cc_cache[attr_name] = attr_entry
+            self.log.debug(
+                f"{attr_name}: found {len(entries)} upstream CC node(s) "
+                f"for {node}",
+                source=_SOURCE,
+                nodes=tuple(entry.get("cc_node") for entry in entries),
+            )
 
-            for h_name in history:
-                if h_name == node:
-                    continue
-                try:
-                    h_type = cmds.nodeType(h_name)
-                except Exception as exc:
-                    self.log.warn(f"Failed to identify history node {h_name}: {exc}", source=_SOURCE, nodes=(h_name,))
-                    continue
-                src_cc_renderer = self.config.identify_cc_renderer(h_type)
-                if src_cc_renderer:
-                    self.log.debug(
-                        f"{attr_name}: found CC node {h_name} in history of {node}",
-                        source=_SOURCE,
-                        nodes=(h_name, node),
-                    )
-                    self._cache(cc_cache, attr_name, h_name, src_cc_renderer, conn)
-                    break
-
-        self.log.info(f"CC chain collection found {len(cc_cache)} convertible chain(s)", source=_SOURCE)
+        self.log.info(
+            f"CC chain collection found {len(cc_cache)} convertible chain(s)",
+            source=_SOURCE,
+        )
         return cc_cache
 
-    def _cache(self, cc_cache, attr_name, h_node, src_cc_renderer, conn):
-        cc_config = self.config.get_color_correction_config(src_cc_renderer)
-        if not cc_config:
-            self.log.warn(f"No CC config for renderer {src_cc_renderer}", source=_SOURCE)
-            return
-
-        param_issues = []
+    def _read_raw_attribute(self, node, attr):
         try:
-            params, input_plug = self.utils.collect_cc_chain_params(
-                h_node, cc_config, logger=self.log, issues=param_issues)
-        except TypeError as exc:
-            if "unexpected keyword argument 'issues'" not in str(exc) or exc.__traceback__.tb_next:
-                raise
-            self.log.warn(
-                f"collect_cc_chain_params for {h_node} does not accept issues: {exc}",
-                source=_SOURCE, nodes=(h_node,),
-            )
-            params, input_plug = self.utils.collect_cc_chain_params(
-                h_node, cc_config, logger=self.log)
+            driven = self.utils.is_cc_attr_driven(node, attr)
+        except Exception as exc:  # noqa: silent-fallback converted to read state / _record_issue
+            return "read_failed", None, f"driver query failed: {exc}"
+        if driven:
+            return "driven", None, ""
+        try:
+            exists = self.utils.cc_attribute_exists(node, attr)
+        except Exception as exc:  # noqa: silent-fallback converted to read state / _record_issue
+            return "read_failed", None, f"existence query failed: {exc}"
+        if not exists:
+            return "missing", None, f"{node}.{attr} does not exist"
+        try:
+            raw = self.utils.read_cc_raw_attr(node, attr)
+        except Exception as exc:  # noqa: silent-fallback converted to read state / _record_issue
+            return "read_failed", None, f"getAttr failed: {exc}"
+        return "ok", raw, ""
 
-        output_plug = conn.get("plug")
-        # The material attribute may be driven by a non-default CC output slot
-        # (e.g. ``outAlpha`` for a scalar channel).  Remember it so the target
-        # chain is wired to the same slot instead of always using the configured
-        # one, which cannot connect to a float attribute.
+    def _read_switch(self, node, attr):
+        state, value, detail = self._read_raw_attribute(node, attr)
+        if state == "driven":
+            detail = "driver cannot be preserved on source mode switch"
+        return SwitchReading(attr, state=state, value=value, detail=detail)
+
+    def _read_parameter(self, node, attr):
+        state, raw, detail = self._read_raw_attribute(node, attr)
+        if state == "ok":
+            return RawObservation(attr, state="ok", raw=raw)
+        if state == "driven":
+            return RawObservation(
+                attr, state="driven", reason_code="driven",
+                detail="driver cannot be preserved on source parameter",
+            )
+        if state == "missing":
+            return RawObservation(
+                attr, state="missing", reason_code="missing_attribute",
+                detail=detail,
+            )
+        return RawObservation(
+            attr, state="read_failed", reason_code="read_failed",
+            detail=detail,
+        )
+
+    def _build_source_entry(self, h_node, cc_config, output_plug):
+        if not cc_config:
+            self.log.warn(f"No CC config for node {h_node}", source=_SOURCE)
+            return None
+
+        switch_readings = {
+            attr: self._read_switch(h_node, attr)
+            for attr in cc_mapping.switch_attributes(cc_config)
+        }
+        mode_selection = cc_mapping.select_source_mode(
+            cc_config, h_node, switch_readings)
+        mode, _mode_issues = mode_selection
+        raw_observations = {}
+        if mode is not None:
+            raw_observations = {
+                attr: self._read_parameter(h_node, attr)
+                for attr in cc_mapping.source_parameter_attributes(mode)
+            }
+        analysis = cc_mapping.evaluate_source(
+            cc_config, h_node, switch_readings, raw_observations,
+            mode_selection=mode_selection)
+
+        input_plug = None
+        input_value = None
+        input_issue = None
+        if cc_config.input:
+            try:
+                input_plug = self.utils.get_cc_input_plug(h_node, cc_config.input)
+            except Exception as exc:  # noqa: silent-fallback converted to structured CC issue
+                input_issue = make_issue(
+                    h_node, "input", "input_query_failed",
+                    detail=f"failed to query CC input {h_node}.{cc_config.input}: {exc}",
+                    attribute=cc_config.input, critical=True,
+                )
+            else:
+                if input_plug:
+                    self.log.debug(f"CC {h_node} input connection: {input_plug}",
+                                   source=_SOURCE, nodes=(h_node,))
+                else:
+                    try:
+                        raw = self.utils.read_cc_raw_attr(h_node, cc_config.input)
+                        input_value = raw_rgb(
+                            raw, f"{h_node}.{cc_config.input}")
+                    except Exception as exc:  # noqa: silent-fallback converted to structured CC issue
+                        input_issue = make_issue(
+                            h_node, "input", "input_read_failed",
+                            detail=f"failed to read constant CC input "
+                                   f"{h_node}.{cc_config.input}: {exc}",
+                            attribute=cc_config.input, critical=True,
+                        )
+
         source_output_attr = None
         if output_plug:
             holder, _, attr = output_plug.partition(".")
             if holder == h_node and attr:
                 source_output_attr = attr
 
-        cc_out_dests = self._list_cc_destinations(h_node, cc_config.output, source_output_attr)
-
-        cc_cache[attr_name] = {
+        return {
             "cc_node": h_node,
-            "cc_node_name": h_node,
-            "cc_out_dests": cc_out_dests,
-            "params": params,
-            "param_issues": param_issues,
+            "source_analysis": analysis,
             "input_plug": input_plug,
+            "input_value": input_value,
+            "input_issue": input_issue,
             "output_plug": output_plug,
             "source_output_attr": source_output_attr,
+            "cc_config": cc_config,
         }
 
-    def _list_cc_destinations(self, h_node, output_attr, source_output_attr):
-        """Downstream plugs of the CC.
+    def _cache(self, cc_cache, attr_name, h_node, cc_config, conn):
+        output_plug = conn.get("plug")
+        entry = self._build_source_entry(h_node, cc_config, output_plug)
+        if entry is not None:
+            cc_cache[attr_name] = entry
 
-        Covers both the configured output attribute and the slot the material
-        actually read: they can differ (``outColor`` vs ``outAlpha``), and the
-        real downstream lives on the latter for scalar channels.
-        """
-        attrs = []
-        for attr in (output_attr, source_output_attr):
-            if attr and attr not in attrs:
-                attrs.append(attr)
+    def _record_source_issues(self, outcome, analysis, target_renderer):
+        for issue in analysis.issues:
+            self._record_issue(outcome, issue, target_renderer=target_renderer)
 
-        dests = []
-        for attr in attrs:
-            try:
-                found = cmds.listConnections(f"{h_node}.{attr}", plugs=True, source=False) or []
-            except Exception as exc:
-                self.log.warn(
-                    f"Failed to list CC destinations on {h_node}.{attr}: {exc}",
-                    source=_SOURCE,
-                    nodes=(h_node,),
-                )
+    def _entry_list(self, cc_entry):
+        entries = cc_entry.get("cc_entries")
+        if entries:
+            raw_entries = list(entries)
+        elif cc_entry.get("cc_node"):
+            raw_entries = [cc_entry]
+        else:
+            raw_entries = []
+        result = []
+        seen = set()
+        for entry in raw_entries:
+            cc_node = entry.get("cc_node")
+            if not cc_node or cc_node in seen:
                 continue
-            for plug in found:
-                if plug not in dests:
-                    dests.append(plug)
-        return dests
+            seen.add(cc_node)
+            result.append(entry)
+        return result
+
+    def _record_entry_issues(self, outcome, entries, target_renderer):
+        for entry in entries:
+            if entry.get("cc_node") in self._generated_targets:
+                continue
+            analysis = entry.get("source_analysis")
+            if analysis is None:
+                continue
+            for parameter, attribute, raw in analysis.omitted_neutral:
+                self.log.debug(
+                    f"CC {entry.get('cc_node', '')}.{attribute}: parameter "
+                    f"'{parameter}' is neutral (raw={raw!r}); omitted",
+                    source=_SOURCE,
+                    nodes=tuple(n for n in (entry.get("cc_node"),) if n),
+                )
+            self._record_source_issues(outcome, analysis, target_renderer)
+
+    def _record_all_input_issues(self, outcome, entries, target_renderer):
+        for entry in entries:
+            if entry.get("cc_node") in self._generated_targets:
+                continue
+            issue = entry.get("input_issue")
+            if issue is not None:
+                self._record_issue(
+                    outcome, issue, target_renderer=target_renderer)
+
+    def _entry_cc_config(self, entry):
+        config = entry.get("cc_config")
+        if config is not None:
+            return config
+        cc_node = entry.get("cc_node")
+        if not cc_node:
+            return None
+        node_type = self._query_node_type(cc_node)
+        if not node_type:
+            return None
+        return self.config.get_cc_config_by_node_type(node_type)
+
+    def _collect_output_edges(self, cc_node, retired_input_dests):
+        """Maya returns the local plug first for each outgoing pair."""
+        try:
+            pairs = cmds.listConnections(
+                cc_node, source=False, destination=True,
+                plugs=True, connections=True) or []
+        except Exception as exc:
+            message = f"Failed to query outputs of {cc_node}: {exc}"
+            self.log.error(message, source=_SOURCE, nodes=(cc_node,))
+            return None, message
+        if len(pairs) % 2:
+            return None, f"Incomplete output pairs for {cc_node}"
+        edges = []
+        for first, second in zip(pairs[::2], pairs[1::2]):
+            if (self._node_from_plug(first) == cc_node
+                    and self._node_from_plug(second) != cc_node):
+                src, dst = first, second
+            elif (self._node_from_plug(second) == cc_node
+                    and self._node_from_plug(first) != cc_node):
+                src, dst = second, first
+            else:
+                src, dst = first, second
+            # The message plug registers the node itself, not its signal.
+            if (self._attr_from_plug(src) == "message"
+                    or dst in retired_input_dests):
+                continue
+            edges.append((src, dst))
+        return edges, None
+
+    def _snapshot_replacement_edges(self, entries, retired_input_dests,
+                                    target_renderer, outcome):
+        snapshots = []
+        for entry in entries:
+            cc_node = entry.get("cc_node")
+            cc_config = self._entry_cc_config(entry)
+            if not cc_node or not cc_config:
+                message = f"missing CC configuration for {cc_node}"
+                self._record_issue(outcome, make_issue(
+                    cc_node or "CC", "edges", "edge_snapshot_failed",
+                    detail=message, target_renderer=target_renderer,
+                    critical=True,
+                ))
+                return None
+            edges, error = self._collect_output_edges(
+                cc_node, retired_input_dests)
+            if error is not None:
+                self._record_issue(outcome, make_issue(
+                    cc_node, "edges", "edge_snapshot_failed",
+                    detail=error, target_renderer=target_renderer,
+                    critical=True,
+                ))
+                return None
+            input_plug = entry.get("input_plug")
+            input_dest = (f"{cc_node}.{cc_config.input}"
+                          if cc_config.input else None)
+            if input_dest:
+                try:
+                    input_conns = cmds.listConnections(
+                        input_dest, source=True, destination=False,
+                        plugs=True) or []
+                except Exception as exc:  # noqa: silent-fallback converted to structured CC issue
+                    message = (
+                        f"failed to snapshot CC input {input_dest}: {exc}")
+                    self._record_issue(outcome, make_issue(
+                        cc_node, "input", "edge_snapshot_failed",
+                        detail=message, target_renderer=target_renderer,
+                        attribute=cc_config.input, critical=True,
+                    ))
+                    return None
+                if input_conns:
+                    input_plug = input_conns[0]
+            snapshots.append({
+                "cc_node": cc_node,
+                "cc_config": cc_config,
+                "output_edges": edges,
+                "input_plug": input_plug,
+                "input_dest": input_dest,
+            })
+        return snapshots
+
+    def _resolve_final_output_plug(self, cc_entry, mapping):
+        plug = (cc_entry.get("attr_connection_plug")
+                or cc_entry.get("output_plug"))
+        if plug:
+            return self._remap_plug(plug, mapping)
+        for entry in self._entry_list(cc_entry):
+            src_attr = entry.get("source_output_attr")
+            target = mapping.get(entry.get("cc_node"))
+            if src_attr and target:
+                return f"{target}.{src_attr}"
+        return None
 
     def transfer(self, cc_entry, target_plug, target_renderer):
-        """Convert one CC chain without mutating the source network.
+        """Convert CC nodes upstream of a material channel in place.
 
-        Returns a :class:`core.conversion.results.TransferOutcome`.  Three topologies are
-        distinguished:
-
-        * ``direct``      -- the source CC feeds the material attribute itself;
-          the original "shared CC" handling applies (the source material gets its
-          old CC back, other downstream nodes follow the new CC).
-        * ``single_hop``  -- the source CC feeds an intermediate node
-          (layeredTexture / ramp / ...) which feeds the material attribute.  The
-          intermediate node is **copied**, the copy is fed by the new CC and the
-          material attribute is connected to the copy.  The source sub-graph is
-          never rewritten.
-        * ``unsupported`` -- deeper or ambiguous chains.  Reported as an explicit
-          limitation (``unsupported``) instead of silently bypassing the lost
-          intermediate processing or polluting the source material.
+        All existing signal consumers of the source CC (source and unselected
+        materials, intermediate nodes, downstream branches and exact output
+        plugs including alpha/components) are redirected to the replacement.
+        Old nodes are kept and their inputs are disconnected after a
+        successful replacement.  Existing source edges are snapshotted before
+        any mutation and restored when the active transaction rolls back.
         """
+        local_transaction = self._transaction is None
+        if local_transaction:
+            self.begin_transaction()
+        try:
+            outcome = self._transfer_impl(
+                cc_entry, target_plug, target_renderer)
+        except Exception as exc:
+            self.log.error(f"CC transfer failed: {exc}", source=_SOURCE)
+            if local_transaction:
+                self.rollback_transaction()
+            raise
+        if local_transaction:
+            if outcome.ok:
+                self.commit_transaction()
+            else:
+                failures = self.rollback_transaction()
+                for failure in failures:
+                    message = f"CC edge rollback failure: {failure}"
+                    if message not in outcome.critical:
+                        outcome.critical.append(message)
+                if failures:
+                    outcome.ok = False
+        return outcome
+
+    def _transfer_impl(self, cc_entry, target_plug, target_renderer):
         outcome = TransferOutcome()
-        self._record_issues(outcome, cc_entry.get("param_issues"))
-        cc_config = self.config.get_color_correction_config(target_renderer)
-        if not cc_config or not cc_config.node_type:
+        entries = self._entry_list(cc_entry)
+        self._record_entry_issues(outcome, entries, target_renderer)
+        self._record_all_input_issues(outcome, entries, target_renderer)
+        if not outcome.ok:
+            return outcome
+
+        target_config = self.config.get_cc_target_config(target_renderer)
+        if not target_config or not target_config.node_type:
+            topology, plan = self._plan_topology(cc_entry)
+            if topology == "unsupported":
+                reason = plan.get("reason", "unsupported CC chain")
+                self.log.warn(
+                    f"Color correction not converted for "
+                    f"{cc_entry.get('cc_node', '')}: {reason}; "
+                    f"the source network is left untouched",
+                    source=_SOURCE,
+                    nodes=tuple(
+                        n for n in (cc_entry.get("cc_node"),) if n),
+                )
+                outcome.unsupported.append(reason)
+                return outcome
             input_plug = cc_entry.get("input_plug")
             self.log.info(
                 f"Target renderer {target_renderer} has no CC node config; "
@@ -178,99 +634,740 @@ class CCConverter:
                 source=_SOURCE,
             )
             if input_plug:
-                outcome.ok = bool(self.utils.smart_connect(input_plug, target_plug, logger=self.log))
+                outcome.ok = bool(self.utils.smart_connect(
+                    input_plug, target_plug, logger=self.log))
             else:
                 outcome.ok = False
                 outcome.critical.append(
                     f"no CC input to fall back to for {target_plug}")
             return outcome
 
-        topology, plan = self._plan_topology(cc_entry)
-        if topology == "unsupported":
-            reason = plan.get("reason", "unsupported CC chain")
-            self.log.warn(
-                f"Color correction not converted for {cc_entry.get('cc_node', '')}: {reason}; "
-                f"the source network is left untouched",
-                source=_SOURCE,
-                nodes=tuple(n for n in (cc_entry.get("cc_node"),) if n),
-            )
-            outcome.unsupported.append(reason)
+        for entry in entries:
+            if not entry.get("cc_config"):
+                entry["cc_config"] = (
+                    self._entry_cc_config(entry) or target_config)
+
+        new_entries = []
+        seen_new = set()
+        for entry in entries:
+            cc_node = entry.get("cc_node")
+            if not cc_node or cc_node in self._generated_targets:
+                continue
+            if cc_node in self._converted:
+                self.log.debug(
+                    f"Reusing converted CC node {self._converted[cc_node]} "
+                    f"for {cc_node}",
+                    source=_SOURCE,
+                    nodes=(self._converted[cc_node],),
+                )
+                continue
+            if cc_node in seen_new:
+                continue
+            seen_new.add(cc_node)
+            new_entries.append(entry)
+
+        retired_input_dests = set()
+        for entry in new_entries:
+            src_config = self._entry_cc_config(entry)
+            if src_config and src_config.input:
+                retired_input_dests.add(
+                    f"{entry.get('cc_node')}.{src_config.input}")
+
+        snapshots = self._snapshot_replacement_edges(
+            new_entries, retired_input_dests, target_renderer, outcome)
+        if snapshots is None:
             return outcome
 
-        src_cc_name = cc_entry.get("cc_node_name", "")
-        if src_cc_name and src_cc_name in self._converted:
-            cc_node = self._converted[src_cc_name]
-            self.log.debug(f"Reusing converted CC node {cc_node} for {src_cc_name}", source=_SOURCE, nodes=(cc_node,))
-        else:
-            renderer_short = RENDERER_SHORT.get(target_renderer, target_renderer)
-            base_name = src_cc_name + "_" + renderer_short if src_cc_name else None
-            cc_node = self.utils.create_cc_node(cc_config, base_name, logger=self.log)
-            write_issues = self.utils.set_cc_params(
-                cc_node, cc_entry["params"], cc_config, logger=self.log)
-            self._record_issues(outcome, write_issues)
-
-            input_plug = cc_entry.get("input_plug")
-            if input_plug and cc_config.input:
-                if not self.utils.smart_connect(input_plug, f"{cc_node}.{cc_config.input}", logger=self.log):
-                    outcome.ok = False
-                    outcome.critical.append(
-                        f"failed to connect CC input {input_plug} -> {cc_node}.{cc_config.input}")
-                    self.log.warn(
-                        f"Failed to connect CC input {input_plug} -> {cc_node}.{cc_config.input}",
-                        source=_SOURCE,
-                        nodes=(cc_node, self.utils.node_name_from_plug(input_plug)),
-                    )
-
-            if src_cc_name:
-                self._converted[src_cc_name] = cc_node
-            self.log.debug(f"Created target CC node {cc_node}", source=_SOURCE, nodes=(cc_node,))
-
-        if not outcome.ok:
-            return outcome
-
-        if topology == "single_hop":
-            if not self._transfer_via_clone(cc_node, cc_config, target_plug, plan, outcome):
+        plans = []
+        for entry in new_entries:
+            source_name = entry.get("cc_node", "") or "CC"
+            analysis = entry.get("source_analysis")
+            try:
+                target_plan = cc_mapping.plan_target_params(
+                    target_config, source_name, analysis.parameters,
+                    target_renderer=target_renderer)
+            except (CCModeError, CCConfigurationError) as exc:  # noqa: silent-fallback converted to read state / _record_issue
+                self._record_issue(outcome, make_issue(
+                    source_name, "mode", "mode_configuration_failed",
+                    detail=str(exc), target_renderer=target_renderer,
+                    critical=True,
+                ))
                 return outcome
-            self.log.info(
-                f"Color correction converted through copied intermediate node: {cc_node}",
-                source=_SOURCE, nodes=(cc_node, plan.get("mid")),
+            for issue in target_plan.issues:
+                self._record_issue(
+                    outcome, issue, target_renderer=target_renderer)
+            if not outcome.ok:
+                return outcome
+            plans.append((entry, target_plan))
+
+        staged = []
+        renderer_short = RENDERER_SHORT.get(target_renderer, target_renderer)
+        for entry, target_plan in plans:
+            source_name = entry.get("cc_node", "") or ""
+            base_name = ((source_name + "_" + renderer_short)
+                         if source_name else None)
+            try:
+                cc_node = self.utils.create_cc_node(
+                    target_config, base_name, logger=self.log)
+            except Exception as exc:  # noqa: silent-fallback converted to read state / _record_issue
+                self._record_issue(outcome, make_issue(
+                    source_name or "CC", "mode", "node_create_failed",
+                    detail=f"failed to create target CC node "
+                           f"{target_config.node_type}: {exc}",
+                    target_renderer=target_renderer, critical=True,
+                ))
+                return outcome
+            if not cc_node:
+                self._record_issue(outcome, make_issue(
+                    source_name or "CC", "mode", "node_create_failed",
+                    detail=f"failed to create target CC node "
+                           f"{target_config.node_type}: no node returned",
+                    target_renderer=target_renderer, critical=True,
+                ))
+                return outcome
+            self.log.debug(
+                f"Created target CC node {cc_node}",
+                source=_SOURCE, nodes=(cc_node,))
+            if not self._apply_target_mode(
+                    cc_node, source_name, target_plan.mode,
+                    target_renderer, outcome):
+                return outcome
+            analysis = entry.get("source_analysis")
+            self._apply_target_parameters(
+                cc_node, source_name, target_plan.operations,
+                target_renderer, outcome,
+                mode=target_plan.mode,
+                source_parameters=analysis.parameters,
+                specs=getattr(target_config, "parameters", None),
             )
+            if not outcome.ok:
+                return outcome
+            staged.append((entry, target_plan, cc_node))
+
+        input_map = dict(self._converted)
+        for entry, _plan, cc_node in staged:
+            input_map[entry.get("cc_node")] = cc_node
+        for entry, _plan, cc_node in staged:
+            input_entry = dict(entry)
+            if entry.get("input_plug"):
+                input_entry["input_plug"] = self._remap_plug(
+                    entry.get("input_plug"), input_map)
+            if not self._apply_target_input(
+                    cc_node, entry.get("cc_node", ""), input_entry,
+                    target_config, target_renderer, outcome):
+                return outcome
+
+        for entry, _plan, cc_node in staged:
+            source_node = entry.get("cc_node")
+            self._converted[source_node] = cc_node
+            self._generated_targets.add(cc_node)
+            if self._transaction is not None:
+                self._transaction["mappings"].append(
+                    (source_node, cc_node))
+
+        for snapshot in snapshots:
+            source_node = snapshot["cc_node"]
+            replacement = self._converted.get(source_node)
+            if not replacement:
+                continue
+            for old_src, dst in snapshot["output_edges"]:
+                new_src = (
+                    f"{replacement}.{self._attr_from_plug(old_src)}")
+                if not self._connect_cc_edge(new_src, dst):
+                    self._record_issue(outcome, make_issue(
+                        source_node, "edges", "edge_redirect_failed",
+                        detail=f"failed to redirect {old_src} -> {dst} "
+                               f"via {new_src}",
+                        raw=old_src, attempted=new_src,
+                        target_renderer=target_renderer, critical=True,
+                    ))
+                    return outcome
+                if self._transaction is not None:
+                    self._transaction["changes"].append({
+                        "kind": "redirect",
+                        "old_src": old_src,
+                        "new_src": new_src,
+                        "dst": dst,
+                    })
+                self.log.debug(
+                    f"Redirected CC edge {old_src} -> {dst} via {new_src}",
+                    source=_SOURCE,
+                    nodes=(source_node, replacement,
+                           self._node_from_plug(dst)),
+                )
+
+        for snapshot in snapshots:
+            input_plug = snapshot.get("input_plug")
+            input_dest = snapshot.get("input_dest")
+            if not input_plug or not input_dest:
+                continue
+            ok, changed = self._disconnect_edge(input_plug, input_dest)
+            if not ok:
+                self._record_issue(outcome, make_issue(
+                    snapshot["cc_node"], "input",
+                    "input_disconnect_failed",
+                    detail=f"failed to disconnect old CC input "
+                           f"{input_plug} -> {input_dest}",
+                    raw=input_plug, attempted=input_dest,
+                    target_renderer=target_renderer,
+                    attribute=snapshot["cc_config"].input,
+                    critical=True,
+                ))
+                return outcome
+            if changed and self._transaction is not None:
+                self._transaction["changes"].append({
+                    "kind": "disconnect_input",
+                    "src": input_plug,
+                    "dst": input_dest,
+                })
+            self.log.debug(
+                f"Disconnected old CC input {input_plug} -> {input_dest}",
+                source=_SOURCE,
+                nodes=(snapshot["cc_node"], self._node_from_plug(input_plug)),
+            )
+
+        final_plug = self._resolve_final_output_plug(
+            cc_entry, dict(self._converted))
+        cc_node_for_log = (
+            self._node_from_plug(final_plug)
+            or cc_entry.get("cc_node", "")
+            or (staged[-1][2] if staged else ""))
+        if not final_plug:
+            outcome.ok = False
+            outcome.critical.append(
+                f"no CC output to connect to {target_plug}")
             return outcome
+        self._connect_output(
+            cc_node_for_log, target_plug, target_config, cc_entry,
+            outcome, source_plug=final_plug)
 
-        cc_out_dests = self._external_cc_destinations(cc_entry)
-        if cc_out_dests:
-            self._restore_shared_source_chain(cc_entry)
-            for dest in cc_out_dests:
-                if dest == target_plug:
-                    # The material channel is wired explicitly below; never let
-                    # the external downstream list decide it.
-                    continue
-                if self._connect_output(cc_node, dest, cc_config, cc_entry, outcome):
-                    self.log.debug(f"Connected CC {cc_node} -> {dest}", source=_SOURCE, nodes=(cc_node, dest))
-
-        # The target material channel is always wired on its own: it belongs to
-        # the newly created material and is never part of the source CC's
-        # downstream list, so no other branch can reach it.
-        if self._connect_output(cc_node, target_plug, cc_config, cc_entry, outcome):
-            self.log.debug(f"Connected CC {cc_node} -> {target_plug}", source=_SOURCE, nodes=(cc_node, self.utils.node_name_from_plug(target_plug)))
-
+        converted_targets = []
+        for entry in entries:
+            target = self._converted.get(entry.get("cc_node"))
+            if target and target not in converted_targets:
+                converted_targets.append(target)
         if outcome.ok:
-            self.log.info(f"Color correction converted: {cc_node}", source=_SOURCE, nodes=(cc_node,))
+            self.log.debug(
+                f"Connected CC {final_plug} -> {target_plug}",
+                source=_SOURCE,
+                nodes=(cc_node_for_log,
+                       self.utils.node_name_from_plug(target_plug)),
+            )
+            for target in converted_targets:
+                self.log.info(
+                    f"Color correction converted: {target}",
+                    source=_SOURCE, nodes=(target,))
         else:
-            self.log.warn(f"Color correction conversion incomplete: {cc_node}", source=_SOURCE, nodes=(cc_node,))
+            self.log.warn(
+                f"Color correction conversion incomplete: {cc_node_for_log}",
+                source=_SOURCE, nodes=(cc_node_for_log,))
         return outcome
 
-    def _connect_output(self, cc_node, dest_plug, cc_config, cc_entry, outcome):
-        """Connect the new CC output to *dest_plug*.
+    def _apply_target_input(self, cc_node, source_name, cc_entry, cc_config,
+                            target_renderer, outcome):
+        input_attr = cc_config.input
+        if not input_attr:
+            return True
+        target_plug = f"{cc_node}.{input_attr}"
+        input_plug = cc_entry.get("input_plug")
+        if input_plug:
+            if self.utils.smart_connect(input_plug, target_plug, logger=self.log):
+                return True
+            self._record_issue(outcome, make_issue(
+                source_name or "CC", "input", "input_connect_failed",
+                detail=f"failed to connect CC input {input_plug} -> {target_plug}",
+                raw=input_plug, attempted=target_plug,
+                target_renderer=target_renderer,
+                attribute=input_attr, critical=True,
+            ))
+            return False
+        input_value = cc_entry.get("input_value")
+        if input_value is None:
+            self._record_issue(outcome, make_issue(
+                source_name or "CC", "input", "input_read_failed",
+                detail=f"no constant input value available for {target_plug}",
+                attempted=target_plug, target_renderer=target_renderer,
+                attribute=input_attr, critical=True,
+            ))
+            return False
+        try:
+            self.utils.set_cc_raw_attr(cc_node, input_attr, input_value)
+        except Exception as exc:  # noqa: silent-fallback converted to structured CC issue
+            self._record_issue(outcome, make_issue(
+                source_name or "CC", "input", "input_write_failed",
+                detail=f"failed to set constant CC input {target_plug} "
+                       f"to {input_value!r}: {exc}",
+                raw=input_value, attempted=input_value,
+                target_renderer=target_renderer,
+                attribute=input_attr, critical=True,
+            ))
+            return False
+        try:
+            actual = self.utils.read_cc_raw_attr(cc_node, input_attr)
+        except Exception as exc:  # noqa: silent-fallback converted to structured CC issue
+            self._record_issue(outcome, make_issue(
+                source_name or "CC", "input", "input_verify_failed",
+                detail=f"failed to read back constant CC input {target_plug}: {exc}",
+                raw=input_value, attempted=None,
+                target_renderer=target_renderer,
+                attribute=input_attr, critical=True,
+            ))
+            return False
+        if not values_close(actual, input_value):
+            self._record_issue(outcome, make_issue(
+                source_name or "CC", "input", "input_verify_failed",
+                detail=f"constant CC input {target_plug} read back "
+                       f"{actual!r}, expected {input_value!r}",
+                raw=input_value, attempted=actual,
+                target_renderer=target_renderer,
+                attribute=input_attr, critical=True,
+            ))
+            return False
+        self.log.debug(
+            f"Set CC {cc_node}.{input_attr} = {input_value!r} (constant input)",
+            source=_SOURCE, nodes=(cc_node,))
+        return True
 
-        Prefers the output slot the source chain actually used (e.g. ``outAlpha``
-        for a scalar channel) and falls back through :func:`smart_connect`
-        (``outColor`` -> ``outAlpha``), so a CC driving a float attribute no
-        longer fails on the float3 ``outColor``.
+    def _apply_target_mode(self, cc_node, source_name, mode, target_renderer,
+                           outcome):
+        if mode is None:
+            self._record_issue(outcome, make_issue(
+                source_name or "CC", "mode", "mode_switch_failed",
+                detail="no target CC mode selected",
+                target_renderer=target_renderer, critical=True,
+            ))
+            return False
+        for condition in mode.when:
+            attr = condition.attribute
+            try:
+                self.utils.set_cc_raw_attr(cc_node, attr, condition.value)
+            except Exception as exc:  # noqa: silent-fallback converted to read state / _record_issue
+                self._record_issue(outcome, make_issue(
+                    source_name or "CC", "mode", "mode_switch_failed",
+                    detail=f"failed to set mode '{mode.id}' switch {attr} "
+                           f"to {condition.value!r}: {exc}",
+                    raw=condition.value, attempted=condition.value,
+                    target_renderer=target_renderer, attribute=attr,
+                    critical=True,
+                ))
+                return False
+            try:
+                actual = self.utils.read_cc_raw_attr(cc_node, attr)
+            except Exception as exc:  # noqa: silent-fallback converted to read state / _record_issue
+                self._record_issue(outcome, make_issue(
+                    source_name or "CC", "mode", "mode_switch_failed",
+                    detail=f"failed to read back mode '{mode.id}' switch "
+                           f"{attr}: {exc}",
+                    raw=condition.value, attempted=None,
+                    target_renderer=target_renderer, attribute=attr,
+                    critical=True,
+                ))
+                return False
+            if not values_close(actual, condition.value):
+                self._record_issue(outcome, make_issue(
+                    source_name or "CC", "mode", "mode_switch_failed",
+                    detail=f"mode '{mode.id}' switch {attr} read back "
+                           f"{actual!r}, expected {condition.value!r}",
+                    raw=condition.value, attempted=actual,
+                    target_renderer=target_renderer, attribute=attr,
+                    critical=True,
+                ))
+                return False
+            self.log.debug(
+                f"Set CC {cc_node}.{attr} = {condition.value!r} for mode "
+                f"'{mode.id}'", source=_SOURCE, nodes=(cc_node,))
+        try:
+            actual_values = {
+                condition.attribute: self.utils.read_cc_raw_attr(
+                    cc_node, condition.attribute)
+                for condition in mode.when
+            }
+        except Exception as exc:  # noqa: silent-fallback converted to read state / _record_issue
+            self._record_issue(outcome, make_issue(
+                source_name or "CC", "mode", "mode_verify_failed",
+                detail=f"failed to verify mode '{mode.id}': {exc}",
+                raw=None, attempted=None,
+                target_renderer=target_renderer, critical=True,
+            ))
+            return False
+        if not mode.matches(actual_values):
+            self._record_issue(outcome, make_issue(
+                source_name or "CC", "mode", "mode_verify_failed",
+                detail=f"unexpected switch values {actual_values!r} for mode "
+                       f"'{mode.id}'",
+                raw=None, attempted=actual_values,
+                target_renderer=target_renderer, critical=True,
+            ))
+            return False
+        return True
+
+    def _apply_target_parameters(self, cc_node, source_name, operations,
+                                 target_renderer, outcome, mode=None,
+                                 source_parameters=None, specs=None):
+        if specs is None:
+            specs = self.config.get_cc_parameters()
+        operations = tuple(operations)
+        groups, operation_group = self._derived_operation_groups(operations)
+        processed = set()
+        for index, operation in enumerate(operations):
+            if index in processed:
+                continue
+            group_key = operation_group.get(index)
+            if group_key is not None:
+                primary_index, member_indices = groups[group_key]
+                processed.update(member_indices)
+                group_operations = [
+                    operations[item] for item in member_indices]
+                if not self._apply_derived_group(
+                        cc_node, source_name, operations[primary_index],
+                        group_operations, target_renderer, outcome,
+                        mode=mode, specs=specs,
+                        source_parameters=source_parameters):
+                    return False
+                continue
+            processed.add(index)
+            self._write_verified_parameter(
+                cc_node, source_name, operation, target_renderer, outcome)
+        return outcome.ok
+
+    @staticmethod
+    def _mapping_matches_derived(mapping, derived):
+        if mapping is derived or mapping == derived:
+            return True
+        return (
+            getattr(mapping, "attribute", None)
+            == getattr(derived, "attribute", None)
+            and getattr(mapping, "encoding", None)
+            == getattr(derived, "encoding", None)
+        )
+
+    def _derived_operation_groups(self, operations):
+        groups = {}
+        operation_group = {}
+        for index, operation in enumerate(operations):
+            if operation.is_reset:
+                continue
+            derived_rules = tuple(
+                getattr(operation.mapping, "derived", ()) or ())
+            if not derived_rules:
+                continue
+            member_indices = [index]
+            for other_index, other in enumerate(operations):
+                if other_index == index or other.is_reset:
+                    continue
+                if any(self._mapping_matches_derived(
+                        other.mapping, rule) for rule in derived_rules):
+                    member_indices.append(other_index)
+            if len(member_indices) < 2:
+                continue
+            member_indices = tuple(sorted(set(member_indices)))
+            group_key = member_indices[0]
+            groups[group_key] = (index, member_indices)
+            for member in member_indices:
+                operation_group[member] = group_key
+        return groups, operation_group
+
+    def _write_verified_parameter(self, cc_node, source_name, operation,
+                                  target_renderer, outcome):
+        attr = operation.mapping.attribute
+        try:
+            self.utils.set_cc_raw_attr(cc_node, attr, operation.raw)
+        except Exception as exc:  # noqa: silent-fallback converted to structured CC issue
+            self._record_issue(outcome, make_issue(
+                source_name or "CC", operation.parameter, "write_failed",
+                detail=f"failed to set {attr} to {operation.raw!r}: {exc}",
+                raw=operation.raw, attempted=operation.raw,
+                target_renderer=target_renderer, attribute=attr,
+            ))
+            # A locked constant can already have the required value.
+            # Keep the warning and require the normal readback checks.
+            if operation.mapping.encoding != "constant":
+                return False
+            try:
+                if self.utils.is_cc_attr_driven(cc_node, attr):
+                    return False
+            except Exception as exc:
+                self.log.warn(f"Cannot verify driver on {cc_node}.{attr}: {exc}",
+                              source=_SOURCE, nodes=(cc_node,))
+                return False
+        try:
+            actual = self.utils.read_cc_raw_attr(cc_node, attr)
+        except Exception as exc:  # noqa: silent-fallback converted to structured CC issue
+            self._record_issue(outcome, make_issue(
+                source_name or "CC", operation.parameter,
+                "readback_failed",
+                detail=f"failed to read back {attr} after setting "
+                       f"{operation.raw!r}: {exc}",
+                raw=operation.raw, attempted=None,
+                target_renderer=target_renderer, attribute=attr,
+            ))
+            return False
+        if not values_close(actual, operation.raw):
+            self._record_issue(outcome, make_issue(
+                source_name or "CC", operation.parameter,
+                "readback_mismatch",
+                detail=f"{attr} read back {actual!r}, expected "
+                       f"{operation.raw!r}",
+                raw=operation.raw, attempted=actual,
+                target_renderer=target_renderer, attribute=attr,
+            ))
+            return False
+        if not cc_mapping.encoded_in_range(actual, operation.mapping):
+            self._record_issue(outcome, make_issue(
+                source_name or "CC", operation.parameter,
+                "readback_out_of_range",
+                detail=f"{attr} read back {actual!r} outside declared range",
+                raw=operation.raw, attempted=actual,
+                target_renderer=target_renderer, attribute=attr,
+            ))
+            return False
+        self.log.debug(
+            f"Set CC {cc_node}.{attr} = {actual!r} for parameter "
+            f"'{operation.parameter}'", source=_SOURCE, nodes=(cc_node,))
+        return True
+
+    def _apply_derived_group(self, cc_node, source_name, primary,
+                             group_operations, target_renderer, outcome,
+                             mode=None, specs=None, source_parameters=None):
+        for operation in group_operations:
+            if self._write_verified_parameter(
+                    cc_node, source_name, operation, target_renderer,
+                    outcome):
+                continue
+            if not self._restore_derived_group(
+                    cc_node, source_name, primary, group_operations,
+                    target_renderer, outcome, mode=mode, specs=specs,
+                    source_parameters=source_parameters):
+                return False
+            self.log.info(
+                f"Restored safe CC parameter state on {cc_node} after "
+                f"linked derived-rule failure",
+                source=_SOURCE, nodes=(cc_node,),
+            )
+            return True
+        return True
+
+    def _build_derived_recovery(self, primary, group_operations, mode, specs,
+                                source_parameters):
+        specs = specs or {}
+        source_parameters = source_parameters or {}
+        actions = {}
+        order = []
+
+        def add_action(attribute, raw, mapping, parameter, role):
+            existing = actions.get(attribute)
+            if existing is not None:
+                if not values_close(existing[1], raw):
+                    return (
+                        f"conflicting recovery values for {attribute}: "
+                        f"{existing[1]!r} vs {raw!r}"
+                    )
+                return None
+            actions[attribute] = (
+                attribute, raw, mapping, parameter, role)
+            order.append(attribute)
+            return None
+
+        primary_mapping = primary.mapping
+        primary_parameter = primary_mapping.parameter
+        primary_spec = specs.get(primary_parameter)
+        if primary_spec is None or primary_spec.neutral is None:
+            return [], (
+                f"no neutral value declared for driver parameter "
+                f"'{primary_parameter}'"
+            )
+        try:
+            neutral_raw = cc_mapping.encode_value(
+                primary_spec.neutral, primary_mapping, primary_spec)
+        except (CCEncodeError, CCConfigurationError) as exc:  # noqa: silent-fallback converted to structured CC recovery issue
+            return [], (
+                f"failed to encode neutral driver value for "
+                f"{primary_mapping.attribute}: {exc}"
+            )
+        error = add_action(
+            primary_mapping.attribute, neutral_raw, primary_mapping,
+            primary_parameter, "neutral driver")
+        if error:
+            return [], error
+
+        derived_rules = tuple(
+            getattr(primary_mapping, "derived", ()) or ())
+        for operation in group_operations:
+            if operation is primary:
+                continue
+            mapping = operation.mapping
+            derived = next(
+                (rule for rule in derived_rules
+                 if self._mapping_matches_derived(mapping, rule)), None)
+            if derived is None:
+                return [], (
+                    f"linked operation {mapping.attribute} has no matching "
+                    f"derived rule"
+                )
+            encoding = getattr(derived, "encoding", None)
+            if encoding == "constant":
+                if not cc_mapping.encoded_in_range(operation.raw, mapping):
+                    return [], (
+                        f"base value {operation.raw!r} for "
+                        f"{mapping.attribute} is outside declared range"
+                    )
+                error = add_action(
+                    mapping.attribute, operation.raw, mapping,
+                    primary_parameter, "neutral base")
+                if error:
+                    return [], error
+                continue
+            if encoding != "power":
+                return [], (
+                    f"unsupported derived encoding '{encoding}' for "
+                    f"{mapping.attribute}"
+                )
+            base_parameter = getattr(derived, "parameter", None)
+            base_spec = specs.get(base_parameter)
+            if base_parameter in source_parameters:
+                source_item = source_parameters[base_parameter]
+                if isinstance(source_item, CommonParameterValue):
+                    source_value = source_item.value
+                elif hasattr(source_item, "value"):
+                    source_value = source_item.value
+                else:
+                    source_value = source_item
+            elif base_spec is not None and base_spec.neutral is not None:
+                source_value = base_spec.neutral
+            else:
+                return [], (
+                    f"no original plan source value for base parameter "
+                    f"'{base_parameter}'"
+                )
+            if mode is None:
+                return [], (
+                    f"no target mode mappings available to restore plain "
+                    f"'{base_parameter}' on {mapping.attribute}"
+                )
+            errors = []
+            plain_found = False
+            for candidate in getattr(mode, "params", ()) or ():
+                if candidate.parameter != base_parameter:
+                    continue
+                if candidate.attribute != mapping.attribute:
+                    continue
+                if self._mapping_matches_derived(candidate, derived):
+                    continue
+                if getattr(candidate, "encoding", None) in (
+                        "power", "constant"):
+                    continue
+                unavailable = mapping_unavailable_reason(candidate)
+                if unavailable is not None:
+                    errors.append(
+                        f"{candidate.attribute}: {unavailable[1]}")
+                    continue
+                try:
+                    plain_raw = cc_mapping.encode_value(
+                        source_value, candidate, base_spec)
+                except (CCEncodeError, CCConfigurationError) as exc:  # noqa: silent-fallback converted to structured CC recovery issue
+                    errors.append(f"{candidate.attribute}: {exc}")
+                    continue
+                error = add_action(
+                    mapping.attribute, plain_raw, candidate,
+                    base_parameter, f"plain {base_parameter}")
+                if error:
+                    return [], error
+                plain_found = True
+                break
+            if not plain_found:
+                detail = "; ".join(errors) or "no plain writable mapping"
+                return [], (
+                    f"no plain representable '{base_parameter}' on "
+                    f"{mapping.attribute}: {detail}"
+                )
+        return [actions[key] for key in order], None
+
+    def _record_recovery_failure(self, outcome, source_name, primary,
+                                 target_renderer, detail, attribute="",
+                                 parameter=None, raw=None, attempted=None):
+        self._record_issue(outcome, make_issue(
+            source_name or "CC",
+            parameter or primary.parameter,
+            "recovery_failed",
+            detail=f"cannot guarantee safe recovery: {detail}",
+            raw=raw, attempted=attempted,
+            target_renderer=target_renderer,
+            attribute=attribute or primary.mapping.attribute,
+            critical=True,
+        ))
+
+    def _restore_derived_group(self, cc_node, source_name, primary,
+                               group_operations, target_renderer, outcome,
+                               mode=None, specs=None,
+                               source_parameters=None):
+        actions, error = self._build_derived_recovery(
+            primary, group_operations, mode, specs, source_parameters)
+        if error:
+            self._record_recovery_failure(
+                outcome, source_name, primary, target_renderer,
+                detail=error, attribute=primary.mapping.attribute)
+            return False
+        for attribute, raw, mapping, parameter, role in actions:
+            try:
+                self.utils.set_cc_raw_attr(cc_node, attribute, raw)
+            except Exception as exc:  # noqa: silent-fallback converted to structured CC recovery issue
+                self._record_recovery_failure(
+                    outcome, source_name, primary, target_renderer,
+                    detail=(f"failed to restore {role} {attribute} to "
+                            f"{raw!r}: {exc}"),
+                    attribute=attribute, parameter=parameter,
+                    raw=raw, attempted=raw)
+                return False
+            try:
+                actual = self.utils.read_cc_raw_attr(cc_node, attribute)
+            except Exception as exc:  # noqa: silent-fallback converted to structured CC recovery issue
+                self._record_recovery_failure(
+                    outcome, source_name, primary, target_renderer,
+                    detail=(f"failed to read back restored {role} "
+                            f"{attribute}: {exc}"),
+                    attribute=attribute, parameter=parameter,
+                    raw=raw, attempted=None)
+                return False
+            if not values_close(actual, raw):
+                self._record_recovery_failure(
+                    outcome, source_name, primary, target_renderer,
+                    detail=(f"restored {role} {attribute} read back "
+                            f"{actual!r}, expected {raw!r}"),
+                    attribute=attribute, parameter=parameter,
+                    raw=raw, attempted=actual)
+                return False
+            if not cc_mapping.encoded_in_range(actual, mapping):
+                self._record_recovery_failure(
+                    outcome, source_name, primary, target_renderer,
+                    detail=(f"restored {role} {attribute} read back "
+                            f"{actual!r} outside declared range"),
+                    attribute=attribute, parameter=parameter,
+                    raw=raw, attempted=actual)
+                return False
+            self.log.debug(
+                f"Restored CC {cc_node}.{attribute} = {actual!r} ({role}) "
+                f"for parameter '{parameter}'",
+                source=_SOURCE, nodes=(cc_node,),
+            )
+        return True
+
+    def _connect_output(self, cc_node, dest_plug, cc_config, cc_entry,
+                        outcome, source_plug=None):
+        """Connect the final chain output to the target material channel.
+
+        The exact output plug is used when known (``outAlpha`` or a color
+        component), falling back to the configured output only for legacy
+        entries without a resolved source plug.
         """
-        source_attr = cc_entry.get("source_output_attr")
-        src_plug = f"{cc_node}.{source_attr}" if source_attr else f"{cc_node}.{cc_config.output}"
-        if self.utils.smart_connect(src_plug, dest_plug, logger=self.log):
+        if source_plug:
+            src_plug = source_plug
+        else:
+            source_attr = cc_entry.get("source_output_attr")
+            output_attr = (getattr(cc_config, "output", None)
+                           or "outColor")
+            src_plug = (f"{cc_node}.{source_attr}" if source_attr
+                        else f"{cc_node}.{output_attr}")
+        if self._connect_edge(src_plug, dest_plug):
             return True
         message = f"failed to connect CC {cc_node} -> {dest_plug}"
         outcome.ok = False
@@ -280,196 +1377,15 @@ class CCConverter:
         return False
 
     def _plan_topology(self, cc_entry):
-        """``(topology, plan)`` for the chain between the source CC and its consumer.
-
-        ``direct`` has no plan; ``single_hop`` carries the intermediate node, the
-        CC input slots on it and the output attribute the material reads;
-        ``unsupported`` carries a human-readable reason.
-        """
-        output_plug = cc_entry.get("output_plug")
-        src_cc_name = cc_entry.get("cc_node_name")
+        """Compatibility topology check for targets without CC support."""
+        output_plug = (cc_entry.get("attr_connection_plug")
+                       or cc_entry.get("output_plug"))
+        src_cc_name = cc_entry.get("cc_node")
         if not output_plug or not src_cc_name:
             return "direct", {}
-
-        holder = output_plug.split(".", 1)[0]
+        holder = self._node_from_plug(output_plug)
         if holder == src_cc_name:
             return "direct", {}
-
-        # The intermediate node must be fed *directly* by the source CC: check the
-        # CC output slots recorded when the chain was collected (the material
-        # attribute's upstream plug itself has no upstream of its own).
-        mid_dests = [d for d in cc_entry.get("cc_out_dests", [])
-                     if d.split(".", 1)[0] == holder]
-        if not mid_dests:
-            return "unsupported", {
-                "reason": f"multi-hop CC chain through {holder}",
-            }
-
-        for dest in mid_dests:
-            try:
-                upstream = cmds.listConnections(
-                    dest, source=True, destination=False, plugs=True) or []
-            except Exception as exc:
-                self.log.warn(
-                    f"Failed to trace upstream of {dest}: {exc}",
-                    source=_SOURCE, nodes=(holder,),
-                )
-                return "unsupported", {"reason": f"could not trace upstream of {dest}"}
-            if len(upstream) != 1 or upstream[0].split(".", 1)[0] != src_cc_name:
-                return "unsupported", {
-                    "reason": f"multi-hop CC chain through {holder}",
-                }
-
-        return "single_hop", {
-            "mid": holder,
-            "dests": mid_dests,
-            "attr": output_plug.split(".", 1)[1],
+        return "unsupported", {
+            "reason": f"multi-hop CC chain through {holder}",
         }
-
-    def _transfer_via_clone(self, cc_node, cc_config, target_plug, plan, outcome):
-        """Copy the intermediate node and split the new CC into the copy."""
-        mid = plan["mid"]
-        try:
-            clones = cmds.duplicate(mid, upstreamNodes=False, name=mid + "_conv") or []
-        except Exception as exc:
-            outcome.ok = False
-            outcome.critical.append(f"failed to copy intermediate node {mid}: {exc}")
-            self.log.warn(f"Failed to copy {mid}: {exc}", source=_SOURCE, nodes=(mid,))
-            return False
-        if not clones:
-            outcome.ok = False
-            outcome.critical.append(f"failed to copy intermediate node {mid}: no node created")
-            self.log.warn(f"Duplicating {mid} returned no node", source=_SOURCE, nodes=(mid,))
-            return False
-
-        clone = clones[0]
-        self._disconnect_upstream(clone)
-
-        for dest in plan["dests"]:
-            suffix = dest.split(".", 1)[1]
-            try:
-                cmds.connectAttr(f"{cc_node}.{cc_config.output}", f"{clone}.{suffix}", force=True)
-                self.log.debug(f"Connected CC {cc_node} -> {clone}.{suffix}", source=_SOURCE, nodes=(cc_node, clone))
-            except Exception as exc:
-                outcome.ok = False
-                outcome.critical.append(
-                    f"failed to connect CC {cc_node} -> {clone}.{suffix}: {exc}")
-                self.log.warn(
-                    f"Failed to connect CC {cc_node} -> {clone}.{suffix}: {exc}",
-                    source=_SOURCE, nodes=(cc_node, clone),
-                )
-
-        try:
-            cmds.connectAttr(f"{clone}.{plan['attr']}", target_plug, force=True)
-            self.log.debug(f"Connected copied chain {clone}.{plan['attr']} -> {target_plug}",
-                           source=_SOURCE, nodes=(clone, self.utils.node_name_from_plug(target_plug)))
-        except Exception as exc:
-            outcome.ok = False
-            outcome.critical.append(f"failed to connect {clone}.{plan['attr']} -> {target_plug}: {exc}")
-            self.log.warn(
-                f"Failed to connect {clone}.{plan['attr']} -> {target_plug}: {exc}",
-                source=_SOURCE, nodes=(clone, self.utils.node_name_from_plug(target_plug)),
-            )
-        return outcome.ok
-
-    def _disconnect_upstream(self, node):
-        """Drop the connections a duplicated node inherited from the source graph."""
-        try:
-            pairs = cmds.listConnections(
-                node, source=True, destination=False, plugs=True,
-                connections=True) or []
-        except Exception as exc:
-            self.log.warn(f"Failed to inspect {node} inputs: {exc}",
-                          source=_SOURCE, nodes=(node,))
-            return
-        for index in range(0, len(pairs) - 1, 2):
-            first, second = pairs[index], pairs[index + 1]
-            # ``listConnections -connections`` returns pairs whose order is not
-            # documented as stable; pick the plug that belongs to the copy.
-            if first.split(".", 1)[0] == node:
-                dest_plug, src_plug = first, second
-            elif second.split(".", 1)[0] == node:
-                dest_plug, src_plug = second, first
-            else:
-                continue
-            try:
-                # disconnectAttr takes (source, destination): the plug that
-                # belongs to the copy is the *destination*.
-                cmds.disconnectAttr(src_plug, dest_plug)
-                self.log.debug(f"Detached copied node input {dest_plug} <- {src_plug}",
-                               source=_SOURCE, nodes=(node,))
-            except Exception as exc:
-                self.log.warn(
-                    f"Failed to detach {dest_plug} <- {src_plug}: {exc}",
-                    source=_SOURCE, nodes=(node,),
-                )
-
-    def _external_cc_destinations(self, cc_entry):
-        """Source CC outputs that belong to non-material nodes (direct topology)."""
-        filtered = []
-        for dest in cc_entry.get("cc_out_dests", []):
-            try:
-                dest_node = dest.split(".")[0]
-                dest_type = cmds.nodeType(dest_node)
-            except Exception as exc:
-                self.log.warn(f"Failed to identify CC destination {dest}: {exc}",
-                              source=_SOURCE, nodes=(dest.split(".")[0],))
-                filtered.append(dest)
-                continue
-            if self.config.get_material_config(dest_type):
-                self.log.debug(f"Excluding material CC destination {dest}", source=_SOURCE, nodes=(dest_node,))
-            else:
-                filtered.append(dest)
-        return filtered
-
-    def _restore_shared_source_chain(self, cc_entry):
-        """After the original CC is displaced by a new CC, if the intermediate node is
-        shared with the source material, re-route the source material attribute back to
-        the original CC to avoid polluting the source chain."""
-        src_cc_name = cc_entry.get("cc_node_name", "")
-        output_plug = cc_entry.get("output_plug")
-        if not src_cc_name or not output_plug:
-            return
-
-        try:
-            src_node_type = cmds.nodeType(src_cc_name)
-        except Exception as exc:
-            self.log.warn(f"Failed to identify source CC node {src_cc_name}: {exc}", source=_SOURCE, nodes=(src_cc_name,))
-            return
-
-        src_renderer = self.config.identify_cc_renderer(src_node_type)
-        if not src_renderer:
-            self.log.warn(f"Source CC node {src_cc_name} is not a known CC type", source=_SOURCE, nodes=(src_cc_name,))
-            return
-        src_cfg = self.config.get_color_correction_config(src_renderer)
-        if not src_cfg or not src_cfg.output:
-            self.log.warn(f"No source CC config for {src_cc_name}", source=_SOURCE, nodes=(src_cc_name,))
-            return
-
-        cc_out_nodes = {d.split(".")[0] for d in cc_entry.get("cc_out_dests", [])}
-        try:
-            # ``output_plug`` is the source CC's output slot, so only its
-            # destinations are relevant; ``source=False`` states that intent
-            # explicitly (the slot has no upstream, so this changes nothing
-            # today but removes a latent trap).
-            dest_plugs = cmds.listConnections(output_plug, plugs=True,
-                                              destination=True, source=False) or []
-        except Exception as exc:
-            self.log.warn(f"Failed to list destinations for {output_plug}: {exc}", source=_SOURCE, nodes=(self.utils.node_name_from_plug(output_plug),))
-            return
-
-        for dest_plug in dest_plugs:
-            dest_node = dest_plug.split(".")[0]
-            if dest_node in cc_out_nodes:
-                continue
-            try:
-                dest_type = cmds.nodeType(dest_node)
-            except Exception as exc:
-                self.log.warn(f"Failed to identify destination node {dest_node}: {exc}", source=_SOURCE, nodes=(dest_node,))
-                continue
-            if self.config.get_material_config(dest_type):
-                try:
-                    cmds.connectAttr(f"{src_cc_name}.{src_cfg.output}", dest_plug, force=True)
-                    self.log.info(f"Restored source CC chain to {dest_plug}", source=_SOURCE, nodes=(src_cc_name, dest_node))
-                except Exception as exc:
-                    self.log.warn(f"Failed to restore source chain to {dest_plug}: {exc}", source=_SOURCE, nodes=(src_cc_name, dest_node))

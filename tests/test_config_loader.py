@@ -138,23 +138,129 @@ def test_normal_mode_values_cover_tangent_and_object_space():
 
 def test_cc_configs_and_identify():
     loader = ConfigLoader()
-    cc_configs = loader.get_all_cc_configs()
-    expected = {
-        "maya": ("colorCorrect", [0, 360], 180),
-        "arnold": ("aiColorCorrect", [-1, 1], 0),
-        "redshift": ("RedshiftColorCorrection", [0, 360], 0),
-        "vray": ("VRayColorCorrection", [-180, 180], 0),
+    parameters = loader.get_cc_parameters()
+    assert set(parameters) == {
+        "gain", "offset", "gamma", "contrast", "contrast_pivot", "saturation", "hue",
     }
-    for renderer, (node_type, hue_range, center) in expected.items():
-        cc = cc_configs[renderer]
-        assert cc.node_type == node_type
-        assert cc.hue_range == hue_range
-        assert cc.hue_center == center
-        assert loader.identify_cc_renderer(node_type) == renderer
-    # maya declares gamma="" explicitly: it stays empty, not overwritten by common
-    assert cc_configs["maya"].gamma == ""
-    # vray likewise keeps its explicit gamma="" (common merging only fills gaps)
-    assert cc_configs["vray"].gamma == ""
+    assert parameters["gain"].type == "rgb"
+    assert parameters["gain"].neutral == (1.0, 1.0, 1.0)
+    assert parameters["gain"].combine == "multiply"
+    assert parameters["offset"].combine == "add"
+    assert parameters["contrast_pivot"].neutral is None
+    assert not hasattr(parameters["hue"], "period")
+
+    cc_configs = loader.get_all_cc_configs()
+    assert set(cc_configs) == {
+        "colorCorrect", "aiColorCorrect", "RedshiftColorCorrection",
+        "VRayColorCorrection",
+    }
+    expected = {
+        "maya": ("colorCorrect", "lookdevKit"),
+        "arnold": ("aiColorCorrect", "mtoa"),
+        "redshift": ("RedshiftColorCorrection", "redshift4maya"),
+        "vray": ("VRayColorCorrection", "vrayformaya"),
+    }
+    for renderer, (node_type, plugin) in expected.items():
+        target = loader.get_cc_target_config(renderer)
+        assert target.node_type == node_type
+        assert target.renderer == renderer
+        assert target.plugin == plugin
+        assert target.default_target is True
+        assert loader.get_cc_config_by_node_type(node_type) is target
+        assert loader.cc_target_by_renderer[renderer] is target
+        assert loader.cc_by_node_type[node_type] is target
+    assert loader.get_all_cc_types() == set(cc_configs)
+
+    maya = loader.get_cc_config_by_node_type("colorCorrect")
+    maya_hue = maya.get_mode("default").params[-1]
+    assert maya_hue.attribute == "hueShift"
+    assert maya_hue.encoding == "hue_degrees"
+    assert maya_hue.type == "float"
+    assert maya_hue.period == 360.0
+    assert maya_hue.center == 0.0
+    assert maya_hue.algorithm == "unknown"
+
+    arnold = loader.get_cc_config_by_node_type("aiColorCorrect")
+    arnold_gain = [m for m in arnold.get_mode("default").params
+                   if m.parameter == "gain"]
+    assert [m.attribute for m in arnold_gain] == ["multiply", "exposure"]
+    assert [m.encoding for m in arnold_gain] == ["identity_rgb", "pow2_stops"]
+    assert [m.type for m in arnold_gain] == ["rgb", "float"]
+    arnold_hue = [m for m in arnold.get_mode("default").params
+                  if m.parameter == "hue"][0]
+    assert arnold_hue.period == 1.0
+
+    redshift = loader.get_cc_config_by_node_type("RedshiftColorCorrection")
+    assert [mode.id for mode in redshift.modes] == ["default", "updated"]
+    assert redshift.get_mode("updated").when == (
+        redshift.get_mode("updated").when[0],
+        redshift.get_mode("updated").when[1],
+    )
+    assert [(c.attribute, c.value) for c in redshift.get_mode("updated").when] == [
+        ("xsiMode", False), ("updatedMode", True),
+    ]
+    assert redshift.get_mode("default").params[2].fixed_pivot == 0.5
+
+    vray = loader.get_cc_config_by_node_type("VRayColorCorrection")
+    assert vray.target_modes == ("advanced_gain", "standard")
+    assert vray.get_mode("advanced_printer").unsupported_reason
+    assert [mode.id for mode in vray.target_mode_configs] == [
+        "advanced_gain", "standard",
+    ]
+
+
+def test_cc_writable_support_scope():
+    loader = ConfigLoader()
+    arnold = loader.get_cc_config_by_node_type("aiColorCorrect")
+    assert all(mapping.writable for mapping in arnold.get_mode("default").params)
+
+    redshift = loader.get_cc_config_by_node_type("RedshiftColorCorrection")
+    for mode_id in ("default", "updated"):
+        by_attr = {mapping.parameter: mapping
+                   for mapping in redshift.get_mode(mode_id).params}
+        assert by_attr["gain"].attribute == "level"
+        assert by_attr["gain"].writable is True
+        assert by_attr["contrast"].writable is False
+        assert by_attr["hue"].writable is False
+    default = {mapping.parameter: mapping
+               for mapping in redshift.get_mode("default").params}
+    assert default["gamma"].writable is False
+    assert default["saturation"].writable is False
+    updated = {mapping.parameter: mapping
+               for mapping in redshift.get_mode("updated").params}
+    assert updated["gamma"].writable is True
+    assert updated["gamma"].accepts.values == (1.5, 2.0)
+    assert updated["saturation"].writable is True
+    assert updated["saturation"].accepts.range == (0.0, 1.0)
+
+    maya = loader.get_cc_config_by_node_type("colorCorrect")
+    assert all(not mapping.writable for mapping in maya.get_mode("default").params)
+
+    vray = loader.get_cc_config_by_node_type("VRayColorCorrection")
+    standard = {mapping.parameter: mapping
+                for mapping in vray.get_mode("standard").params}
+    assert all(mapping.writable for mapping in standard.values())
+    advanced = {mapping.parameter: mapping
+                for mapping in vray.get_mode("advanced_gain").params}
+    assert advanced["gain"].writable is True
+    assert advanced["offset"].writable is True
+    assert advanced["contrast"].writable is False
+    assert advanced["gamma"].writable is True
+    assert advanced["gamma"].target_only is True
+    assert advanced["gamma"].accepts.values == (1.5, 2.0)
+    assert [item.attribute for item in advanced["gamma"].derived] == [
+        "adv_base", "adv_brightness"]
+    assert [item.type for item in advanced["gamma"].derived] == [
+        "float", "float"]
+    assert advanced["saturation"].writable is False
+    assert advanced["hue"].writable is False
+    fstops = {mapping.parameter: mapping
+              for mapping in vray.get_mode("advanced_fstops").params}
+    assert fstops["gain"].writable is True
+    assert fstops["offset"].writable is True
+    assert fstops["contrast"].writable is False
+    assert fstops["saturation"].writable is False
+    assert fstops["hue"].writable is False
 
 
 def test_texture_channels_accessor():
@@ -254,12 +360,55 @@ def _write_temp_config(tmp_path):
         },
     }
     (tmp_path / "bumpNormal.json").write_text(json.dumps(bn), encoding="utf-8")
-    cc = {
-        "common": {"base": {"gamma": "gamma"}, "color": {"hue": "hue"}},
-        "mytest": {"material": {"node_type": "TestCC"}},
-    }
-    (tmp_path / "colorCorrection.json").write_text(json.dumps(cc), encoding="utf-8")
+    _write_cc_config_dir(tmp_path)
     return material_dir
+
+
+def _cc_common_payload():
+    return {
+        "parameters": {
+            "gain": {"type": "rgb", "neutral": [1.0, 1.0, 1.0],
+                     "combine": "multiply"},
+            "gamma": {"type": "float", "neutral": 1.0, "combine": "single"},
+        }
+    }
+
+
+def _cc_node_payload(node_type="TestCC", renderer="mytest",
+                     default_target=True, plugin="testPlugin"):
+    return {
+        "node_type": node_type,
+        "renderer": renderer,
+        "plugin": plugin,
+        "default_target": default_target,
+        "input": "input",
+        "output": "outColor",
+        "target_modes": ["default"] if default_target else [],
+        "modes": [{
+            "id": "default",
+            "when": [],
+            "params": [
+                {"parameter": "gain", "attribute": "gain",
+                 "encoding": "broadcast_float"},
+                {"parameter": "gamma", "attribute": "gamma",
+                 "encoding": "identity_float"},
+            ],
+        }],
+    }
+
+
+def _write_cc_config_dir(tmp_path, nodes=None, common=None):
+    cc_dir = tmp_path / "colorCorrection"
+    cc_dir.mkdir(exist_ok=True)
+    for old in cc_dir.glob("*.json"):
+        old.unlink()
+    (cc_dir / "common.json").write_text(
+        json.dumps(common if common is not None else _cc_common_payload()),
+        encoding="utf-8")
+    items = nodes if nodes is not None else [("TestCC.json", _cc_node_payload())]
+    for filename, payload in items:
+        (cc_dir / filename).write_text(json.dumps(payload), encoding="utf-8")
+    return cc_dir
 
 
 def test_renderer_config_common_merge(tmp_path, monkeypatch):
@@ -271,10 +420,105 @@ def test_renderer_config_common_merge(tmp_path, monkeypatch):
     assert bn.bump.scale == "scale"
     assert bn.normal.scale == "scale"
     assert bn.normal.input == ""
-    cc = loader.get_color_correction_config("mytest")
+    cc = loader.get_cc_target_config("mytest")
     assert cc.node_type == "TestCC"
-    assert cc.gamma == "gamma"
-    assert cc.hue == "hue"
+    assert [m.parameter for m in cc.get_mode("default").params] == ["gain", "gamma"]
+    assert loader.get_cc_target_config("mytest").get_mode("default").params[0].writable is True
+    assert cc.get_mode("default").params[0].attribute == "gain"
+
+
+def test_cc_config_writable_parsed_and_defaulted(tmp_path, monkeypatch):
+    _write_temp_config(tmp_path)
+    payload = _cc_node_payload()
+    payload["modes"][0]["params"][0]["writable"] = False
+    _write_cc_config_dir(tmp_path, nodes=[("TestCC.json", payload)])
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+    loader = ConfigLoader()
+    config = loader.get_cc_target_config("mytest")
+    assert config.get_mode("default").params[0].writable is False
+    assert config.get_mode("default").params[1].writable is True
+
+
+def test_cc_config_invalid_writable_rejected(tmp_path, monkeypatch):
+    _write_temp_config(tmp_path)
+    payload = _cc_node_payload()
+    payload["modes"][0]["params"][0]["writable"] = "yes"
+    _write_cc_config_dir(tmp_path, nodes=[("TestCC.json", payload)])
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+    loader = ConfigLoader()
+    assert loader.cc_by_node_type == {}
+    assert loader.cc_target_by_renderer == {}
+
+
+def test_cc_dual_index_same_renderer_and_non_default_source(tmp_path, monkeypatch):
+    _write_temp_config(tmp_path)
+    _write_cc_config_dir(tmp_path, nodes=[
+        ("ZZDefault.json", _cc_node_payload("ZZDefault", "shared", True)),
+        ("AACustom.json", _cc_node_payload("AACustom", "shared", False)),
+    ])
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+    loader = ConfigLoader()
+    assert set(loader.cc_by_node_type) == {"ZZDefault", "AACustom"}
+    assert loader.cc_target_by_renderer["shared"].node_type == "ZZDefault"
+    assert loader.get_cc_config_by_node_type("AACustom").default_target is False
+    assert "AACustom" in loader.get_all_cc_types()
+    assert loader.get_cc_target_config("shared").node_type == "ZZDefault"
+
+    import material_convert.core.config.loader as loader_module
+    original_listdir = loader_module.os.listdir
+
+    def reversed_listdir(path):
+        return list(reversed(original_listdir(path)))
+
+    monkeypatch.setattr(loader_module.os, "listdir", reversed_listdir)
+    swapped = ConfigLoader()
+    assert swapped.cc_target_by_renderer["shared"].node_type == "ZZDefault"
+    assert set(swapped.cc_by_node_type) == {"ZZDefault", "AACustom"}
+
+
+def test_cc_invalid_directory_is_rejected_atomically(tmp_path, monkeypatch):
+    from material_convert.core.logger import get_logger
+
+    _write_temp_config(tmp_path)
+    node = _cc_node_payload()
+    node["modes"][0]["params"][0]["encoding"] = "bogus"
+    _write_cc_config_dir(tmp_path, nodes=[("TestCC.json", node)])
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+    logger = get_logger()
+    logger.poll(0)
+    loader = ConfigLoader()
+    assert loader.cc_by_node_type == {}
+    assert loader.cc_target_by_renderer == {}
+    assert loader.get_cc_parameters() == {}
+    errors = [r for r in logger.poll(0) if r.level == "ERROR"]
+    assert any("TestCC.json:modes[0].params[0].encoding" in r.message
+               for r in errors)
+
+
+def test_cc_duplicate_type_filename_and_missing_common_param(tmp_path, monkeypatch):
+    _write_temp_config(tmp_path)
+    _write_cc_config_dir(tmp_path, nodes=[
+        ("TestCC.json", _cc_node_payload()),
+        ("Renamed.json", _cc_node_payload()),
+    ])
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+    assert ConfigLoader().cc_by_node_type == {}
+
+    node = _cc_node_payload()
+    node["modes"][0]["params"][0]["parameter"] = "missingParam"
+    _write_cc_config_dir(tmp_path, nodes=[("TestCC.json", node)])
+    assert ConfigLoader().cc_by_node_type == {}
+
+    _write_cc_config_dir(tmp_path, nodes=[
+        ("TestCC.json", _cc_node_payload(default_target=False)),
+    ])
+    assert ConfigLoader().cc_by_node_type == {}
+
+    _write_cc_config_dir(tmp_path, nodes=[
+        ("TestCC.json", _cc_node_payload("TestCC", "mytest", True)),
+        ("Other.json", _cc_node_payload("Other", "mytest", True)),
+    ])
+    assert ConfigLoader().cc_by_node_type == {}
 
 
 def test_material_config_section_prerequisites(tmp_path, monkeypatch):
@@ -367,8 +611,7 @@ def _write_extra_bn_config(tmp_path, extra_nodes, normal_file_source="outAlpha")
         },
     }
     (tmp_path / "bumpNormal.json").write_text(json.dumps(bn), encoding="utf-8")
-    (tmp_path / "colorCorrection.json").write_text(
-        json.dumps({"common": {}, "mytest": {}}), encoding="utf-8")
+    _write_cc_config_dir(tmp_path)
     return material_dir
 
 

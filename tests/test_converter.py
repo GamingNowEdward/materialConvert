@@ -257,7 +257,7 @@ def _convert_with_scene(monkeypatch, scene, total_sgs=1, alpha_issues=None,
 
 def test_successful_conversion_applies_deferred_alpha_luminance(monkeypatch):
     scene = FakeScene({"sg1.surfaceShader": "src.outColor"})
-    alpha_issue = "baseColor: Alpha Is Luminance enabled on tex1 for a non-opacity channel"
+    alpha_issue = "baseColor: alphaIsLuminance not enabled"
     result, attr = _convert_with_scene(
         monkeypatch, scene, alpha_issues=[alpha_issue])
 
@@ -272,12 +272,12 @@ def test_floating_material_success_applies_deferred_alpha_luminance(monkeypatch)
     scene = FakeScene({})
     result, attr = _convert_with_scene(
         monkeypatch, scene, total_sgs=0,
-        alpha_issues=["metallic: Alpha Is Luminance enabled on tex1 for a non-opacity channel"])
+        alpha_issues=["metallic: alphaIsLuminance not enabled"])
 
     assert result.converted is True
     assert result.wired == 0
     assert len(attr.alpha_calls) == 1
-    assert any("Alpha Is Luminance" in issue for issue in result.issues)
+    assert any("alphaIsLuminance" in issue for issue in result.issues)
 
 
 def test_failed_snapshot_does_not_apply_alpha_luminance(monkeypatch):

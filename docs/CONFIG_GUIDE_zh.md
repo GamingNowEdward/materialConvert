@@ -17,10 +17,10 @@
 | 文件 | 必要性 | 作用 | 缺失时的行为 |
 |---|---|---|---|
 | `config/material/<NodeType>.json` | **必选** | 材质节点元数据 + 属性映射 + 置换配置 | 工具完全不认识该材质 |
-| `config/bumpNormal.json` | 强烈推荐 | 凹凸/法线节点映射（按 `renderer` 键查找） | 转换时跳过凹凸/法线处理 |
-| `config/colorCorrection.json` | 强烈推荐 | 颜色校正（CC）节点映射（按 `renderer` 键查找） | CC 链不转换，贴图直接连到目标属性 |
+| `config/bumpNormal.json` | 强烈推荐 | 凹凸/法线节点映射（源按节点类型，目标按 `renderer`） | 转换时跳过凹凸/法线处理 |
+| `config/colorCorrection/` | 强烈推荐 | 颜色校正（CC）节点映射（源按节点类型，目标按 `renderer`） | CC 链不转换，贴图直接连到目标属性 |
 
-> `renderer` 键是三份配置之间的关联纽带：材质 JSON 中声明的 `renderer` 值（如 `"vray"`）会被用于在 `bumpNormal.json` 和 `colorCorrection.json` 中查找同名的段。
+> `renderer` 键是三份配置之间的关联纽带：材质 JSON 中声明的 `renderer` 值（如 `"vray"`）会被用于在 `bumpNormal.json` 和 `colorCorrection/` 中查找对应配置。
 
 ---
 
@@ -77,7 +77,7 @@
 | 字段 | 必填 | 说明 |
 |---|---|---|
 | `node_type` | ✅ | Maya 节点类型名，**必须与实际类型精确一致（区分大小写）**。同时是整个配置体系的主键：转换目标选择、材质识别、Builder 下拉框都以此为准 |
-| `renderer` | ✅ | 渲染器查找键。内置取值为 `"arnold"`、`"redshift"`、`"vray"`；也允许自定义键。用于在 `bumpNormal.json` / `colorCorrection.json` 中查找对应段，以及 Alpha Is Luminance 等按渲染器的特殊逻辑 |
+| `renderer` | ✅ | 渲染器查找键。内置取值为 `"arnold"`、`"redshift"`、`"vray"`；也允许自定义键。用于在 `bumpNormal.json` / `colorCorrection/` 中查找对应段，以及 Alpha Is Luminance 等按渲染器的特殊逻辑 |
 | `uiPanel_display_name` | ✅ | UI 下拉框显示名称（缺省回落到 `node_type`） |
 | `short_name` | 建议 | 转换后新材质的命名后缀：`{源材质名}_{short_name}`（缺省用 `"converted"`）。现有约定：`aiStd` / `aiPBR` / `rsStd` / `rsPBR` / `rsStdMat` / `vray` |
 | `plugin` | 建议 | 渲染器插件模块名（如 `mtoa` / `redshift4maya` / `vrayformaya`）。仅 Debug 校验使用：检测插件加载状态，未安装则该渲染器整组 SKIP，不会误报拼写错误 |
@@ -368,52 +368,54 @@ Redshift 段（共享类型，bump 与 normal 是同一节点类型，仅 `is_no
 
 ---
 
-## 第三步：`colorCorrection.json` 渲染器段
+<a id="cc-setup"></a>
 
-每个渲染器段包含三个子块：
+## 第三步：颜色校正节点
+
+### 新增渲染器的 CC 节点
+
+1. **先确认节点。** 在 Maya 加载插件，创建一个 CC，记录插件名、大小写准确的节点类型、颜色输入和输出插槽、模式开关及参数的真实属性名、类型、默认值和硬范围。面板上的名称可能与属性名不同。
+2. **创建节点文件。** 在 [colorCorrection 目录](../config/colorCorrection/) 下按节点类型创建 `<node_type>.json`。`renderer` 要与材质 JSON 一致。同一渲染器的多个材质共用一种 CC 时，只需一份节点文件。
+3. **指定转换方向。** 源端按节点类型识别，目标端和 Builder 按渲染器查找唯一的 `default_target: true`。给已有渲染器增加另一种源节点时设为 `false`。同一节点的多个模式写入同一个文件，用互斥的 `when` 条件区分。只把允许写入的模式按优先级列入 `target_modes`。
+
+下面用虚构的 `ExampleColorCorrect.json` 演示最小配置。假设 `level` 是以 1 为中性值的标量倍率，读到 2 时通用 `gain` 为 (2, 2, 2)。实际接入时替换示例名称。真实节点可对照 [Arnold](../config/colorCorrection/aiColorCorrect.json) 和[多模式 V-Ray](../config/colorCorrection/VRayColorCorrection.json)。
 
 ```json
-"vray": {
-  "material": {
-    "node_type": "VRayColorCorrection",
-    "input": "texture_map",
-    "output": "outColor"
-  },
-  "base": {
-    "gamma": "",
-    "contrast": "contrast",
-    "gain": "brightness"
-  },
-  "color": {
-    "hue": "hue_shift",
-    "saturation": "saturation",
-    "hue_range": [-180, 180],
-    "hue_center": 0
-  }
+{
+  "node_type": "ExampleColorCorrect",
+  "renderer": "example",
+  "plugin": "examplePlugin",
+  "default_target": true,
+  "input": "inputColor",
+  "output": "outColor",
+  "target_modes": ["default"],
+  "modes": [
+    {
+      "id": "default",
+      "when": [],
+      "params": [
+        {
+          "parameter": "gain",
+          "attribute": "level",
+          "encoding": "broadcast_float"
+        }
+      ]
+    }
+  ]
 }
 ```
 
-| 子块 | 字段 | 说明 |
-|---|---|---|
-| `material` | `node_type` / `input` / `output` | CC 节点类型、贴图输入属性、输出属性 |
-| `base` | `gamma` / `contrast` / `gain` | 明度类控制属性；不支持的控制写空字符串（如 V-Ray 无 gamma 控制） |
-| `color` | `hue` / `saturation` | 色相/饱和度控制属性 |
-| `color` | `hue_range` / `hue_center` | hue 归一化参数，见下文 |
+每条映射的 `encoding` 唯一决定原生 Maya 属性类型与通用参数类型（例如 `broadcast_float` 读取标量原生属性并转为 RGB `gain`）。不要在参数映射或 `derived` 输出上写 `type`；加载器会按编码推导原生类型供 Config Validation 核对，旧字段必须删除。`common.json` 的参数项保留 `type`、`neutral`、`combine`；通用 Hue 周期固定为 360°，不再在这里声明。各节点的 Hue 映射仍各自声明 `period` 与 `center`。
 
-### hue 归一化语义
+**选择映射。** 优先复用 [common.json](../config/colorCorrection/common.json) 的七个通用参数。先用灰阶和彩色输入区分乘法、加法和曝光档数，再决定映射到 `gain` 还是 `offset`。只要现有算法能够表达，添加节点 JSON 即可。未验证的已知参数用 `writable: false` 保留检测，非中性值会进入 `issues`。未声明的参数不会自动上报。新算法需要先扩展通用编码、解码、配置校验和测试，再启用写入。不要在 Python 中按渲染器名称分支。
 
-各渲染器的 hue 属性量纲不同，转换时统一经过**通用偏移角 [-180, 180]**（0 = 不变）：
+**验证新节点。** 在仓库根目录执行以下命令。没有报错且退出码为 0 表示 CC 目录通过结构校验。单个文件出错会使整套 CC 配置无法加载。
 
-- `hue_range`：该渲染器 hue 属性的合法取值区间
-- `hue_center`：中性点（"无变化"）对应的原始值。偏移型属性（Arnold/V-Ray）中性点为 0；绝对型属性（Maya [0,360]）中性点为 180
+```shell
+python -B -c "from material_convert.core.config.schema import validate_color_correction_files as check; errors = check(); print(*errors, sep='\n'); raise SystemExit(bool(errors))"
+```
 
-换算示例：Redshift `hue=90` → 通用偏移 90 → Arnold `hueShift=0.5`。
-
-### 缺省行为
-
-未添加渲染器段（或 `node_type` 为空）时：CC 链不转换，纹理经 `_smart_connect()` 直接连接到目标材质属性，其余属性照常传递。
-
----
+重新启动工具，在 Maya 的 **Log → Config Validation** 核对实际插槽。插件未加载成功时显示 SKIP，仍需在装好插件的环境复测。分别把新节点用作源和默认目标，检查模式、参数回读、SG 接线和 Builder 的完整链。用相同 ACEScg 输入对比直通、中性和非中性线性 EXR，按[转换规格第 3 节](CONVERSION_SPEC_zh.md#cc)验收，实验结论写入文档。
 
 ## 验证流程
 
@@ -423,7 +425,7 @@ Maya 节点类型名区分大小写，添加前必须验证：
 
 ```python
 import maya.cmds as cmds
-n = cmds.createNode("YourMaterialType")   # 若警告 Unrecognized node type 则名字有误
+n = cmds.shadingNode("YourMaterialType", asShader=True)   # 若警告 Unrecognized node type 则名字有误
 cmds.delete(n)                             # 验证后立即删除
 ```
 
@@ -487,14 +489,15 @@ arnold → ai    redshift → rs    vray → vray
 
 新增一个渲染器材质类型的完整清单：
 
-- [ ] 已用 `cmds.createNode` 验证 Maya 实际节点类型名（区分大小写）
+- [ ] 已用 `cmds.shadingNode` 验证 Maya 实际节点类型名（区分大小写）
 - [ ] `config/material/<NodeType>.json`：`material` 块含 `node_type` / `renderer`（内置：arnold/redshift/vray）/ `uiPanel_display_name`
 - [ ] 属性段的键与通用属性总表完全一致；不支持项写 `""` 或整段省略
 - [ ] 需要开关/默认值的属性已配置 prerequisites（材质级或属性级）
 - [ ] 源属性若为 glossiness（数值与 roughness 相反），已在 `material.invert` 声明（含开关条件）
 - [ ] `displacement` 块已按哨兵值语义正确填写（或确认不支持）
 - [ ] `bumpNormal.json` 已添加同名 `renderer` 段（bump + normal），三种模式判别正确
-- [ ] `colorCorrection.json` 已添加同名 `renderer` 段，`hue_range` / `hue_center` 符合该渲染器量纲
+- [ ] CC 节点文件名匹配类型，渲染器有唯一默认目标。
+- [ ] 已分别测试源模式和目标模式，确认未支持的非中性参数会进入 `issues`，并记录线性 EXR 最大通道误差（≤ 0.05）。
 - [ ] 运行 Log 标签页 Config Validation：无 ERROR/WARN（插件未装时整组 SKIP 属正常）
 - [ ] `python -m pytest tests/ -v` 通过
 - [ ] 本地 `mayapy -m unittest discover -s tests/mayapy -t tests -v` 通过（新渲染器自动纳入交叉转换矩阵）
@@ -510,7 +513,7 @@ arnold → ai    redshift → rs    vray → vray
 | 下拉框里找不到新材质 | JSON 解析失败（查看日志中的 ConfigLoader ERROR）；或文件不在 `config/material/` 下 |
 | 某些属性转过去全是空的 | 属性值为 `""`（视为不支持）；或键名与通用属性总表不一致 |
 | 凹凸/法线没有被转换 | `bumpNormal.json` 缺少该渲染器的段，或 `renderer` 键与材质 JSON 中声明的不一致 |
-| CC 链没有转换、贴图直连了 | 目标渲染器在 `colorCorrection.json` 中无配置（属预期降级行为），或 `node_type` 为空 |
+| CC 链没有转换、贴图直连了 | 目标渲染器在 `colorCorrection/` 中无配置（属预期降级行为），或 `node_type` 为空 |
 | Debug 校验报某属性不存在 | 映射的 Maya 属性名拼写错误；若整组 SKIP 则是插件未安装（正常忽略） |
-| hue 转换结果偏差 | `hue_range` / `hue_center` 与该渲染器实际量纲不符 |
+| hue 转换结果偏差 | `period` / `center` / `range` 与该渲染器实际量纲或硬范围不符 |
 | 置换没有创建节点 | `node_type` 写的是哨兵值 `displacementShader`（预期直连 SG）；或 `displacementTexture` 为空（视为不支持置换） |

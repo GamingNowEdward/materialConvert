@@ -98,6 +98,7 @@ class AttributeConverter:
         failed = []
         fixed = []
         notes = []
+        found_alpha = False
         checked = 0
         seen_plugs = set()
         for common_attr, maya_attr in target_config.attr_map.items():
@@ -131,28 +132,30 @@ class AttributeConverter:
                 # _trace_alpha_plug at DEBUG.
                 continue
 
+            found_alpha = True
             tex_node = alpha_plug.split(".")[0]
             try:
-                if (cmds.attributeQuery("alphaIsLuminance", node=tex_node, exists=True)
-                        and not cmds.getAttr(f"{tex_node}.alphaIsLuminance")):
-                    cmds.setAttr(f"{tex_node}.alphaIsLuminance", True)
-                    if tex_node not in fixed:
-                        fixed.append(tex_node)
-                    # Every common attr reaching here is a non-opacity channel
-                    # (opacity is in _FIX_ALPHA_SKIP), so record it: enabling
-                    # Alpha Is Luminance changes the texture's semantics and the
-                    # user must be able to see it in the result.
-                    notes.append(
-                        f"{common_attr}: Alpha Is Luminance enabled on {tex_node} "
-                        f"for a non-opacity channel")
-                    self.log.debug(f"Enabled Alpha Is Luminance on {tex_node}", source=_SOURCE, nodes=(tex_node,))
+                if cmds.attributeQuery("alphaIsLuminance", node=tex_node, exists=True):
+                    if cmds.getAttr(f"{tex_node}.alphaIsLuminance"):
+                        self.log.debug(
+                            f"Alpha Is Luminance already enabled on {tex_node}",
+                            source=_SOURCE,
+                            nodes=(tex_node,),
+                        )
+                    else:
+                        cmds.setAttr(f"{tex_node}.alphaIsLuminance", True)
+                        if tex_node not in fixed:
+                            fixed.append(tex_node)
+                            self.log.info(
+                                f"Enabled Alpha Is Luminance on {tex_node}",
+                                source=_SOURCE,
+                                nodes=(tex_node,),
+                            )
             except Exception as exc:
                 self.log.warn(f"Failed to enable alphaIsLuminance on {tex_node}: {exc}", source=_SOURCE, nodes=(tex_node,))
                 failed.append(common_attr)
 
-        if fixed:
-            self.log.info(f"Enabled Alpha Is Luminance on {len(fixed)} texture node(s)", source=_SOURCE, nodes=tuple(fixed))
-        elif checked:
+        if checked and not found_alpha:
             self.log.debug(
                 f"Alpha Is Luminance: no alpha source on {checked} checked plug(s)",
                 source=_SOURCE,

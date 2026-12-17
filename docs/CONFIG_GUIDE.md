@@ -17,10 +17,10 @@ Source material attributes → [Source JSON config] → Universal format → [Ta
 | File | Required | Purpose | Behavior When Missing |
 |---|---|---|---|
 | `config/material/<NodeType>.json` | **Required** | Material node metadata + attribute mapping + displacement config | The tool does not recognize the material at all |
-| `config/bumpNormal.json` | Strongly recommended | Bump/normal node mappings (looked up by `renderer` key) | Bump/normal conversion is skipped |
-| `config/colorCorrection.json` | Strongly recommended | Color correction (CC) node mapping (looked up by `renderer` key) | CC chain not converted; texture connects directly to target attributes |
+| `config/bumpNormal.json` | Strongly recommended | Bump/normal node mappings (source by node type, target by `renderer`) | Bump/normal conversion is skipped |
+| `config/colorCorrection/` | Strongly recommended | Color correction (CC) node mapping (source by node type, target by `renderer`) | CC chain not converted; texture connects directly to target attributes |
 
-> The `renderer` key is the link between the three configs: the value declared in the material JSON (e.g. `"vray"`) is used to look up the same-named section in `bumpNormal.json` and `colorCorrection.json`.
+> The `renderer` key is the link between the three configs: the value declared in the material JSON (e.g. `"vray"`) is used to look up the matching configuration in `bumpNormal.json` and `colorCorrection/`.
 
 ---
 
@@ -77,7 +77,7 @@ Create a new JSON file under `config/material/`. **The file name is not used for
 | Field | Required | Description |
 |---|---|---|
 | `node_type` | ✅ | Maya node type name, **must exactly match the real type (case-sensitive)**. It is also the primary key of the whole config system: conversion target selection, material identification, and the Builder dropdown all rely on it |
-| `renderer` | ✅ | Renderer lookup key. Built-in values are `"arnold"`, `"redshift"`, and `"vray"`; custom renderer keys are allowed. Looks up sections in `bumpNormal.json` / `colorCorrection.json` and drives per-renderer logic such as Alpha Is Luminance |
+| `renderer` | ✅ | Renderer lookup key. Built-in values are `"arnold"`, `"redshift"`, and `"vray"`; custom renderer keys are allowed. Looks up sections in `bumpNormal.json` / `colorCorrection/` and drives per-renderer logic such as Alpha Is Luminance |
 | `uiPanel_display_name` | ✅ | Display name in UI dropdowns (falls back to `node_type` if absent) |
 | `short_name` | Recommended | Naming suffix for converted materials: `{source_material}_{short_name}` (defaults to `"converted"`). Existing conventions: `aiStd` / `aiPBR` / `rsStd` / `rsPBR` / `rsStdMat` / `vray` |
 | `plugin` | Recommended | Renderer plugin module name (e.g. `mtoa` / `redshift4maya` / `vrayformaya`). Used only by Debug validation: checks plugin load state; if not installed, the whole renderer group is SKIPped instead of misreported as spelling errors |
@@ -368,52 +368,54 @@ Redshift section (shared type — bump and normal are the same node type, differ
 
 ---
 
-## Step 3: `colorCorrection.json` Renderer Section
+<a id="cc-setup"></a>
 
-Each renderer section contains three sub-blocks:
+## Step 3: Color correction nodes
+
+### Add a CC node for a new renderer
+
+1. **Inspect a real node in Maya.** Load the plugin and record its name, the exact case-sensitive node type, input and output plugs, mode switches, attribute names, types, defaults and hard limits. UI labels may differ from plug names.
+2. **Create one file per node type.** Save `<node_type>.json` in [colorCorrection](../config/colorCorrection/). Match `renderer` to the material JSON. Materials sharing a CC type use the same file.
+3. **Choose the direction.** Sources are identified by node type. Conversion targets and Builder use the single `default_target: true` node per renderer. Set this to `false` for an additional source type. Keep modes of the same node in one file with mutually exclusive `when` conditions. List only writable modes in `target_modes`, in preference order.
+
+This fictional `ExampleColorCorrect.json` assumes a scalar multiplier named `level` with neutral value 1. A value of 2 decodes to RGB `gain` (2, 2, 2). Replace the example names with real ones. See [Arnold](../config/colorCorrection/aiColorCorrect.json) and [V-Ray with multiple modes](../config/colorCorrection/VRayColorCorrection.json).
 
 ```json
-"vray": {
-  "material": {
-    "node_type": "VRayColorCorrection",
-    "input": "texture_map",
-    "output": "outColor"
-  },
-  "base": {
-    "gamma": "",
-    "contrast": "contrast",
-    "gain": "brightness"
-  },
-  "color": {
-    "hue": "hue_shift",
-    "saturation": "saturation",
-    "hue_range": [-180, 180],
-    "hue_center": 0
-  }
+{
+  "node_type": "ExampleColorCorrect",
+  "renderer": "example",
+  "plugin": "examplePlugin",
+  "default_target": true,
+  "input": "inputColor",
+  "output": "outColor",
+  "target_modes": ["default"],
+  "modes": [
+    {
+      "id": "default",
+      "when": [],
+      "params": [
+        {
+          "parameter": "gain",
+          "attribute": "level",
+          "encoding": "broadcast_float"
+        }
+      ]
+    }
+  ]
 }
 ```
 
-| Sub-block | Fields | Description |
-|---|---|---|
-| `material` | `node_type` / `input` / `output` | CC node type, texture input attribute, output attribute |
-| `base` | `gamma` / `contrast` / `gain` | Brightness-family controls; use empty strings for unsupported controls (e.g. V-Ray has no gamma control) |
-| `color` | `hue` / `saturation` | Hue/saturation control attributes |
-| `color` | `hue_range` / `hue_center` | Hue normalization parameters, see below |
+Each `encoding` determines the native Maya attribute type and the common parameter type (for example `broadcast_float` reads a scalar native attribute as RGB `gain`). Do not write `type` on parameter or `derived` mappings; the loader derives the native type for Config Validation, and removing that field is required. `common.json` parameter entries keep `type`, `neutral` and `combine`; the common Hue period is fixed at 360 degrees and is not declared there. Each node's Hue mapping still declares its own `period` and `center`.
 
-### Hue Normalization Semantics
+**Select the mapping.** Reuse the seven parameters in [common.json](../config/colorCorrection/common.json). Use gray and color samples to distinguish multiplication, addition and exposure stops before choosing `gain` or `offset`. Existing algorithms only require a new JSON file. For a known but unverified parameter, use `writable: false` to report non-neutral values in `issues`. Undeclared attributes are not detected. For new math, extend the generic codec, validation and tests before enabling writes. Keep renderer-specific branches out of Python.
 
-Hue attributes have different scales across renderers; conversion goes through a **universal offset angle [-180, 180]** (0 = no change):
+**Validate the new node.** Run this command at the repository root. No errors and exit code 0 indicate a valid CC directory. One invalid file prevents the whole CC directory from loading.
 
-- `hue_range`: legal value interval of the renderer's hue attribute
-- `hue_center`: neutral point ("no change") in raw units. Offset-type attributes (Arnold/V-Ray) center at 0; absolute-type attributes (Maya [0,360]) center at 180
+```shell
+python -B -c "from material_convert.core.config.schema import validate_color_correction_files as check; errors = check(); print(*errors, sep='\n'); raise SystemExit(bool(errors))"
+```
 
-Conversion example: Redshift `hue=90` → universal offset 90 → Arnold `hueShift=0.5`.
-
-### Fallback Behavior
-
-Without a renderer section (or with empty `node_type`): the CC chain is not converted; textures connect directly to the target material attribute via `_smart_connect()`; all other attributes transfer normally.
-
----
+Restart the tool and run **Log → Config Validation** in Maya. A plugin SKIP needs a retest with the plugin installed. Exercise the new source and the renderer’s default target separately. Check mode and parameter readback, SG wiring and the Builder full chain. Compare bypass, neutral and non-neutral linear EXRs with identical ACEScg inputs against [section 3 of the conversion spec](CONVERSION_SPEC.md#cc). Record experimental results in the spec.
 
 ## Verification Workflow
 
@@ -423,7 +425,7 @@ Maya node type names are case-sensitive; always verify before authoring:
 
 ```python
 import maya.cmds as cmds
-n = cmds.createNode("YourMaterialType")   # A warning "Unrecognized node type" means the name is wrong
+n = cmds.shadingNode("YourMaterialType", asShader=True)   # A warning "Unrecognized node type" means the name is wrong
 cmds.delete(n)                             # Delete immediately after verification
 ```
 
@@ -487,14 +489,15 @@ E.g. bump nodes `{source}_{short}{Bump|Nrm}`, CC nodes `{sourceCC}_{short}`, dis
 
 Complete list for adding a new renderer material type:
 
-- [ ] Verified the real Maya node type name via `cmds.createNode` (case-sensitive)
+- [ ] Verified the real Maya node type name via `cmds.shadingNode` (case-sensitive)
 - [ ] `config/material/<NodeType>.json`: `material` block contains `node_type` / `renderer` (built-in: arnold/redshift/vray) / `uiPanel_display_name`
 - [ ] Attribute section keys match the universal attribute table exactly; unsupported entries use `""` or omit the section
 - [ ] Attributes needing toggles/defaults have prerequisites configured (material-level or attribute-level)
 - [ ] Source attributes stored as glossiness (inverse of roughness) are declared in `material.invert` (with the toggle condition)
 - [ ] `displacement` block filled correctly per sentinel semantics (or confirmed unsupported)
 - [ ] `bumpNormal.json` has a same-named `renderer` section (bump + normal), with the correct mode among the three
-- [ ] `colorCorrection.json` has a same-named `renderer` section with `hue_range` / `hue_center` matching the renderer's scale
+- [ ] CC filenames match node types and each renderer has one default target.
+- [ ] Test source and target modes separately, confirm unsupported non-neutral values appear in `issues`, and record the maximum linear EXR channel error (≤ 0.05).
 - [ ] Ran Log-tab Config Validation: no ERROR/WARN (whole-group SKIP due to missing plugins is normal)
 - [ ] `python -m pytest tests/ -v` passes
 - [ ] `mayapy -m unittest discover -s tests/mayapy -t tests -v` passes locally (a new renderer is picked up by the cross-conversion matrix automatically)
@@ -510,7 +513,7 @@ Complete list for adding a new renderer material type:
 | New material missing from dropdowns | JSON parse failure (check ConfigLoader ERROR logs); or file not under `config/material/` |
 | Some attributes arrive empty | Value is `""` (treated as unsupported); or key mismatches the universal attribute table |
 | Bump/normal not converted | Missing renderer section in `bumpNormal.json`, or its key differs from the material JSON's `renderer` value |
-| CC chain not converted, texture direct-connected | Target renderer unconfigured in `colorCorrection.json` (expected degradation), or `node_type` empty |
+| CC chain not converted, texture direct-connected | Target renderer unconfigured in `colorCorrection/` (expected degradation), or `node_type` empty |
 | Validation reports attribute not existing | Mapped Maya attribute name misspelled; whole-group SKIP means the plugin isn't installed (normally ignored) |
-| Hue conversion results off | `hue_range` / `hue_center` mismatch the renderer's actual scale |
+| Hue conversion results off | `period` / `center` / `range` mismatch the renderer's actual scale or hard bounds |
 | No displacement node created | `node_type` is the sentinel `displacementShader` (expected direct-to-SG); or `displacementTexture` empty (treated as unsupported) |

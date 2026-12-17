@@ -1,80 +1,7 @@
 import pytest
 
-from material_convert.core.config.loader import ColorCorrectionConfig, ConfigLoader
 from material_convert.core.logger import LogLevel, Logger
 import material_convert.core.scene.node_utils as node_utils
-
-
-def _cc(hue_range=None, hue_center=0):
-    data = {}
-    if hue_range is not None:
-        data["color"] = {"hue_range": hue_range, "hue_center": hue_center}
-    return ColorCorrectionConfig(data, "test")
-
-
-def test_hue_no_range_passthrough():
-    plain = _cc(None, 0)
-    assert node_utils._hue_to_offset(42, plain) == 42
-    assert node_utils._offset_to_hue(-7, plain) == -7
-
-
-def test_hue_roundtrip_symmetric():
-    arnold = _cc([-1, 1], 0)
-    for v in (-1, -0.5, 0, 0.25, 1):
-        offset = node_utils._hue_to_offset(v, arnold)
-        assert offset == pytest.approx(v * 180)
-        assert node_utils._offset_to_hue(offset, arnold) == pytest.approx(v)
-
-
-def test_hue_roundtrip_center_offset():
-    maya = _cc([0, 360], 180)
-    for v in (0, 30, 90, 180, 270, 350):
-        offset = node_utils._hue_to_offset(v, maya)
-        assert -180 <= offset <= 180
-        assert node_utils._offset_to_hue(offset, maya) == pytest.approx(v)
-
-
-def test_hue_offset_wraps():
-    maya = _cc([0, 360], 180)
-    assert node_utils._hue_to_offset(0, maya) == -180
-    assert node_utils._hue_to_offset(350, maya) == 170
-    assert node_utils._hue_to_offset(200, maya) == 20
-    assert node_utils._offset_to_hue(-180, maya) == 0
-    assert node_utils._offset_to_hue(170, maya) == 350
-
-
-def test_hue_across_renderers():
-    rs = _cc([0, 360], 0)
-    arnold = _cc([-1, 1], 0)
-    maya = _cc([0, 360], 180)
-    vray = _cc([-180, 180], 0)
-    # AGENTS.md trap: Redshift hue=0 must round-trip to Arnold's neutral value 0
-    offset = node_utils._hue_to_offset(0, rs)
-    assert node_utils._offset_to_hue(offset, arnold) == pytest.approx(0)
-    # Redshift hue=30 -> symmetric scaling for Arnold
-    offset = node_utils._hue_to_offset(30, rs)
-    assert node_utils._offset_to_hue(offset, arnold) == pytest.approx(30 / 180)
-    # Arnold hue=0.5 -> Maya's centre offset
-    offset = node_utils._hue_to_offset(0.5, arnold)
-    assert node_utils._offset_to_hue(offset, maya) == pytest.approx(270)
-    # Redshift hue=45 -> V-Ray angle passes straight through
-    offset = node_utils._hue_to_offset(45, rs)
-    assert node_utils._offset_to_hue(offset, vray) == pytest.approx(45)
-
-
-def test_hue_roundtrip_with_real_configs():
-    loader = ConfigLoader()
-    samples = {
-        "maya": (0, 30, 90, 180, 270, 340),
-        "arnold": (-1, -0.5, 0, 0.5, 1),
-        "redshift": (0, 30, 90, 180, 270, 340),
-        "vray": (-180, -90, 0, 90, 180),
-    }
-    for renderer, values in samples.items():
-        cc = loader.get_color_correction_config(renderer)
-        for v in values:
-            offset = node_utils._hue_to_offset(v, cc)
-            assert node_utils._offset_to_hue(offset, cc) == pytest.approx(v)
 
 
 def test_smart_connect_direct(monkeypatch):
@@ -148,65 +75,45 @@ def test_smart_connect_empty_plug():
     assert len(warns) == 2
 
 
-def test_collect_cc_chain_params_read_failure_reports_issue(monkeypatch):
-    config = ConfigLoader().get_color_correction_config("arnold")
-    log = Logger()
+def test_raw_cc_access_helpers(monkeypatch):
+    calls = []
+    values = {"cc1.level": 2.0}
 
-    def get_attr(plug):
-        if plug == "cc1.gamma":
-            raise RuntimeError("gamma read failed")
-        return 1.0
-
-    monkeypatch.setattr(node_utils.cmds, "getAttr", get_attr)
+    monkeypatch.setattr(node_utils.cmds, "objExists",
+                        lambda plug: plug in values)
+    monkeypatch.setattr(node_utils.cmds, "getAttr",
+                        lambda plug: values[plug])
     monkeypatch.setattr(node_utils.cmds, "listConnections",
-                        lambda *a, **k: ["file1.outColor"])
-    issues = []
-    result = node_utils.collect_cc_chain_params(
-        "cc1", config, logger=log, issues=issues)
-
-    assert len(result) == 2
-    params, input_plug = result
-    assert params["gamma"] is None
-    assert input_plug == "file1.outColor"
-    assert issues and "cc1.gamma" in issues[0]
-    assert "gamma read failed" in issues[0]
-    warns = [r for r in log.poll(0) if r.level == LogLevel.WARN]
-    assert warns and warns[0].nodes == ("cc1",)
-    assert "Failed to read CC cc1.gamma" in warns[0].message
-
-
-def test_set_cc_params_write_failure_reports_issue_with_value(monkeypatch):
-    config = ConfigLoader().get_color_correction_config("arnold")
-    log = Logger()
-    attempts = []
-
-    def set_attr(plug, value):
-        attempts.append((plug, value))
-        if plug == "newCC.gamma":
-            raise RuntimeError("locked gamma")
-
-    monkeypatch.setattr(node_utils.cmds, "setAttr", set_attr)
-    issues = node_utils.set_cc_params(
-        "newCC", {"gamma": 2.5, "hue": 0.5}, config, logger=log)
-
-    writes = dict(attempts)
-    assert writes["newCC.gamma"] == 2.5
-    assert writes["newCC.hueShift"] == pytest.approx(0.5 / 180)
-    assert len(issues) == 1
-    assert "newCC.gamma" in issues[0]
-    assert "2.5" in issues[0]
-    assert "locked gamma" in issues[0]
-    warns = [r for r in log.poll(0) if r.level == LogLevel.WARN]
-    assert warns and warns[0].nodes == ("newCC",)
-    assert "Failed to set gamma on newCC" in warns[0].message
-
-
-def test_set_cc_params_success_returns_no_issues(monkeypatch):
-    config = ConfigLoader().get_color_correction_config("arnold")
-    written = []
+                        lambda plug, **kwargs: ["tex1.outColor"]
+                        if plug == "cc1.input" else [])
     monkeypatch.setattr(node_utils.cmds, "setAttr",
-                        lambda plug, value: written.append((plug, value)))
-    issues = node_utils.set_cc_params(
-        "newCC", {"gamma": 1.5}, config, logger=Logger())
-    assert written == [("newCC.gamma", 1.5)]
-    assert issues == []
+                        lambda plug, *args: calls.append((plug, args)))
+
+    assert node_utils.cc_attribute_exists("cc1", "level") is True
+    assert node_utils.cc_attribute_exists("cc1", "missing") is False
+    assert node_utils.read_cc_raw_attr("cc1", "level") == 2.0
+    assert node_utils.is_cc_attr_driven("cc1", "input") is True
+    assert node_utils.is_cc_attr_driven("cc1", "level") is False
+    node_utils.set_cc_raw_attr("cc1", "level", 3.0)
+    node_utils.set_cc_raw_attr("cc1", "rgb", (0.1, 0.2, 0.3))
+    assert calls == [("cc1.level", (3.0,)),
+                     ("cc1.rgb", (0.1, 0.2, 0.3))]
+    assert node_utils.get_cc_input_plug("cc1", "input") == "tex1.outColor"
+    assert node_utils.get_cc_input_plug("cc1", "level") is None
+    assert node_utils.get_cc_input_plug("cc1", "") is None
+
+
+def test_get_cc_input_plug_queries_incoming_only(monkeypatch):
+    calls = []
+
+    def list_connections(plug, **kwargs):
+        calls.append((plug, kwargs))
+        if plug == "cc1.input" and kwargs.get("source") and kwargs.get("destination") is False:
+            return ["tex1.outColor"]
+        return ["downstream.mat"]
+
+    monkeypatch.setattr(node_utils.cmds, "listConnections", list_connections)
+    assert node_utils.get_cc_input_plug("cc1", "input") == "tex1.outColor"
+    assert calls == [
+        ("cc1.input", {"plugs": True, "source": True, "destination": False}),
+    ]

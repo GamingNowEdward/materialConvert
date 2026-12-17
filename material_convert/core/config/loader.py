@@ -1,8 +1,13 @@
 import copy
 import json
 import os
+from dataclasses import dataclass
+from types import MappingProxyType
 
-from .schema import default_config_dir, validate_conversion_rules
+from .cc_encoding import (cc_derived_encoding_native_type,
+                          cc_encoding_native_type)
+from .schema import (default_config_dir, validate_color_correction_files,
+                     validate_conversion_rules)
 from ..logger import get_logger
 
 
@@ -109,25 +114,96 @@ class BumpNormalConfig:
         ]
 
 
+@dataclass(frozen=True)
+class CCParameterSpec:
+    name: str
+    type: str
+    neutral: object
+    combine: str
+
+
+@dataclass(frozen=True)
+class CCCondition:
+    attribute: str
+    value: object
+
+
+@dataclass(frozen=True)
+class CCAccepts:
+    range: tuple = None
+    values: tuple = None
+    requires: tuple = ()
+
+
+@dataclass(frozen=True)
+class CCParamMapping:
+    parameter: str
+    attribute: str
+    type: str
+    encoding: str
+    algorithm: str = None
+    fixed_pivot: float = None
+    range: tuple = None
+    period: float = None
+    center: float = None
+    writable: bool = True
+    accepts: object = None
+    derived: tuple = ()
+    value: float = None
+    target_only: bool = False
+
+
+def _cc_switch_values_equal(actual, expected):
+    if isinstance(actual, bool) or isinstance(expected, bool):
+        return bool(actual) == bool(expected)
+    if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
+        return abs(float(actual) - float(expected)) <= 1e-6
+    return actual == expected
+
+
+@dataclass(frozen=True)
+class CCMode:
+    id: str
+    when: tuple
+    unsupported_reason: str = None
+    params: tuple = ()
+
+    def matches(self, switch_values):
+        for condition in self.when:
+            if condition.attribute not in switch_values:
+                return False
+            if not _cc_switch_values_equal(
+                    switch_values[condition.attribute], condition.value):
+                return False
+        return True
+
+
+@dataclass(frozen=True)
 class ColorCorrectionConfig:
-    def __init__(self, data, renderer):
-        self.renderer = renderer
-        mat_data = data.get("material", {})
-        base_data = data.get("base", {})
-        color_data = data.get("color", {})
+    node_type: str
+    renderer: str
+    plugin: str
+    default_target: bool
+    input: str
+    output: str
+    target_modes: tuple
+    modes: tuple
+    parameters: object = None
 
-        self.node_type = mat_data.get("node_type", "")
-        self.input = mat_data.get("input", "")
-        self.output = mat_data.get("output", "")
+    def get_mode(self, mode_id):
+        for mode in self.modes:
+            if mode.id == mode_id:
+                return mode
+        return None
 
-        self.gamma = base_data.get("gamma", "")
-        self.contrast = base_data.get("contrast", "")
-        self.gain = base_data.get("gain", "")
-
-        self.hue = color_data.get("hue", "")
-        self.saturation = color_data.get("saturation", "")
-        self.hue_range = color_data.get("hue_range", None)
-        self.hue_center = color_data.get("hue_center", 0)
+    @property
+    def target_mode_configs(self):
+        result = []
+        for mode_id in self.target_modes:
+            mode = self.get_mode(mode_id)
+            if mode is not None:
+                result.append(mode)
+        return tuple(result)
 
 
 class MaterialConfig:
@@ -232,7 +308,9 @@ class ConfigLoader:
         self._material_configs = {}
         self._common_attrs = {}
         self._bump_normal_configs = {}
-        self._color_correction_configs = {}
+        self.cc_by_node_type = {}
+        self.cc_target_by_renderer = {}
+        self._cc_parameters = MappingProxyType({})
         self._builder_naming = {}
         self._color_weight_pairs = []
         self._color_space_config = {}
@@ -306,8 +384,134 @@ class ConfigLoader:
         )
 
     def _load_color_correction(self):
-        self._color_correction_configs = self._load_renderer_config(
-            "colorCorrection.json", ColorCorrectionConfig
+        issues = validate_color_correction_files(self._CONFIG_DIR)
+        if issues:
+            for issue in issues:
+                self.log.error(issue.as_text(), source="ConfigLoader")
+            self.cc_by_node_type = {}
+            self.cc_target_by_renderer = {}
+            self._cc_parameters = MappingProxyType({})
+            return
+
+        cc_dir = os.path.join(self._CONFIG_DIR, "colorCorrection")
+        common_raw = self._read_json(os.path.join(cc_dir, "common.json"))
+        parameters = self._parse_cc_parameters(common_raw)
+
+        by_node_type = {}
+        target_by_renderer = {}
+        for filename in sorted(os.listdir(cc_dir)):
+            if not filename.endswith(".json") or filename == "common.json":
+                continue
+            raw = self._read_json(os.path.join(cc_dir, filename))
+            config = self._parse_cc_config(raw, parameters)
+            by_node_type[config.node_type] = config
+            if config.default_target:
+                target_by_renderer[config.renderer] = config
+
+        self._cc_parameters = parameters
+        self.cc_by_node_type = by_node_type
+        self.cc_target_by_renderer = target_by_renderer
+
+    @staticmethod
+    def _parse_cc_parameters(raw):
+        parameters = {}
+        for name, spec in raw["parameters"].items():
+            neutral = spec.get("neutral")
+            if spec["type"] == "rgb":
+                neutral = tuple(float(value) for value in neutral)
+            elif neutral is not None:
+                neutral = float(neutral)
+            parameters[name] = CCParameterSpec(
+                name=name,
+                type=spec["type"],
+                neutral=neutral,
+                combine=spec["combine"],
+            )
+        return MappingProxyType(parameters)
+
+    @staticmethod
+    def _parse_cc_range(range_data):
+        if range_data is None:
+            return None
+        return tuple(
+            None if value is None else float(value) for value in range_data
+        )
+
+    @staticmethod
+    def _parse_cc_accepts(accepts_data):
+        if accepts_data is None:
+            return None
+        requires = tuple(
+            (name, tuple(float(value) for value in values))
+            for name, values in accepts_data.get("requires", {}).items()
+        )
+        return CCAccepts(
+            range=ConfigLoader._parse_cc_range(accepts_data.get("range")),
+            values=(None if "values" not in accepts_data else tuple(
+                float(value) for value in accepts_data["values"])),
+            requires=requires,
+        )
+
+    @staticmethod
+    def _parse_cc_config(raw, parameters):
+        modes = []
+        for mode_data in raw["modes"]:
+            conditions = tuple(
+                CCCondition(condition["attribute"], condition["value"])
+                for condition in mode_data["when"]
+            )
+            mappings = []
+            for param_data in mode_data["params"]:
+                range_value = ConfigLoader._parse_cc_range(
+                    param_data.get("range"))
+                derived = tuple(
+                    CCParamMapping(
+                        parameter=item.get("parameter", param_data["parameter"]),
+                        attribute=item["attribute"],
+                        type=cc_derived_encoding_native_type(item["encoding"]),
+                        encoding=item["encoding"],
+                        range=ConfigLoader._parse_cc_range(item.get("range")),
+                        value=(None if item.get("value") is None
+                               else float(item["value"])),
+                    )
+                    for item in param_data.get("derived", ())
+                )
+                mapping = CCParamMapping(
+                    parameter=param_data["parameter"],
+                    attribute=param_data["attribute"],
+                    type=cc_encoding_native_type(param_data["encoding"]),
+                    encoding=param_data["encoding"],
+                    algorithm=param_data.get("algorithm"),
+                    fixed_pivot=(None if param_data.get("fixed_pivot") is None
+                                 else float(param_data["fixed_pivot"])),
+                    range=range_value,
+                    period=(None if param_data.get("period") is None
+                            else float(param_data["period"])),
+                    center=(None if param_data.get("center") is None
+                            else float(param_data["center"])),
+                    writable=bool(param_data.get("writable", True)),
+                    accepts=ConfigLoader._parse_cc_accepts(
+                        param_data.get("accepts")),
+                    derived=derived,
+                    target_only=bool(param_data.get("target_only", False)),
+                )
+                mappings.append(mapping)
+            modes.append(CCMode(
+                id=mode_data["id"],
+                when=conditions,
+                unsupported_reason=mode_data.get("unsupported_reason"),
+                params=tuple(mappings),
+            ))
+        return ColorCorrectionConfig(
+            node_type=raw["node_type"],
+            renderer=raw["renderer"],
+            plugin=raw["plugin"],
+            default_target=raw["default_target"],
+            input=raw["input"],
+            output=raw["output"],
+            target_modes=tuple(raw["target_modes"]),
+            modes=tuple(modes),
+            parameters=parameters,
         )
 
     def _load_renderer_config(self, filename, config_class):
@@ -386,11 +590,17 @@ class ConfigLoader:
                     return r, extra
         return None, None
 
-    def get_color_correction_config(self, renderer):
-        return self._color_correction_configs.get(renderer)
+    def get_cc_parameters(self):
+        return dict(self._cc_parameters)
+
+    def get_cc_config_by_node_type(self, node_type):
+        return self.cc_by_node_type.get(node_type)
+
+    def get_cc_target_config(self, renderer):
+        return self.cc_target_by_renderer.get(renderer)
 
     def get_all_cc_configs(self):
-        return dict(self._color_correction_configs)
+        return dict(self.cc_by_node_type)
 
     def get_builder_naming(self):
         return dict(self._builder_naming)
@@ -401,12 +611,6 @@ class ConfigLoader:
             return
         self._builder_naming = self._read_json(path)
 
-    def identify_cc_renderer(self, node_type):
-        for renderer, cc in self._color_correction_configs.items():
-            if cc.node_type == node_type:
-                return renderer
-        return None
-
     def get_display_name(self, node_type):
         config = self._material_configs.get(node_type)
         return config.uiPanel_display_name if config else node_type
@@ -416,11 +620,7 @@ class ConfigLoader:
         return config.renderer if config else "unknown"
 
     def get_all_cc_types(self):
-        types = set()
-        for cc in self._color_correction_configs.values():
-            if cc.node_type:
-                types.add(cc.node_type)
-        return types
+        return set(self.cc_by_node_type)
 
     def _load_color_space(self):
         path = os.path.join(self._CONFIG_DIR, "colorSpace.json")

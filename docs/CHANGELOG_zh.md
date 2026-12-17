@@ -1,5 +1,23 @@
 # 更新日志
 
+## 2026-12-17
+
+### 新增
+- **颜色校正（CC）最终行为**：每次采集只匹配一次源模式并缓存为单一分析结果；无匹配/歧义开关、读取失败或被驱动的开关均报告模式未知，不猜测默认值。纯 Python `cc_parameters.py` / `cc_mapping.py` 实现通用参数（`gain`、`offset`、`gamma`、`contrast`/`contrast_pivot`、`saturation`、`hue`）、精确源模式匹配、目标模式选择（完整覆盖 → 可表示参数最多 → `target_modes` 顺序）、算法族/pivot 兼容与按序编码回读（float32 容差）。目标模式开关与 `derived` 输出按序写入；模式/建节点/CC 输入/关键接线失败为 critical 并阻止 SG 提交；不可表达、`writable: false`、范围外/未验证或参数写入/回读失败记为去重后的 WARN `issues`，保留可用参数及接线。
+- **颜色校正配置单一来源**：`config/colorCorrection/` 为单一来源（`common.json` 加每种节点一个 `<node_type>.json`，每渲染器唯一 `default_target`）；映射通过 `writable`、`accepts`、`derived` 声明能力，无渲染器硬编码、无辅助节点。合并源读取并删除重复缓存字段；移除映射 `type` 与 `common.json` 的 Hue 周期，通过 `cc_encoding.py` 统一推导原生/通用类型，并一次性迁移全部内置配置、测试和指南，不保留旧格式双读。
+- **实测映射与 0.05 限制**：Redshift `updated` 支持 Saturation S∈[0,1] 转 Arnold `saturation`；Gamma g∈{1.5,2} 且 Level L∈{1,1.25,2} 转 Arnold（`gamma=g`、`multiply=L`、`exposure=0`）或 V-Ray `advanced_gain`（`adv_contrast=g`、`adv_base=1`、`adv_brightness=L**g`，增益只保留一次）。V-Ray Advanced saturation 原生 0 为中性，非零值（含 +1）仍仅报告。S>1、S<0、Level<0、实测范围外 Gamma/Level、Gamma+Saturation（Arnold）、Saturation 转 V-Ray 及非中性对比度记 WARN 并保留可表示参数；不扫描贴图，未知纹理像素按非负假设处理。**0.05** 线性 RGB 最大通道误差只适用于 24 个 ACEScg ColorChecker 色块对 Redshift 2027.1.0 updated 模式的对比：Saturation 0.7 / Level 2 → Arnold 0.00580 通过（V-Ray 0.18616 仅报告），Gamma 1.5 / Level 1.25 → 两端 0.00316 通过，Contrast 0.1 → 两端 0.21662 仅报告。本次收尾不产生新的渲染结果。
+- **原地 CC 替换与共享网络**：跨渲染器转换会原地替换上游 CC 节点，包括任意深度的中间链与串联 CC。目标 CC 接管已连接输入或常量 RGB（回读验证），将源 CC 的全部下游信号插槽重定向到替换节点（含源材质与共享该 CC 的未选中材质），断开被替换的旧连接并保留旧节点。中间节点留在原位；不复制节点，也不插入 CC 补偿/辅助节点。同渲染器转换直接复用既有 CC 链；批次内共享源 CC 只转换一次并复用。**转换前请先保存场景：** 原地替换会改写原网络并影响未选中的共享消费者。整批转换是一个 Undo chunk；失败材质回滚其 CC 接线并上报回滚失败，之前成功的材质保持不变。
+
+### 变更
+- **Alpha Is Luminance 日志**：自动开启成功记 `INFO`，已经开启记 `DEBUG`，两者均不计入 `issues`。开启失败仍记 `WARN` 并计入 `issues`。自动开启规则不变。
+
+### 测试
+- 本地项目按两个目标分别做了内存转换。Arnold 和 V-Ray 均完成 203/203 个材质的着色组改接和 49/49 个 CC 的输入输出核对（48 个颜色输出，1 个红色分量输出）。分别有 9 和 40 个材质带提示，包括 Alpha Is Luminance、两个方向各 1 个对比度未写入以及 V-Ray 的 36 个饱和度未写入。上述 9/40 个材质带提示的计数来自此次 Alpha Is Luminance 日志调整之前，不推断新的总数。未渲染，未保存场景。
+- 最新验证：**离线测试 606 项通过**，**Maya 2024 Alpha Is Luminance 专项测试 5 项通过**。之前的完整套件结果（离线 605 项；Maya 2024 116/119 项）仍作为历史保留。
+- 合并重复的下游接线测试，将 CC 实验工具移入 Git 忽略的本地归档 `opencode/cc_lab/`。默认套件通过 605 项测试，归档单独通过 54 项测试和 54 个子测试。
+- 守卫：`python -B scripts/check_no_silent_pass.py` 通过。
+- Maya 2024 集成套件共 119 项，116 项通过。3 项置换失败测试因缺少符合节点要求的跨渲染器组合而跳过。
+
 ## 2026-12-16
 
 ### 修复
@@ -52,7 +70,7 @@
 
 ## 2026-10-25
 
-### 修复（静默正确性，P0）
+### 修复材质接线错误与遗漏
 - **Builder 完整链的 ramp 是死的**：`_build_scalar_chain` 建出裸 `ramp` 却没有 `colorEntryList`，输出恒定、贴图驱动 `vCoord` 无效，却仍报成功。现由 `MaterialBuilder._configure_ramp()` 写入配置的停靠点（`builder_naming.json` → `ramp_stops`，缺省黑→白），且 ramp→材质改用 `smart_connect`，目标非 float 时回退到 ramp 的 `outColor`
 - **CC 直连 + 非材质下游时目标通道未接线**：`cc.py` 只在 `else` 分支连 `target_plug`，于是"CC 同时驱动非材质节点"的场景产出的材质通道为空却报 `converted=True`。现目标通道**始终**单独接线，`_external_cc_destinations` 将其排除
 - **Full chain 开关覆盖哪些通道不明确**：`_build_scalar_chain` 的 `use_full_chain` 改为**必填**（将来漏传会在调用点报错），且**只作用于 `specularRoughness`**——`metallic` / `opacity` 显式传 `False` 保持直连，因为经 ramp 只是插入一个无意义的恒等重映射节点（opacity 在多个渲染器上还是 color 属性）

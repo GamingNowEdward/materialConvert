@@ -24,7 +24,7 @@ class NodeToolsLive(support.MayaTestCase):
             self.assertIn("aiBump2d", self.loader.get_all_bn_types())
             self.assertIn(bn, cmds.ls(type="aiBump2d") or [])
 
-        cc_config = self.loader.get_color_correction_config("maya")
+        cc_config = self.loader.get_cc_target_config("maya")
         if cc_config and cc_config.node_type:
             cc = cmds.shadingNode(cc_config.node_type, asUtility=True, name="nt_cc")
             self.assertIn(cc_config.node_type, self.loader.get_all_cc_types())

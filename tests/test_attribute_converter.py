@@ -398,7 +398,7 @@ def test_shared_target_attribute_is_traced_once(monkeypatch):
 
 
 def test_found_alpha_source_is_still_logged(monkeypatch):
-    """A real hit stays at DEBUG (trace hit + enable), and nothing says "no source"."""
+    """Enabling alphaIsLuminance logs one INFO with the node and no issue."""
     log = Logger()
     conv = _conv(log)
     monkeypatch.setattr(attribute_module.cmds, "objExists", lambda plug: True)
@@ -413,14 +413,44 @@ def test_found_alpha_source_is_still_logged(monkeypatch):
     failed, notes = conv._fix_alpha_luminance("mat1", "arnold", _AlphaConfig({"a": "shared"}))
 
     assert failed == []
+    assert notes == []
     assert set_calls == [("tex1.alphaIsLuminance", True)]
-    # Enabling it on a non-opacity channel is now reported.
-    assert len(notes) == 1
-    assert "non-opacity channel" in notes[0]
-    messages = [r.message for r in log.poll(0)]
+    records = log.poll(0)
+    messages = [r.message for r in records]
     assert any("Alpha source found" in m for m in messages)
-    assert any("Enabled Alpha Is Luminance on tex1" in m for m in messages)
+    enabled = [r for r in records if "Enabled Alpha Is Luminance on tex1" in r.message]
+    assert len(enabled) == 1
+    assert enabled[0].level == LogLevel.INFO
+    assert enabled[0].nodes == ("tex1",)
     assert not any("no alpha source" in m for m in messages)
+    assert not any("Non-critical transfer issue" in m for m in messages)
+
+
+def test_already_enabled_alpha_luminance_is_debug_without_issue(monkeypatch):
+    log = Logger()
+    conv = _conv(log)
+    monkeypatch.setattr(attribute_module.cmds, "objExists", lambda plug: True)
+    monkeypatch.setattr(attribute_module.cmds, "listConnections",
+                        lambda *a, **k: ["tex1.outAlpha"])
+    monkeypatch.setattr(attribute_module.cmds, "attributeQuery", lambda *a, **k: True)
+    monkeypatch.setattr(attribute_module.cmds, "getAttr", lambda *a, **k: True)
+    set_calls = []
+    monkeypatch.setattr(attribute_module.cmds, "setAttr",
+                        lambda *a, **k: set_calls.append(a))
+
+    failed, notes = conv._fix_alpha_luminance("mat1", "arnold", _AlphaConfig({"a": "shared"}))
+
+    assert failed == []
+    assert notes == []
+    assert set_calls == []
+    records = log.poll(0)
+    already = [r for r in records if "already enabled" in r.message]
+    assert len(already) == 1
+    assert already[0].level == LogLevel.DEBUG
+    assert not any("no alpha source" in r.message for r in records)
+    assert already[0].nodes == ("tex1",)
+    assert not any("Enabled Alpha Is Luminance on" in r.message for r in records)
+    assert not any(r.level == LogLevel.WARN for r in records)
 
 
 def test_transfer_all_defers_alpha_luminance_and_apply_preserves_issues(monkeypatch):
@@ -433,8 +463,7 @@ def test_transfer_all_defers_alpha_luminance_and_apply_preserves_issues(monkeypa
 
     def fix(target_mat, target_renderer, target_config):
         calls.append((target_mat, target_renderer))
-        return (["baseColor"], ["baseColor: Alpha Is Luminance enabled on tex1 "
-                                "for a non-opacity channel"])
+        return (["baseColor"], [])
 
     monkeypatch.setattr(conv, "_fix_alpha_luminance", fix)
     report = conv.transfer_all("mat1", source, target, "arnold", {}, {})
@@ -443,10 +472,7 @@ def test_transfer_all_defers_alpha_luminance_and_apply_preserves_issues(monkeypa
 
     issues = conv.apply_alpha_luminance("mat1", "arnold", target)
     assert calls == [("mat1", "arnold")]
-    assert issues == [
-        "baseColor: alphaIsLuminance not enabled",
-        "baseColor: Alpha Is Luminance enabled on tex1 for a non-opacity channel",
-    ]
+    assert issues == ["baseColor: alphaIsLuminance not enabled"]
 
 
 def test_apply_alpha_luminance_exception_is_a_warning_issue(monkeypatch):
@@ -533,7 +559,7 @@ def test_dynamic_weight_uses_all_channels_and_preserves_converted_cc(vray_emissi
         return TransferOutcome()
 
     monkeypatch.setattr(conv.cc_converter, "transfer", convert_cc)
-    entry = {"cc_node_name": "cc1"}
+    entry = {"cc_node": "cc1"}
     report = transfer(_connected("cc1.outColor"), _connected("remap.outValue"),
                       {"emissionColor": entry})
     assert report.ok and not report.issues
@@ -566,7 +592,7 @@ def test_cc_transfer_issues_reach_transfer_report(monkeypatch):
     }
     report = conv.transfer_all(
         "mat1", source, target, "arnold", attr_info,
-        {"baseColor": {"cc_node_name": "cc1"}})
+        {"baseColor": {"cc_node": "cc1"}})
 
     assert report.ok
     assert report.critical == []
@@ -583,7 +609,7 @@ def test_dynamic_weight_cc_issue_keeps_connection_and_reports_issue(
         return TransferOutcome(issues=[cc_issue])
 
     monkeypatch.setattr(conv.cc_converter, "transfer", convert_cc)
-    entry = {"cc_node_name": "cc1"}
+    entry = {"cc_node": "cc1"}
     report = transfer(_connected("cc1.outColor"), _connected("remap.outValue"),
                       {"emissionColor": entry})
 

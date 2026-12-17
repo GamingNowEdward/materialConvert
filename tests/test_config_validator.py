@@ -12,6 +12,18 @@ def make_fake_cmds(plugin_loaded=False, plugin_error=None,
             self.plugin_error = plugin_error
             self.attr_exists = attr_exists
             self.node_create_error = node_create_error
+            self.missing_attrs = set()
+            self.attr_types = {
+                "inColor": "float3", "colOffset": "float3",
+                "multiply": "float3", "add": "float3",
+                "xsiMode": "bool", "updatedMode": "bool",
+                "lightness_mode": "enum", "adv_exposure_mode": "enum",
+            }
+            self.attr_enums = {
+                "lightness_mode": ["Standard:Advanced"],
+                "adv_exposure_mode": ["Gain:F-Stops:Printer Lights"],
+            }
+            self.attr_ranges = {}
 
         def pluginInfo(self, plugin, query=True, loaded=True):
             self.calls.append(("pluginInfo", plugin))
@@ -28,8 +40,22 @@ def make_fake_cmds(plugin_loaded=False, plugin_error=None,
                 raise self.node_create_error
             return f"tmp_{node_type}"
 
-        def attributeQuery(self, attr, node=None, exists=True):
+        def attributeQuery(self, attr, node=None, **kwargs):
             self.calls.append(("attributeQuery", attr, node))
+            if kwargs.get("exists"):
+                return self.attr_exists and attr not in self.missing_attrs
+            if kwargs.get("attributeType"):
+                return self.attr_types.get(attr, "float")
+            if kwargs.get("listEnum"):
+                return self.attr_enums.get(attr)
+            if kwargs.get("min") or kwargs.get("max"):
+                bounds = self.attr_ranges.get(attr)
+                if not bounds:
+                    raise RuntimeError("no hard bound")
+                value = bounds[0] if kwargs.get("min") else bounds[1]
+                if value is None:
+                    raise RuntimeError("no hard bound")
+                return [value]
             return self.attr_exists
 
         def objExists(self, node):
@@ -108,3 +134,69 @@ def test_displacement_sentinel_creates_node():
     assert any("sentinel" in r.detail for r in infos)
     assert any("node_type 'displacementShader' created" in r.detail for r in validator._results)
     assert all(r.level != LogLevel.ERROR for r in validator._results)
+
+
+def test_cc_validator_reports_missing_attr_type_and_range_field_paths():
+    from material_convert.core.config.loader import CCParamMapping
+
+    fake = make_fake_cmds(plugin_loaded=True)
+    validator = ConfigValidator(cmds_module=fake, logger=Logger())
+    loader = ConfigLoader()
+
+    mapping = loader.get_cc_target_config("arnold").get_mode("default").params[0]
+    fake.missing_attrs.add("multiply")
+    validator._validate_cc_mapping("tmp", "aiColorCorrect", mapping,
+                                   "colorCorrection/aiColorCorrect",
+                                   "modes[0].params[0]")
+    errors = [r for r in validator._results if r.level == LogLevel.ERROR]
+    assert any("modes[0].params[0]" in r.detail and "NOT FOUND" in r.detail
+               for r in errors)
+
+    fake.missing_attrs.clear()
+    fake.attr_types["multiply"] = "float"
+    validator._results = []
+    validator._validate_cc_mapping("tmp", "aiColorCorrect", mapping,
+                                   "colorCorrection/aiColorCorrect",
+                                   "modes[0].params[0]")
+    errors = [r for r in validator._results if r.level == LogLevel.ERROR]
+    assert any("modes[0].params[0].type" in r.detail
+               and "expected 'rgb'" in r.detail for r in errors)
+
+    fake.attr_types["gamma"] = "float"
+    fake.attr_ranges["gamma"] = (0.0, 1.0)
+    bad_range = CCParamMapping(
+        parameter="gamma", attribute="gamma", type="float",
+        encoding="identity_float", range=(0.0, 10.0))
+    validator._results = []
+    validator._validate_cc_mapping("tmp", "aiColorCorrect", bad_range,
+                                   "colorCorrection/aiColorCorrect",
+                                   "modes[0].params[3]")
+    errors = [r for r in validator._results if r.level == LogLevel.ERROR]
+    assert any("modes[0].params[3].range" in r.detail
+               and "hard maximum" in r.detail for r in errors)
+
+
+def test_cc_validator_reports_invalid_bool_and_enum_switches():
+    from material_convert.core.config.loader import CCCondition
+
+    fake = make_fake_cmds(plugin_loaded=True)
+    validator = ConfigValidator(cmds_module=fake, logger=Logger())
+    validator._validate_cc_condition(
+        "tmp", "RedshiftColorCorrection", CCCondition("xsiMode", 2),
+        "colorCorrection/RedshiftColorCorrection", "modes[0].when[0]")
+    validator._validate_cc_condition(
+        "tmp", "VRayColorCorrection", CCCondition("adv_exposure_mode", 9),
+        "colorCorrection/VRayColorCorrection", "modes[2].when[1]")
+    errors = [r for r in validator._results if r.level == LogLevel.ERROR]
+    assert any("modes[0].when[0].value" in r.detail and "boolean" in r.detail
+               for r in errors)
+    assert any("modes[2].when[1].value" in r.detail and "enum" in r.detail
+               for r in errors)
+
+
+def test_cc_validator_skips_missing_plugin_without_errors():
+    fake = make_fake_cmds(plugin_error=RuntimeError("missing plugin"))
+    validator = ConfigValidator(cmds_module=fake, logger=Logger())
+    validator.validate_color_correction()
+    assert all(r.level != LogLevel.ERROR for r in validator._results)
+    assert any(r.level == LogLevel.SKIP for r in validator._results)
