@@ -135,6 +135,9 @@ from . import QtWidgets, shiboken    # main_window.py
 - `config/colorCorrection/` 是单一来源：`common.json` 声明通用参数（`type`/`neutral`/`combine`；通用 Hue 周期固定 360°，无 `period` 字段）；其余文件按 Maya `node_type` 命名（必须 `<node_type>.json`，无版本字段、无旧单文件/双读兼容），包含 `renderer`/`plugin`/`default_target`/`input`/`output`/`target_modes`/`modes`（`when` 开关、`params` 含 `encoding`/`algorithm`/`range`/可选 `writable` 缺省 `true`；可选 `accepts`/`derived`/`target_only` 均为运行字段，不写证据元数据）。
 - `params` 映射与 `derived` 输出不写 `type`（出现即按未知字段拒绝）；`core/config/cc_encoding.py` 编码类型表由 `schema.py` 与 `loader.py` 共用，区分原生 Maya 与通用参数类型，未登记编码报错不兜底；加载器将推导后的原生 `mapping.type` 交给 `validator.py` 核对 Maya 实际类型/枚举/硬范围；验证等级与实验依据仅写入文档。
 - `ConfigLoader` 发布类型化配置（`CCParameterSpec`/`CCMode`/`CCParamMapping`/`ColorCorrectionConfig`）与双索引：`cc_by_node_type`（含非默认节点，供源识别、`node_utils.is_cc_node()`/`get_all_cc_types()`）和 `cc_target_by_renderer`（每渲染器唯一 `default_target`，供转换与 Builder 选目标）。禁止在 Python 中硬编码 CC 渲染器名、节点类型、属性名或维护 CC 类型列表。
+- **Redshift `updated` 或 Arnold → V-Ray 均有意跳过非中性饱和度映射**。记录 WARN 和 `issues`，继续转换其他可表示参数。不要仅靠换算数值范围放开写入，也不添加补偿节点。Redshift `updated` → Arnold 仍支持 `S ∈ [0, 1]`。
+  - **Redshift `updated` → V-Ray（渲染实测）**。Redshift 以 RGB 最大值为去饱和参考，V-Ray Standard 和 Advanced 均取最大值与最小值的中点。亮度差随像素变化，用固定偏移补偿会抬高灰阶。`Saturation=0.7`、`Level=2` 时，直接写 `S-1` 的色卡最大通道绝对误差约为 `0.1862`，已测单节点联合拟合方案中最低仍约为 `0.1535`，均超过[线性 RGB 验收阈值 0.05](docs/CONVERSION_SPEC_zh.md#cc-results)。
+  - **Arnold → V-Ray（算法推断与离线验证）**。Arnold 与 Redshift `updated` 的饱和度映射均声明为 `hsv_scale`，据此推断直接换算到 V-Ray 也会产生随像素变化的亮度偏差。离线规划已确认 `Saturation=0.7` 时，`standard` 报 `algorithm_mismatch`，`advanced_gain` 报 `unsupported_algorithm`，两者均跳过写入。此方向未做色卡对照渲染，不能引用上述 Redshift 误差作为 Arnold 实测值。
 
 ### 色彩空间
 
