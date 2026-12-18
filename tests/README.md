@@ -42,7 +42,7 @@ mayapy suite only.
 ## Pure suite (no Maya)
 
 ```
-python -m pytest -v
+python -m pytest tests/ -v
 ```
 
 ## mayapy suite (Maya required)
@@ -73,6 +73,24 @@ With Maya 2024 on Windows:
 
 ## Coverage
 
+### Pure suite (`tests/*.py`, CI)
+
+| Domain | Files |
+|---|---|
+| Config & architecture | `test_config_schema.py`, `test_config_loader.py`, `test_config_validator.py`, `test_core_architecture.py` |
+| CC conversion (decode/encode, mapping, failure handling, topology) | `test_cc_parameters.py`, `test_cc_mapping.py`, `test_cc_conversion.py`, `test_cc_topology.py` |
+| Material conversion & result models | `test_converter.py`, `test_attribute_converter.py`, `test_bump_converter.py`, `test_bump_legacy.py`, `test_displacement_converter.py`, `test_conversion_results.py` |
+| Builder | `test_builder_context.py`, `test_material_builder.py`, `test_batch_builder.py`, `test_batch_builder_editing.py`, `test_batch_builder_tab.py` |
+| Texture & colorspace | `test_texture_candidates.py`, `test_texture_scanner.py`, `test_filename_match.py`, `test_colorspace.py`, `test_colorspace_tab.py` |
+| Node tools, logging, UI & startup | `test_node_utils.py`, `test_prerequisites.py`, `test_logger.py`, `test_log_model.py`, `test_feedback.py`, `test_busy_guard.py`, `test_main_entry.py` |
+
+`test_core_architecture.py` guards the domain-based `core/` layout with AST
+checks (allowed cross-domain dependencies, relative internal imports, no UI
+imports, no legacy forwarding modules) and a clean subprocess check for offline
+`models` / `NameDriver` imports plus root JSON config path resolution.
+
+### mayapy integration suite (`tests/mayapy/*.py`, local)
+
 | Domain | File |
 |---|---|
 | Config validation (real nodes, incl. `invert`) | `test_config_validator_live.py` |
@@ -82,31 +100,22 @@ With Maya 2024 on Windows:
 | Complex Builder-built architectures | `test_conversion_complex_live.py` |
 | Bump / normal conversion (incl. normal-space preservation) | `test_conversion_bump_normal_live.py` |
 | Special handlers (glossiness invert, black-zero, emission, same-renderer reuse) | `test_conversion_special_live.py` |
-| alphaIsLuminance (enable / exempt / cross-network) | `test_conversion_alpha_luminance_live.py` |
+| alphaIsLuminance (enable / failed-commit preservation / exempt / cross-network / Redshift skip) | `test_conversion_alpha_luminance_live.py` |
 | Displacement (sentinel / real node / failure propagation) | `test_conversion_displacement_live.py` |
 | Converter flow (SG rewiring / batch / progress / transactional rollback) | `test_converter_flow_live.py` |
-| CC live conversion (connected and constant inputs, input failure abort, outAlpha scalar channel, target mode/parameter readback, guarded Redshift updated scope and derived outputs, failure injection) | `test_cc_conversion_live.py` |
-| CC in-place replacement (indirect chains, shared consumers, output slot selection, reuse, rollback) | `test_cc_topology.py` |
+| CC live conversion (connected and constant inputs, input failure abort, outAlpha scalar channel, target mode/parameter readback, guarded Redshift updated scope and derived outputs, failure injection, in-place chains/shared consumers/reuse/rollback) | `test_cc_conversion_live.py` |
 | Prerequisites (material / attribute level, failure reporting) | `test_prerequisites_live.py` |
 | BuilderContext (naming / connections / layered) | `test_builder_context_live.py` |
 | MaterialBuilder (all channels, full/simple chain, ramp, QSS) | `test_material_builder_live.py` |
 | BatchBuilder (build / batch / progress) | `test_batch_builder_live.py` |
+| Editable texture workflow (candidate choice / assignment / undo, edited build plan, single-step undo) | `test_material_workflows_live.py` |
 | Colorspace matcher (filename / channel / apply / ignore) | `test_colorspace_live.py` |
 | Node Tools logic (node-type groups / SG rename / P2D→file) | `test_node_tools_live.py` |
 | Scene round-trip (build → save → reopen → convert → save → reopen) | `test_scene_roundtrip_live.py` |
 | Failure reporting (critical abort / non-critical issues) | `test_failure_reporting_live.py` |
 | Performance baseline (`cmds` counts / timings) | `test_perf_baseline.py` |
 
-Pure-suite files added by the reliability work:
-`test_displacement_converter.py`, `test_bump_legacy.py`, `test_bump_converter.py`,
-`test_cc_topology.py`, `test_cc_parameters.py`, `test_cc_mapping.py`,
-`test_cc_conversion.py`, `test_busy_guard.py`, `test_config_schema.py`,
-`test_main_entry.py`, `test_core_architecture.py`.
-
-`test_core_architecture.py` guards the domain-based `core/` layout with AST
-checks (allowed cross-domain dependencies, relative internal imports, no UI
-imports, no legacy forwarding modules) and a clean subprocess check for offline
-`models` / `NameDriver` imports plus root JSON config path resolution.
+CC in-place topology is covered by pure-suite `test_cc_topology.py` and the live CC conversion cases above.
 
 ## Live-scene verification lab (local, not CI)
 
@@ -150,7 +159,7 @@ are written into a **new empty temporary directory** supplied with `--out-dir`.
   V-Ray near black).
 
 ```powershell
-$out = Join-Path $env:TEMP ("p7_cc_" + (Get-Date -Format 'yyyyMMdd_HHmmss'))
+$out = Join-Path $env:TEMP ("material_convert_verify_" + (Get-Date -Format 'yyyyMMdd_HHmmss'))
 $repo = (Get-Location).Path
 $tools = '<retained_temp_root>\tools'
 $scene = '<local_scene>.ma'
@@ -166,9 +175,12 @@ python -B "$tools\p7_scene_preview.py" `
   --renderer arnold --camera $camera --out-dir "$out\preview_arnold"
 ```
 
-Results from the latest local live-scene verification run (including the corrected Arnold
-synthetic-reference retest and unusable preview limitations) are summarized in
-[`docs/CONVERSION_SPEC.md#cc`](../docs/CONVERSION_SPEC.md#cc). The real project scene, reference assets and rendered images
+The historical local live-scene verification results (run before the new CC mappings; including
+the Arnold synthetic-reference retest and unusable preview limitations) are summarized in
+[`docs/CONVERSION_SPEC.md#cc-live-verification`](../docs/CONVERSION_SPEC.md#cc-live-verification).
+Full color-chart and synthetic-board tables are kept in
+[`docs/CONVERSION_SPEC_zh.md#cc-results`](../docs/CONVERSION_SPEC_zh.md#cc-results), with the English summary in
+[`docs/CONVERSION_SPEC.md#cc-results`](../docs/CONVERSION_SPEC.md#cc-results). The real project scene, reference assets and rendered images
 are never added to the repository.
 
 ## Manual UI checklist (not automatable in CI)

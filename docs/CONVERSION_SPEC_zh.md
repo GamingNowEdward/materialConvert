@@ -62,7 +62,7 @@
 | **emissionWeight** | emissionLuminance | emission | emission_weight | emission_luminance | emission_weight | - |
 | **emissionColor** | emissionColor | emissionColor | emission_color | emission_color | emission_color | illumColor |
 
-> `*` VRayMtl 的 `reflectionGlossiness` / `coatGlossiness` / `sheenGlossiness` 存的是 **glossiness**（与 roughness 互为 `1 - x`）。当源材质 `useRoughness=0`（glossiness 模式）时，转换前按 `1 - x` 反转；`useRoughness=1` 时该属性即 roughness，不反转。声明见 `config/material/VRayMtl.json` 的 `material.invert`（1.5）。`roughness`（`roughnessAmount`）是真实 roughness，不反转。
+> `*` VRayMtl 的 `reflectionGlossiness` / `coatGlossiness` / `sheenGlossiness` 存的是 **glossiness**（与 roughness 互为 `1 - x`）。当源材质 `useRoughness=0`（glossiness 模式）时，转换前按 `1 - x` 反转；`useRoughness=1` 时该属性即 roughness，不反转。声明见 `config/material/VRayMtl.json` 的 `material.invert`（见 1.5 节）。`roughness`（`roughnessAmount`）是真实 roughness，不反转。
 
 ### 1.2 属性传递循环中跳过的属性
 
@@ -73,6 +73,8 @@
 | `normal_bump` | `_convert_bump_normal()` | 需要创建 bump/normal 节点或映射材质内联属性 |
 | `displacementScale` | `_convert_displacement()` | 需要创建置换节点 |
 | `displacementTexture` | `_convert_displacement()` | 需要创建置换节点 |
+
+> 注意：颜色校正（CC）不是材质通用属性，因此不在本表中。CC 是挂在上游连接中的节点链，由 CC 转换逻辑单独查找并原地替换，见第三章。
 
 ### 1.3 值传递规则
 
@@ -86,9 +88,9 @@
 - **数值**：直接复制（float/int）；**非有限值**（NaN / Inf）拒写并记入 `issues`（Maya 会静默接受 NaN，导致黑斑/渲染伪影）；若目标属性为 `float3`/`double3`（如 Arnold `opacity`/`subsurfaceRadius`、V-Ray `opacityMap`、Redshift `ms_radius`），自动广播为 (v, v, v)
 - **颜色值**：直接复制（tuple/list，长度 >= 3）；若目标属性为 float，自动回退取第一个通道值
 - **源属性反转**：若源配置在 `material.invert` 声明某通用属性，则按 `1 - x` 反转——数值直接反转，贴图/CC 连接在连向目标插槽的边上串入 Maya `reverse` 节点（不改动源链）
-- **失败分流**：**关键通道**失败（前置条件 / CC 链 / bump-normal / displacement）→ 整个材质计为失败并中止转换（`reason` + `converted=False`）；**非关键通道**失败（单个属性 / emission / alphaIsLuminance / reverse）记入 `ConversionResult.issues`（`converted` 仍 True，`summarize_results` 计入 `with_issues`）
+- **失败分流**：关键通道与非关键通道失败的处理、回滚与结果语义见第五章
 - **各向异性符号不可映射**：`specularAnisotropy` 在 Arnold / RedshiftOpenPBR 上为无符号 `[0, 1]`，而 V-Ray / RedshiftMaterial 为 `[-1, 1]`（负值表示沿 x/u 轴拉伸）。源为负值、目标无符号时**无法一一映射**：按非关键失败处理（记入 `issues`，`converted` 仍 True），方向信息丢失；`rotation` 目前也不参与转换
-- **连接链**：跨渲染器转换会原地替换任意深度的上游 CC（直连、经过中间节点或串联 CC）；中间节点留在原位，不复制中间节点或 CC，也不插入 CC 补偿/辅助节点。目标 CC 接管已连接输入或常量 RGB（回读验证），并将源 CC 的全部下游信号插槽重定向到新 CC——包括源材质、未选中但共享该 CC 的材质、中间节点以及 `outAlpha`/分量等精确输出；随后断开被替换的旧连接并保留旧 CC 节点。同渲染器转换直接复用既有 CC 链。**请先保存场景**：原地替换会改写原网络并影响未选中的共享消费者；失败材质会回滚其 CC 接线并上报回滚失败，之前成功的材质保持不变（见 3.6）
+- **连接链**：跨渲染器转换会原地替换任意深度的上游 CC 节点链；接线重定向、共享消费者影响与保存场景警告见 3.1 与 3.9
 
 ### 1.4 黑色颜色自动归零
 
@@ -221,72 +223,152 @@
 
 ## 三、颜色校正转换
 
-### 3.1 转换流程
+### 3.1 先理解 CC 转换
 
-新增节点请看[配置指南](CONFIG_GUIDE_zh.md#cc-setup)，误差和输入限制见[三端色卡测试](#cc-results)。
+颜色校正（Color Correction，下文简称 **CC**）通常不是材质自身的属性，而是接在材质输入上游的工具节点链。例如：
 
-工具读取源 CC 的节点类型、模式和参数，换算成下表中的通用值，再选择一个能表达最多参数的目标模式。多个模式同样合适时，按配置里的顺序选。同一源 CC 跨通道共享时复用同一个目标 CC，同一批次内跨材质共享的源 CC 只转换一次；每个源 CC 只创建一个原生目标 CC，不插入辅助或补偿节点；跨渲染器原地替换会改写原网络（见 3.6）。
-
-| 通用参数 | 含义 | 不改变颜色的值 |
-|---|---|---|
-| `gain` | RGB 亮度倍率，多项相乘 | (1, 1, 1) |
-| `offset` | RGB 加法偏移，多项相加 | (0, 0, 0) |
-| `gamma` | 调整明暗曲线 | 1 |
-| `contrast` | 调整对比度 | 1 |
-| `contrast_pivot` | 调对比度时保持不动的灰度 | 无统一默认值 |
-| `saturation` | 饱和度倍率 | 1 |
-| `hue` | 色相偏移，单位为度 | 0° |
-
-通用值和面板数值可能不同。例如 Redshift 的对比度中性值是 0.5。V-Ray 的饱和度中性值是 0。即使数值换算后相同，两端算法也可能产生不同颜色。
-
-```
-模式/开关读取 → 原始值/驱动/读取状态 → 通用参数 → 算法与能力匹配 → 目标模式与编码 → 按序写入并回读 → 接线与问题汇总
+```text
+file → RedshiftColorCorrection → 材质 baseColor
 ```
 
-- 源节点按配置 `node_type` 与模式开关精确匹配唯一模式；无匹配、歧义、读取失败或被驱动的开关均报告为模式未知，不猜测默认模式。
-- 参数读写失败、缺失或被驱动，以及形状/非有限值、越界、不可表达、`writable: false` 的未确认操作，均逐项报告 issue；`accepts` 限定支持值域与跨参数组合（如实测 Redshift updated 的 S∈[0,1]、Gamma∈{1.5,2} 且 Level∈{1,1.25,2}），范围外/未验证组合记 `out_of_scope`/`unsupported_combination` 并保留可表示参数及接线。已知负参数（如 Level<0、S<0、gamma≤0）同样报告；不扫描贴图，未知纹理像素按非负假设处理。
-- 目标模式按 `target_modes` 顺序选择：完整覆盖所有非中性参数优先；否则选择可表示参数最多的模式，平手取靠前。算法族必须相同且非 `unknown`，线性对比度需 pivot 与目标 `fixed_pivot` 匹配或目标可写 `contrast_pivot`；当前不写入近似规则，不插入补偿节点，不重排组合顺序；同一原生目标 CC 上的 `derived` 输出（`constant`/`power`）与主映射一起编码，仍只有一条 `gain` 路径；`target_only` 映射只在目标编码使用，源侧跳过（不把 V-Ray Advanced Contrast 等目标专用映射误读为源 Gamma）。
-- 写出顺序：创建目标节点 → 按 `when` 顺序写目标模式开关并回读验证（失败为 critical，阻止 SG 提交）→ 按 `params` 顺序写可表示的非中性参数及其 `derived` 输出（同一通用参数多个映射时先将其他路径写成原始中性值，再写选中编码；被其他映射 `derived` 占用的重复属性不重复写）→ 回读并按 float32 容差核对与范围检查（普通失败记 WARN `issues`，不放弃可用接线）→ 暂存并校验目标 CC 输入（已连接输入或常量 RGB）→ 将源 CC 的全部下游信号插槽重定向到替换节点，并断开被替换的旧连接（含旧 CC 输入），保留中间节点与旧 CC → 连接目标材质通道。材质失败时回滚该材质的 CC 边改动并上报回滚失败。
-- CC 输入传递：源 CC 配置输入有上游连接时，将该上游接到目标 CC 的配置输入；无上游时读取源常量输入 RGB，写入目标 CC 配置输入并回读验证。输入连接查询仅查询入向连接，并区分查询失败与未连接。输入查询、常量读取、目标写入与回读验证失败均为 critical，会上报并阻止 SG 提交；失败的目标 CC 不会进入复用缓存。
-- 问题按 `(源 CC 节点, 目标渲染器, 参数或开关, 原因码)` 在单个材质内去重；`begin_material()` 清空材质级问题状态但保留批次复用缓存，`reset()`/`end_batch()` 清空复用与问题缓存。批次内共享源 CC 只转换一次，其替换节点在后续材质中复用。消息包含节点、参数/开关、原始值、尝试值与原因，不从日志反解析。
+不同渲染器有各自的 CC 节点、参数单位和算法。转换器要做的是：
 
-### 3.2 各渲染器配置与可写范围
+1. 在源材质上游找到 CC 节点，包括直连、经过中间节点或串联 CC 的链路。
+2. 判断源 CC 的模式，读取参数并换算成通用参数。
+3. 在目标渲染器创建原生 CC 节点，写入能表达的参数并回读。
+4. 把原链接线重定向到新 CC，断开旧连接并保留旧节点。
 
-源端可识别的模式不一定能作为目标。Redshift 作为目标时只创建 `default` 模式，因此下述降饱和度和 Gamma 规则只适用于从 Redshift `updated` 转出。
+转换流程：
 
-| 渲染器 | CC 节点类型 | 输入属性 | 输出属性 | 可写范围 |
+```text
+查找源 CC → 判断源模式 → 读取并换算参数 → 选择目标模式
+→ 创建目标 CC、写模式/参数并回读 → 校验输入 → 原地替换接线
+```
+
+这不是简单复制参数值：两端的参数含义、单位和算法可能不同，所以只写入实测确认可表达的参数；不能表达的保留可表示部分并记 WARN。**源模式无法识别、读取失败、受驱动或不支持**时记为 WARN `issues`，不猜测参数，继续按 `target_modes` 选择目标模式并完成目标 CC 接线；**目标模式配置/选择、目标模式开关写入或验证、节点创建、CC 输入处理、关键接线失败，以及派生参数组合恢复无法确认（`recovery_failed`）**时为 critical，该材质转换失败并按材质回滚已改写的 CC 边（见第五章）。
+
+> **警告：转换前请先保存场景。** 跨渲染器原地替换会改写原网络，并影响共享该 CC 的未选中材质。
+
+### 3.2 当前已配置的 CC 节点
+
+| 渲染器 | 节点类型 | 输入 / 输出 | 识别模式（源） | 作为目标时使用的模式 |
 |---|---|---|---|---|
-| **Maya** | `colorCorrect` | `inColor` | `outColor` | 全部映射仅检测/报告（`writable: false`） |
-| **Arnold** | `aiColorCorrect` | `input` | `outColor` | 全部已确认映射可写；Gamma 受 `accepts` 实测范围/组合限制，Saturation 限 [0,1]（降饱和度）；Hue 周期 1 圈、无硬范围 |
-| **Redshift** | `RedshiftColorCorrection` | `input` | `outColor` | `level`（gain，非负倍率）可写；`default` 模式 gamma/contrast/saturation/hue 仅检测/报告；`updated` 额外支持 `saturation`（S∈[0,1]→Arnold）与 `gamma`（实测 g∈{1.5,2}、L∈{1,1.25,2}），contrast/hue 仍仅检测/报告 |
-| **V-Ray** | `VRayColorCorrection` | `texture_map` | `outColor` | `standard` 全部可写；`advanced_gain` 支持 `gain`/`offset` 以及受保护 Gamma 组合（`adv_contrast=g`、`adv_base=1`、`adv_brightness=L**g`），contrast 仍为近似幂函数仅报告，不启用无关幂对比度；saturation/hue 未确认仅报告（V-Ray Advanced saturation 原生 0 为中性，非零含 +1 仅报告）；`advanced_fstops` 仅源侧解码；Printer Lights 模式不支持 |
+| Maya | `colorCorrect` | `inColor` / `outColor` | `default` | `default`（全部参数仅检测） |
+| Arnold | `aiColorCorrect` | `input` / `outColor` | `default` | `default` |
+| Redshift | `RedshiftColorCorrection` | `input` / `outColor` | `default`、`updated` | 只创建 `default` |
+| V-Ray | `VRayColorCorrection` | `texture_map` / `outColor` | `standard`、`advanced_gain`、`advanced_fstops` | `advanced_gain`、`standard` |
 
-- **降饱和度**：Saturation `S ∈ [0, 1]`（含 0 和中性 1）与标量 Level 一起转 Arnold `saturation`，Level 仍写 `multiply`（`exposure=0`）。S > 1、负饱和度为不支持范围。
-- **Gamma**：只支持实测 `Gamma ∈ {1.5, 2}` 且 `Level ∈ {1, 1.25, 2}`，包含中性 Level 1。
-  - Arnold：写 `gamma = g`、`multiply = L`、`exposure = 0`（Arnold 先 Gamma 后倍率）。
-  - V-Ray Advanced Gain：写 `adv_contrast = g`、`adv_base = 1`、`adv_brightness = L ** g`，不再重复写普通增益；中性 Level 1 时 `adv_brightness = 1`。
-- **不支持项**：Saturation 到 V-Ray、S > 1、S < 0、Level < 0、实测范围外的 Gamma 或 Level、Gamma 与 Saturation 同时非中性（Arnold）、非中性对比度，以及未验证模式，均记 WARN `issues`，并保留其他可表示参数及接线。Arnold 写入不支持组合中的可表示项（如 Saturation + Level），V-Ray 对 Saturation 报告并保留 Gamma/Level。
-- **非负假设**：转换不读取或扫描贴图图像，对未知纹理像素假设非负。已知负参数值（如 Level < 0、S < 0、gamma ≤ 0）会报告 WARN；负像素输入不在此映射保证范围内。
+上表是仓库当前自带的配置，不是固定白名单。支持的 CC 节点类型来自 `config/colorCorrection/` 目录：在现有受支持渲染器下，新增 CC 节点只需添加 `<node_type>.json`，定义模式、参数映射和默认目标即可，无需修改 Python 代码；若新增**全新渲染器**，目前还需同步调整 `schema.py` 的 `VALID_RENDERERS` 等校验代码并添加对应材质配置（见[CC 节点配置](CONFIG_GUIDE_zh.md#cc-node-config)的范围说明）。完整字段与步骤见[CC 节点配置](CONFIG_GUIDE_zh.md#cc-node-config)。
 
-**例子**　源 `updated` 节点 Level 2、Saturation 0.7：Arnold 写 `multiply=2`、`saturation=0.7`，无警告；V-Ray 写 `adv_brightness=2`，对 Saturation 给出 WARN。源 Gamma 1.5、Level 1.25：Arnold 写 `gamma=1.5`、`multiply=1.25`；V-Ray 写 `adv_contrast=1.5`、`adv_base=1`、`adv_brightness=1.25**1.5`。
+源模式识别与目标模式选择是两件事：源模式由节点 `when` 条件精确匹配唯一模式；目标模式另由 `target_modes` 按 3.8 的能力与顺序规则选择，未列入 `target_modes` 的模式仍可作为源模式识别（如 V-Ray `advanced_fstops`）。模式开关决定同一个节点使用哪套参数语义；不会猜测默认模式。
 
-#### 日志与失败处理
+- **Redshift**：`xsiMode=false` 时，`updatedMode=false` 为 `default`，`updatedMode=true` 为 `updated`。Maya 中 `updatedMode` 的界面标签是 **Use HSV Conversion**。`xsiMode=true` 当前不匹配已支持模式。
+- **V-Ray**：`lightness_mode=0` 为 `standard`；`lightness_mode=1` 时按 `adv_exposure_mode` 区分 `advanced_gain`（0）、`advanced_fstops`（1）和 `advanced_printer`（2，不支持）。
+- **Maya / Arnold**：只有单一 `default` 模式，无模式开关条件。
+- 模式开关缺失、被驱动、读取失败、无法唯一匹配或匹配到带 `unsupported_reason` 的模式时，报告“模式未知”或不支持：记 WARN `issues`（`switch_missing` / `switch_driven` / `switch_read_failed` / `no_mode_match` / `ambiguous_mode` / `unsupported_mode`），不猜测源参数，不阻止目标 CC 创建与接线。目标模式配置/选择或目标模式开关写入/回读/验证失败才是 critical（见 3.11）。
 
-| 情况 | 结果 |
-|---|---|
-| 受支持转换成功或参数为中性值 | 记 DEBUG，不计问题，不弹 WARN。 |
-| 范围外/未验证值或组合、已声明的参数无法表达、受连接驱动或读写失败 | 记 WARN 和 `issues`，保留其他可用参数及接线。成功材质计入 `with_issues`。 |
-| 必需的目标模式设置或回读失败、建节点、关键接线或 CC 输入查询/读取/写入/验证失败 | 记 ERROR，材质转换失败，不提交新的着色组（SG）接线；该材质已改写的 CC 边回滚，回滚失败记入 `rollback_failures`/`reason`。 |
+### 3.3 各渲染器的可写范围
 
-V-Ray 的 Gamma、Base 和增益一起校验。若 Base 已锁定但未受驱动、回读值也正确，保留警告并继续。组合写入失败时尝试恢复普通亮度，无法确认恢复成功则阻止提交。
+下表说明目标 CC 会写哪些参数；“仅检测/报告”表示源值非中性时不会写入目标，只会记录 WARN。
 
-完全未在配置中声明的属性不会自动上报。跨渲染器转换会原地替换源 CC（含经过中间节点或串联的链路），重定向全部下游信号插槽并断开旧链接；中间节点与旧 CC 保留，不复制节点，也不插入补偿节点（见 3.6）。配置中的 `writable: false` 只检测、不写入；`accepts` 限定支持值/范围与组合，`derived` 在同一目标 CC 上写出派生属性；验证依据只写在文档里。
+| 渲染器 / 模式 | 写入目标的参数 | 仅检测/报告 |
+|---|---|---|
+| **Maya** `default` | 无（全部 `writable: false`） | `gain`、`offset`、`saturation`、`hue` |
+| **Arnold** `default` | `gain`、`offset`、`gamma`、`contrast`、`contrast_pivot`、`saturation`、`hue` | 超出 `accepts` 范围/组合的值或算法不匹配 |
+| **Redshift** `default` | `gain`（`level`；当前配置未声明 `range`/`accepts`） | `gamma`、`contrast`、`saturation`、`hue` |
+| **Redshift** `updated` | `gain`（`level`，`accepts.range: [0, null]`）；实测范围内的 `saturation`、`gamma` | `contrast`、`hue`；范围外/未验证组合 |
+| **V-Ray** `standard` | `offset`、`contrast`、`saturation`、`hue`（仅被选为目标模式且 `range`/`accepts` 与算法族兼容时写入） | `gain`（该模式未映射，报告 `not_mapped`）；超出范围或算法族不匹配的值 |
+| **V-Ray** `advanced_gain` | `gain`、`offset`、受保护的 `gamma` 组合（通过派生属性写 `adv_contrast` / `adv_base` / `adv_brightness`） | `contrast`、`saturation`、`hue` |
+| **V-Ray** `advanced_fstops` | 仅源侧解码，不作为目标模式 | — |
+| **V-Ray** `advanced_printer` | 不支持 | — |
 
-### 3.3 Hue 周期、中心与范围
+说明：
 
-通用 Hue 是**有符号角度**，通用周期固定 360°，`common.json` 不再声明 Hue 周期；原始属性的每圈单位数（`period`）、中性原始值（`center`）与硬范围（`range`，可为空端点）在各自的 Hue 映射中声明：
+- Redshift 作为目标只创建 `default` 模式，因此降饱和度和 Gamma 规则只适用于从 Redshift `updated` 转出，不会写回 Redshift。
+- V-Ray `advanced_gain` 的 Gamma 占用 `adv_contrast`，所以不能再同时表达另一项对比度操作；`advanced_fstops` 只用于读取源参数。
+- `V-Ray standard` 在配置中允许写 `saturation`（`midpoint_scale`）与 `hue`（`hsv_rotation`），但**最终能否写入**取决于目标模式被选中、`range`/`accepts` 通过以及源/目标算法族一致：当前其他内置源的 saturation 使用 `hsv_scale` 或 `unknown`，与 `midpoint_scale` 不匹配，因此跨渲染器 saturation 仍记 WARN（`algorithm_mismatch` / `unsupported_algorithm`）；源/目标均为 `hsv_rotation` 且源值可写时（如 Arnold source → V-Ray `standard`），`hue` 会写入。`advanced_gain` 与源侧解码的 `advanced_fstops` 的 `saturation`、`hue` 为 `writable: false`，仅检测/报告；`advanced_gain` 的普通 `contrast` 映射使用 `power` 近似算法，也不写入。
+- 目标模式按 `target_modes` 的顺序选择（见 3.8）；某个模式可作为源模式识别，但不在 `target_modes` 中（如 `advanced_fstops`），或不在本次能力选择中被选中，二者不要混同。
+- 未验证、仅检测的映射在配置中标记 `writable: false`（`algorithm: "unknown"` 或 `"power"` 同样不可写）：源侧非中性值不会进入通用参数，目标侧永远不会写入该映射。
 
-CC 映射的原生 Maya 属性类型与通用参数类型由 `encoding` 经同一份共享表推导（例如 `broadcast_float` 原生为标量、通用为 RGB `gain`）。参数映射与 `derived` 输出不写 `type`，出现该旧字段会按未知字段报错；`common.json` 参数项保留 `type`、`neutral`、`combine`。未登记编码和已移除字段会在加载任何 CC 配置之前被拒绝。
+### 3.4 通用参数与中性值
+
+转换器先把源 CC 的原始属性换算为以下通用参数，再按目标渲染器的能力编码写入：
+
+| 通用参数 | 含义 | 中性值（不改变颜色） | 合并方式 |
+|---|---|---|---|
+| `gain` | RGB 亮度倍率 | `(1, 1, 1)` | 多项相乘 |
+| `offset` | RGB 加法偏移 | `(0, 0, 0)` | 多项相加 |
+| `gamma` | 明暗曲线 / Gamma | `1` | 单值 |
+| `contrast` | 对比度 | `1` | 单值 |
+| `contrast_pivot` | 调整对比度时保持不动的灰度 | 无统一默认值 | 单值 |
+| `saturation` | 饱和度倍率 | `1` | 单值 |
+| `hue` | 色相偏移，单位为度 | `0°` | 单值 |
+
+不同渲染器的面板数值和单位可能不同：例如 Redshift 对比度中性值是 `0.5`，V-Ray 饱和度使用 +1 偏移编码。读取时换算成通用值，写入时再按目标编码换算回去。中性参数不写入目标，只记 DEBUG。
+
+### 3.5 典型转换示例
+
+以下示例的源都是 Redshift `updated` 模式下的 `RedshiftColorCorrection`。
+
+**例子 1：只有 Level（`gain`）非中性**
+
+```text
+Level = 2.0
+```
+
+- Arnold：写 `multiply = 2`（其他增益路径写中性值，即 `exposure = 0`）。
+- V-Ray Advanced Gain：写 `adv_brightness = 2`。
+
+**例子 2：Level + Saturation**
+
+```text
+Level = 2.0，Saturation = 0.7
+```
+
+- Arnold：写 `multiply = 2`、`saturation = 0.7`。
+- V-Ray Advanced Gain：只写 `adv_brightness = 2`，对 Saturation 记录 WARN（V-Ray 饱和度映射未确认，保留接线和其他可表示参数）。
+
+**例子 3：Gamma + Level**
+
+```text
+Gamma = 1.5，Level = 1.25
+```
+
+- Arnold：写 `gamma = 1.5`、`multiply = 1.25`、`exposure = 0`。
+- V-Ray Advanced Gain：写派生组合
+  - `adv_contrast = 1.5`
+  - `adv_base = 1`
+  - `adv_brightness = 1.25 ** 1.5`
+
+### 3.6 参数规则与限制
+
+**基本规则**
+
+- 源 CC 的模式必须精确匹配唯一模式；模式不明确时不猜测。源开关缺失、受驱动、读取失败、无匹配、歧义或不支持模式记 WARN `issues`，不推导源参数，但仍继续目标模式选择与接线。
+- 参数缺失、被驱动、读取失败、形状非法、非有限值、越界、无法表达或算法族不匹配时，逐项记录 WARN `issues`。
+- 能表达的参数尽量保留；不能表达的非中性参数只报告，不静默丢弃。
+- `accepts` 限定实测支持的值域和跨参数组合；范围外或未验证组合记录 `out_of_scope` / `unsupported_combination`，并保留其他可表示参数及接线。
+- 源侧 `writable: false`（以及 `algorithm: "unknown"` / `"power"` 等不可写映射）的非中性值只报告，不进入通用参数；目标侧从不写入。
+- 未在配置中声明的属性不会自动上报。
+- 同一源 CC 驱动多个材质通道时只创建一个目标 CC 并在所有通道间共享；同一批次内多个材质共享的源 CC 只转换一次并复用。
+- 不插入 CC 补偿/辅助节点；同一目标节点上的 `derived` 输出与主映射一起编码，增益只保留一条路径。带 `derived` 的映射本身以及 `target_only` 映射不在源侧读取。
+- 目标模式配置缺失/无可用目标模式、目标模式开关写入/回读/验证失败、建节点、CC 输入处理或关键接线失败，以及派生参数组合恢复无法确认的 `recovery_failed`，按 3.11 为 critical 并阻止 SG 提交；普通目标参数写入/回读/范围检查失败仅记 WARN `issues`。
+
+**实测范围限制**
+
+以下限制来自对 Redshift 2027.1.0 `updated` 模式的实测，不是 Redshift 属性本身的范围限制：
+
+- Saturation 转 Arnold 只支持 `S ∈ [0, 1]`（降饱和度）。`S > 1` 和 `S < 0` 不支持。
+- Gamma 只支持 `Gamma ∈ {1.5, 2}` 且 `Level ∈ {1, 1.25, 2}`，并包含中性 Level 1。
+- Arnold 的 Gamma 映射要求其他非中性参数不参与（如 Gamma 与 Saturation 同时非中性时不写 Gamma，保留可表示的 Saturation / Level 部分）；V-Ray Advanced Gain 的 Gamma 组合要求 `offset` 为中性值。
+- 对比度不写入目标：Redshift 对比度是非线性的，固定斜率的线性对比度无法同时匹配黑白端点和中间调；当前不插入辅助节点，只记录 WARN，并保留其他可表示参数。
+- V-Ray `advanced_gain` 的 Gamma 通过 `adv_contrast` 表达，不能再同时表达另一项对比度操作；`advanced_gain`/`advanced_fstops` 的 `saturation` 与 `hue` 仅检测/报告（`writable: false`）；`standard` 模式的 `saturation`、`hue` 配置为可写，但最终写入受算法族匹配及 `range`/`accepts` 约束（见 3.3）；`advanced_fstops` 只作为源侧解码；Printer Lights 模式不支持。
+- 含负分量的输入不在映射保证范围内；转换不读取或扫描贴图图像，未知纹理像素按非负假设处理。配置层守卫因映射而异：`accepts` 是支持值域/组合守卫，`range` 声明原生属性可编码范围并由 Config Validation 核对不超出 Maya 实际硬范围；`gamma <= 0` 在解码时以 `gamma_non_positive` 报 WARN。Redshift `updated` 的 `gain` 声明 `accepts.range: [0, null]`，因此 `Level < 0` 报 `out_of_scope` WARN；`updated` 的 `S < 0` 同样由 `accepts` 范围拒绝，其他 `writable: false` 映射的非中性值至少以不可写 WARN 报告。Redshift `default` 的 `level` 映射未声明 `range`/`accepts`，工具层在读取/规划阶段不拦截负值；只有目标侧映射范围或 Maya 原生属性硬范围写入失败时才会记 WARN，不能笼统保证所有模式下 `Level < 0` 都先报 WARN。
+- 三端色卡验收标准为线性 RGB 逐通道绝对误差 ≤ `0.05`（24 个 ACEScg ColorChecker 2014 色块，对 Redshift 2027.1.0 `updated` 模式）。完整误差表、合成板测试和历史实景复验见第七章：[7.1 历史实景复验](#cc-live-verification)、[7.2 三端色卡测试](#cc-results)。
+
+### 3.7 Hue 周期、中心与范围
+
+通用 Hue 是**有符号角度**，通用周期固定 360°。原始属性的每圈单位数（`period`）、中性原始值（`center`）与硬范围（`range`，端点可为空）在各自的 Hue 映射中声明：
 
 | 渲染器 | 属性 | `period`（每圈原始单位） | `center`（中性原始值） | 硬范围 |
 |---|---|---|---|---|
@@ -295,98 +377,104 @@ CC 映射的原生 Maya 属性类型与通用参数类型由 `encoding` 经同�
 | **Redshift** | `RedshiftColorCorrection.hue` | 360 | 0 | `[0, 360]` |
 | **V-Ray** | `hue_shift` | 360 | 0 | `[-180, 180]` |
 
-解码：`度 = (raw - center) × 360 / period`。编码：`raw = center + 度 × period / 360`，再加减整数个目标周期，在目标硬范围内选择最接近中性（`center`）的代表值；无硬范围时保留换算值；范围内无代表值则报告不可表示且不写入。
+- 解码：`度 = (raw - center) × 360 / period`。
+- 编码：`raw = center + 度 × period / 360`，再加减整数个目标周期，在目标硬范围内选择最接近中性（`center`）的代表值；无硬范围时保留换算值；范围内无代表值则报告不可表示且不写入。
+- 以下只演示单位换算。当前 Redshift Hue 仅检测，不会写入目标：`hue=90` → Arnold `hueShift=0.25`、V-Ray `hue_shift=90`；`hue=270` → Arnold `hueShift=0.75`、V-Ray `hue_shift=-90`（取最接近中性 0 的代表值）。
 
-以下只演示单位换算。当前 Redshift Hue 仅检测，不会写入目标。Redshift `hue=90` → Arnold `hueShift=0.25`、V-Ray `hue_shift=90`；Redshift `hue=270` → Arnold `hueShift=0.75`、V-Ray `hue_shift=-90`（取最接近中性 0 的代表值）。
+### 3.8 目标模式选择与写入顺序
 
-### 3.4 CC 上游检测
+**目标模式选择**
 
-两种检测策略：
+目标模式按 `target_modes` 顺序选择：完整覆盖所有非中性参数的模式优先；否则选择可表示参数最多的模式，平手取靠前。算法族必须相同且非 `unknown`；线性对比度需 pivot 与目标 `fixed_pivot` 匹配或目标可写 `contrast_pivot`。当前不写入近似规则、不插入补偿节点、不重排组合顺序；带 `derived` 的映射本身和 `target_only` 映射在源侧跳过（源侧不读取/不推理，不把 V-Ray Advanced Contrast 等目标专用映射误读为源 Gamma）；同一原生目标 CC 上的 `derived` 输出（`constant` / `power`）在目标编码时与主映射一起编码，`gain` 仍只有一条路径。算法族、`range` 或 `accepts` 不满足的参数记 WARN `issues`，不写入该参数，但保留其他可表示参数及可用接线。
 
-1. **直连检测**：材质属性直接连接到 CC 节点时立即识别
-2. **上游搜索**（`listHistory()` 与上游连接遍历）：扫描任意深度的上游历史，包括中间节点（layeredTexture、ramp、multiplyDivide 等）与串联 CC；识别到的 CC 均原地替换（见 3.6）
+**写入顺序**
 
-### 3.5 多通道共用去重
+1. 创建目标 CC 节点。
+2. 按 `when` 顺序写入并回读验证目标模式开关；失败为 critical，阻止 SG 提交。
+3. 按 `params` 顺序写入可表示的非中性参数及其 `derived` 输出。同一通用参数有多个映射时，先把其他路径写成原始中性值，再写选中编码；被其他映射 `derived` 占用的重复属性不重复写。
+4. 回读并按 float32 容差核对与范围检查；普通写入/回读失败记 WARN `issues`，不放弃可用接线。
+5. 暂存并校验目标 CC 输入（已连接输入或常量 RGB，见 3.9）。
+6. 将源 CC 的全部下游信号插槽重定向到替换节点，并断开被替换的旧连接（含旧 CC 输入），保留中间节点与旧 CC。
+7. 连接目标材质通道。
 
-如果同一个源 CC 节点驱动多个材质通道（无论直连还是经过中间节点，如 baseColor + subsurfaceColor），转换器仅创建**一个**目标 CC 节点并在所有通道与下游消费者中复用。同一批次内多个材质共享的源 CC 只转换一次，替换节点在批次剩余材质中复用。
+材质失败时回滚该材质已改写的 CC 边并上报回滚失败（见第五章）。
 
-### 3.6 原地替换与共享连接
+**问题去重与缓存**
 
-跨渲染器转换会原地替换每个上游 CC 节点，不受链路深度或共享范围限制。中间节点（layeredTexture、ramp、multiplyDivide 等）与旧 CC 节点保留在场景中；不复制中间节点或 CC，也不插入 CC 补偿/辅助节点。
+- 问题按 `(源 CC 节点, 目标渲染器, 参数或开关, 原因码)` 在单个材质内去重。
+- 消息包含节点、参数/开关、原始值、尝试值与原因；不从日志反解析结果。
+- 每个材质开始时 `begin_material()` 清空材质级问题状态但保留批次复用缓存；`reset()` / `end_batch()` 清空复用与问题缓存。批次内共享源 CC 只转换一次，其替换节点在后续材质中复用；失败的目标 CC 不进入复用缓存。
 
-每个被替换的 CC：
+### 3.9 接线查找与原地替换
 
-1. 保留参数行为（模式选择、编码、按序写入/回读、WARN issues），并转移输入：有上游连接时连接该上游，无上游时复制常量 RGB 并回读验证。
-2. 将旧 CC 的全部下游信号插槽重定向到替换节点，尽量保持原输出插槽（包括源材质、未选中但共享该 CC 的材质、中间节点、下游分支以及 `outAlpha`/分量等精确输出）。
-3. 断开被替换的旧连接（含旧 CC 输入），保留旧 CC 节点。
+**查找方式**
 
-串联 CC 按原顺序逐级替换；中间节点留在原位。同渲染器转换直接复用既有 CC 链。
+- 直连检测：材质属性直接连接到 CC 节点时立即识别。
+- 上游搜索：通过 `listHistory()` 与上游连接遍历，扫描任意深度的上游历史，包括中间节点（`layeredTexture`、`ramp`、`multiplyDivide` 等）与串联 CC。
 
-> **警告：转换前请先保存场景。** 原地替换会改写原网络，并影响共享该 CC 的未选中材质。整批转换位于单个 Maya Undo chunk 中；若某材质在改写 CC 边后失败，仅回滚该材质的 CC 接线并将回滚失败记入 `ConversionResult.rollback_failures` 与 `reason`，之前成功的材质保持不变。
+**原地替换**
 
-### 3.7 节点命名
+跨渲染器转换会原地替换每个上游 CC 节点，不受链路深度或共享范围限制。
+
+1. 为每个源 CC 创建目标 CC，并转移输入：
+   - 源 CC 配置输入有上游连接 → 把该上游接到目标 CC 的配置输入。
+   - 无上游连接 → 读取源常量输入 RGB（含黑色与 Maya 嵌套 getAttr 形状），写入目标 CC 输入并回读验证。
+   - 输入连接查询只查入向，并区分查询失败与未连接；查询或读取/写入/验证失败为 critical。
+2. 将源 CC 的全部下游信号插槽重定向到新 CC，包括：
+   - 源材质；
+   - 未选中但共享该 CC 的材质；
+   - 中间节点和下游分支；
+   - `outAlpha` / 分量等精确输出插槽。
+3. 断开被替换的旧连接（含旧 CC 输入），保留旧 CC 节点和中间节点。
+
+- 不复制中间节点或 CC，不插入 CC 补偿/辅助节点。
+- 串联 CC 按原顺序逐级替换。
+- 同渲染器转换直接复用既有 CC 链，不改写网络。
+- 同一源 CC 跨通道或批次共享时只创建一个目标 CC 并复用；同一批次内多个材质共享的源 CC 只转换一次。
+
+<a id="cc-missing-config"></a>
+
+**CC 配置缺失时的降级行为**
+
+| 情况 | 行为 |
+|---|---|
+| 整个 `config/colorCorrection/` 目录缺失，或 CC 配置校验失败（加载阶段） | `ConfigLoader` 记录 ERROR 并拒绝整套 CC 配置（不发布部分索引）；源 CC 不再被识别，属性传递按普通连接经 `_smart_connect` 把上游插槽（直连时为源 CC 输出，间接链时为中间节点输出）连到目标材质属性；源网络不改写，转换阶段不产生 CC 专用 issue（配置错误已在加载/校验报告）。同样，未出现在已加载配置中的上游 CC 节点类型按普通连接保留在原链中。 |
+| 源 CC 已识别、配置已加载，但目标渲染器没有 CC 配置：直连 CC 且有上游输入连接 | 把源 CC 的原始上游输入插槽直接连到目标材质属性（绕过 CC）；连接失败为 critical，材质转换失败；源网络不改写。 |
+| 同上：直连 CC 但仅有常量输入（无上游输入连接） | 没有可回退的原始输入插槽，记 critical（`no CC input to fall back to ...`），材质转换失败，目标材质通道不接线；不把常量复制到不存在的目标 CC。 |
+| 同上：存在中间节点的间接链路（multi-hop） | 记非 critical 的 `unsupported` issue（`multi-hop CC chain through <node>`）；源网络保持不动，目标材质通道保持未接线；材质仍计为转换成功并进入 `with_issues`。 |
+
+> **警告：转换前请先保存场景。** 跨渲染器原地替换会改写原网络，并影响共享该 CC 的未选中材质。整批转换位于单个 Maya Undo chunk 中；若某材质在改写 CC 边后失败，只回滚该材质的 CC 接线并上报回滚失败，之前成功的材质保持不变（见第五章）。
+
+### 3.10 节点命名
 
 新 CC 节点命名：`{源CC名}_{渲染器缩写}`
 
 - `cc_test_color` → Redshift → `cc_test_color_rs`
 - `CC_sofa_sss` → Arnold → `CC_sofa_sss_ai`
 
-### 3.8 目标渲染器无 CC 支持
+### 3.11 失败处理与回滚
 
-如果目标渲染器无 CC 节点配置，跳过 CC 转换：直连 CC 的原始输入直接连接到目标材质属性；间接链没有可重定向的目标 CC，报告为不支持并保持未接线，源网络不变。
+| 情况 | 结果 |
+|---|---|
+| 受支持转换成功或参数为中性值 | 记 DEBUG，不计问题，不弹 WARN。 |
+| 源模式无法识别/读取失败/受驱动/无匹配/歧义/不支持模式；源参数缺失、驱动、读取失败、形状非法、非有限、越界、未验证、`writable: false` 或不可写算法（`unsupported_algorithm` / `approximate_rule`）；目标映射不可表达、算法族不匹配或 `range`/`accepts` 不满足；普通目标参数写入、回读或范围核对失败 | 记 WARN 和 `issues`，保留其他可用参数及接线。源模式未知时不写入源参数，但仍继续按 `target_modes` 创建目标 CC 并接线；成功材质计入 `with_issues`。 |
+| 目标模式配置缺失/无可用目标模式（`mode_configuration_failed`）、目标模式开关写入/回读/验证失败（`mode_switch_failed` / `mode_verify_failed`）、建节点失败（`node_create_failed`）、CC 输入查询/读取/写入/验证/连接失败（`input_*`）、关键接线失败（边快照/重定向/旧输入断开/输出连接失败） | 记 ERROR，材质转换失败，不提交新的 SG 接线；该材质已改写的 CC 边回滚，回滚失败记入 `rollback_failures` / `reason`。 |
+| 同一原生 CC 上的派生参数组合写入/回读失败后恢复 | 单次参数写入/回读失败先记 WARN `issues` 并尝试恢复到安全状态；恢复成功记 INFO 并保留可用接线；恢复无法确认时记 critical `recovery_failed`，材质转换失败、回滚该材质 CC 边并阻止 SG 提交。 |
 
-### 3.9 历史实景复验（启用新映射前）
+源模式未知与目标模式失败不要混同：前者是 WARN `issues`，不阻止目标 CC 创建与接线；后者为目标模式配置/开关/验证失败，是 critical。失败的目标 CC 节点不会进入复用缓存。完整的材质失败分流与 SG 事务见第五章。
 
-2026-12-17，Maya 2024。两个目标分别从原始场景开始，10 个引用文件和原文件的哈希均未改变。仅测试 RedshiftMaterial，排除 8 个 RedshiftStandardMaterial。
+V-Ray 的 Gamma、Base 和增益一起校验。若 Base 已锁定但未受驱动、回读值也正确，保留警告并继续；组合写入失败时尝试恢复普通亮度，无法确认恢复成功则按 `recovery_failed` 阻止提交。
 
-| 检查项 | Arnold aiOpenPBRSurface | V-Ray VRayMtl |
-|---|---:|---:|
-| 材质和 SG 接线成功 | 203/203 | 203/203 |
-| CC 有效倍率回读正确 | 49/49 | 49/49 |
-| 转换失败 | 0 | 0 |
-| 有提示的材质 | 46 | 41 |
+### 3.12 配置入口
 
-共识别 53 个源 CC，49 个用于本轮转换。Arnold 原有 49 个倍率误映射、V-Ray 原有 37 个亮度越界问题均已解决。这里验证的是参数和连接，不能据此判断整张画面一致。本轮当时有 38 个材质涉及暂不转换的参数，其中 36 个是饱和度、1 个是对比度、1 个是 Gamma；新范围已覆盖其中可测的 Saturation 0.7 与 Gamma 1.5 / Level 1.25 组合，新映射需用自动化测试和实际场景复验。
+CC 配置的唯一来源是 `config/colorCorrection/`：
 
-另外，工具在内存中开启了部分源贴图的 Alpha Is Luminance，Arnold 涉及 9 个节点、8 个材质，V-Ray 涉及 3 个节点、3 个材质。共享这些贴图的其他连接也可能受影响。
+- `common.json` 声明通用参数（`type`/`neutral`/`combine`；通用 Hue 周期固定 360°，无 `period` 字段）；其余文件按 Maya `node_type` 命名（必须为 `<node_type>.json`，无版本字段、无旧单文件/双读兼容），每个渲染器有唯一 `default_target`。
+- 字段集合、`modes`/`target_modes`、`when`、`params`、全部 `encoding`/`algorithm`、`fixed_pivot`、`range`、`period`/`center`、`writable`、`accepts`、`derived`、`target_only` 与 `unsupported_reason` 的语法和约束集中在[CC 节点配置](CONFIG_GUIDE_zh.md#cc-node-config)，本规格不重复维护。
+- 每条映射的原生 Maya 属性类型与通用参数类型由 `encoding` 经 `core/config/cc_encoding.py` 共享表推导；未登记编码直接报错不兜底。参数映射与 `derived` 输出不写 `type`（出现即按未知字段拒绝）。加载器将推导后的原生 `mapping.type` 交给 `validator.py` 核对 Maya 实际属性类型/枚举/硬范围。
+- 禁止在 Python 中硬编码 CC 渲染器名、节点类型、属性名或维护 CC 类型列表。
 
-两端的亮度参考测试各通过 4 组。Arnold 参考场景需关闭降噪等后处理。实景预览中 Arnold 出现洋红轮廓，V-Ray 接近全黑，未通过外观验收。
-
-<a id="cc-results"></a>
-
-### 3.10 三端色卡测试
-
-**验收标准为线性 RGB 绝对误差不超过 0.05（含 0.05）。** 对 24 个 ACEScg ColorChecker 2014 色块分别取中心区域平均 RGB，与 Redshift 2027.1.0 的 updated 模式逐通道比较。下表列出 72 个差值中最大的绝对值，按未舍入的数值判断。这个标准用于颜色映射，不放宽节点接线检查。
-
-| Redshift 输入 | Arnold 候选与最大误差 | V-Ray 候选与最大误差 |
-|---|---|---|
-| 饱和度 0.7，Level 2 | Saturation 0.7、Multiply 2，**0.00580 通过** | Advanced Gain 2、Saturation −0.3，**0.18616 超差** |
-| 对比度 0.1 | Contrast 0.2、中心 0.5，**0.21662 超差** | Standard Contrast 0.2，**0.21662 超差** |
-| Gamma 1.5，Level 1.25 | Gamma 1.5、Multiply 1.25，**0.00316 通过** | Advanced Contrast 1.5、Base 1、Gain 为 1.25 的 1.5 次方，**0.00316 通过** |
-
-直通时两端与 Redshift 的最大差异都小于 0.00005。Redshift 默认 CC 相对直通也有约 0.00293 的偏差，表中没有扣除它。V-Ray 只写 1.25 倍亮度、跳过 Gamma 时误差约 0.18556。
-
-**差异在哪里？** 输入 (0.125, 0.25, 0.75) 完全去饱和时，Redshift 和 Arnold 输出约 0.75 灰，V-Ray 的中点算法输出 0.4375 灰。Redshift 对比度 0.1 会保持黑白端点，却把 0.25 灰提高到约 0.45。固定斜率的直线无法同时满足这些条件。
-
-#### 哪些输入需要特别注意
-
-合成板另外测试了 30 个输入。下面仍是最大通道绝对误差。对比度行采用重新拟合的直线（中心 0.5、斜率约 0.784），其余行与色卡测试采用相同组合。
-
-| 候选 | 常规 0–1（23 个） | HDR（5 个） | 含负分量（2 个） |
-|---|---:|---:|---:|
-| Arnold 饱和度 | 0.00053 | 0.00075 | 0.56016 |
-| V-Ray 饱和度 | 0.30016 | 1.05000 | 0.64016 |
-| Arnold / V-Ray 线性对比度 | 0.16896 | 2.81790 | 0.47716 / 0.32047 |
-| Arnold Gamma | 0.00043 | 0.00076 | 0.67751 |
-| V-Ray Gamma | 0.00043 | 0.00076 | 0.42751 |
-
-**范围依据**　Arnold 饱和度 1.5 在常规色块上最大误差达 0.30，因此只启用 S ∈ [0, 1] 的降饱和度。V-Ray 饱和度和两端对比度继续提示。含负分量时默认 CC 就可能改变颜色，且各渲染器对负值处理不同；未知贴图像素按非负假设处理，不扫描图像。
-
-**为什么有这些限制？** 在本轮样本中，Redshift updated 模式先取输入绝对值，再做 Gamma 或饱和度调整，最后乘 Level。Gamma 单项组合符合 `Level × |x|^(1/Gamma)`；Arnold 的 Gamma 在倍率之前，V-Ray 用 Advanced Contrast 与 Base 1 表达同一路径，V-Ray Gain 写 `Level**Gamma`。Arnold 和 V-Ray 没有相同的负值处理。V-Ray 的 Gamma 占用 Advanced Contrast，不能再同时表达另一项对比度操作；也不启用无关的幂对比度写入。
-
-**对比度后续方案**　若允许辅助节点，可再测试分段曲线。对 0–1 输入 x、对比度 c，取 t = 2 × min(x, 1 − x)，计算 z = 0.5 × t / (t + c / (1 − c) × (1 − t))。x ≤ 0.5 时输出 z，否则输出 1 − z。c 取 0.1、0.25 和 0.75 时，84 个灰阶样本的拟合误差不超过 0.00054。尚未验证辅助节点实现，不能直接外推到 HDR 或端点参数。当前实现不插入辅助节点。
-
-配置见 [colorCorrection 目录](../config/colorCorrection/)。公共参数放在 `common.json`，每种节点一个文件。映射可用 `accepts` 限定值域/组合，用 `derived` 在同一原生 CC 上写出派生属性（如常量 Base 和 `Level**Gamma`），不包含证据元数据。修改映射后运行[自动化测试](../tests/README.md)，如有本地归档，再用参考渲染脚本 `opencode/cc_lab/p7_reference_render.py` 复核亮度。 新节点接入步骤见[配置指南](CONFIG_GUIDE_zh.md#cc-setup)。
+完整字段定义、示例与新增节点步骤见[CC 节点配置](CONFIG_GUIDE_zh.md#cc-node-config)。
 
 ---
 
@@ -439,7 +527,62 @@ Arnold ↔ V-Ray 互转时不创建置换节点（跳过）。
 
 ---
 
-## 五、节点创建与 Hypershade 注册
+## 五、事务、结果与失败语义
+
+### 5.1 转换结果模型
+
+- `material_convert/core/conversion/results.py`：每个材质产出一个 `ConversionResult`（`created` / `converted` / `wired` / `total_sgs` / `skipped` / `reason` / `sg_failures` / `restored` / `wired_before_rollback` / `rollback_failures`）+ `summarize_results()`。
+- `material_convert/core/builder/results.py`：Builder 使用 `BuildResult`（`material` / `new_material` / `built` / `reason` / `issues` / `failures`）+ `summarize_build_results()`。
+- 各转换器共用 `TransferOutcome`（`ok` / `issues` / `critical` / `unsupported`，`bool(outcome) == ok`），纯 Python 可单测，core 与 UI 共用。
+
+状态语义：
+
+- **`unwired`**：材质创建成功但全部 SG 接线失败（判定为 `total_sgs > 0 and wired == 0 and bool(sg_failures)`），计入失败——场景仍渲染旧材质，绝不静默报成功。`summarize_results` 优先判定它，否则批次日志的 `unwired` 计数恒为 0。
+- 按“任一失败即回滚”，`wired` 只会是 `0` 或 `total_sgs`。`partial_wired` 是保留的模型能力、当前不可达；回滚前成功接线数由 `wired_before_rollback` 保留并上报。
+- `total_sgs == 0` 的浮动材质不计入失败。
+- SG 枚举失败（`_find_shading_engines` 查询抛异常）在创建目标材质之前中止转换、设置 `reason` 并计入失败。
+- 已是目标类型或按规则跳过的材质计入 `skipped`，不计入失败。
+
+### 5.2 失败分流
+
+- **关键通道失败**（前置条件 / CC 链 / bump-normal / displacement）：整个材质转换失败，设置 `reason`，`converted=False`，中止转换；CC 的关键失败包括目标模式配置/选择失败、目标模式开关设置/回读/验证失败、节点创建失败、关键接线失败、CC 输入查询/读取/写入/验证/连接失败，以及派生参数组合恢复失败（`recovery_failed`）（见 3.11）。
+- **非关键通道失败与显式不支持**（单个属性 / emission / alphaIsLuminance / reverse / 不支持的空间或拓扑 / CC 源模式未知或目标无配置的间接链 / CC 普通参数写入/回读失败）：记入 `ConversionResult.issues`，`converted` 仍为 True，汇总计入 `with_issues`，`convert_all` 输出 WARN。
+- **所有失败都必须可见**：不得静默跳过或静默返回成功；单条属性/参数问题逐项写入 `issues`，日志消息带节点、参数/开关、原始值、尝试值与原因。
+
+### 5.3 ShadingEngine 接线事务
+
+1. 提交前先 `_snapshot_sg_wiring()` 记录每个 SG 的 `surfaceShader` 与 `displacementShader` 上游，返回 `(snapshot, unreadable)`。
+2. 快照完整时依次提交 surface、置换；任一提交失败 → `_restore_sg_wiring(snapshot, touched)` **只回滚本次实际改写过的 SG**（未改写的 SG 不误恢复、不制造假警报）。`result.restored` / `sg_failures` / `wired_before_rollback` 记录恢复情况，`converted=False`；锁定插槽无法恢复时记 ERROR，绝不留下“一半新材质”的未报告场景。
+3. 快照不完整（任一槽读取失败）时在改接前中止：
+   - `reason` 设为 `failed to snapshot shading engine wiring`；
+   - 不可读槽记入 `sg_failures`；
+   - `wired=0`，`converted=False`（材质已创建但未接线，结果计入 `unwired`）；
+   - 场景零改动，原 SG 接线和贴图亮度设置保持不变，新材质保留在场景中。
+
+### 5.4 CC 边事务与批处理
+
+- 每个材质独立开启 CC 边事务：该材质转换失败或 SG 提交失败时，恢复该材质重定向过的 CC 边和旧 CC 输入。
+- 回滚失败记入 `ConversionResult.rollback_failures` 与 `reason`，并写 ERROR 日志。
+- 同一批次中之前已成功的材质保留转换结果；整批转换包裹在单个 Maya Undo chunk 中，一次 Ctrl+Z 可撤销整批。
+- 共享源 CC 的复用与缓存生命周期见 3.8；失败的目标 CC 不进入复用缓存。
+
+### 5.5 批量转换流程
+
+UI 支持同时批量转换多个材质：
+
+1. 在 Hypershade 中选中材质或在视口中选中物体。
+2. 工具自动识别每个材质的渲染器类型。
+3. 已是目标类型的材质自动跳过。
+4. 其余材质依次转换。
+5. 转换完成后自动选中新创建的材质。
+
+`convert_all(..., on_progress=...)` 在批量过程中逐材质向 UI 汇报进度，界面在批次运行期间实时刷新进度条，而不是等全部完成后一次性更新。
+
+---
+
+## 六、基础约定与兼容性
+
+### 6.1 节点创建与 Hypershade 注册
 
 所有节点类型均使用 `cmds.shadingNode()` 创建，确保自动注册到 Hypershade：
 
@@ -450,15 +593,11 @@ Arnold ↔ V-Ray 互转时不创建置换节点（跳过）。
 | 颜色校正 | `asUtility=True` |
 | 置换 | `asUtility=True` |
 
----
-
-## 六、旧节点处理
+### 6.2 旧节点处理
 
 转换后的**材质**、**凹凸/法线节点**、**颜色校正节点**、**置换节点**均**保留在场景中**并断开与 shadingEngine 的连接，**不会删除**，便于手动对比或回滚。
 
----
-
-## 七、纹理连接兼容性
+### 6.3 纹理连接兼容性
 
 所有纹理连接均通过 `_smart_connect()` 处理，按顺序尝试三种连接方式：
 
@@ -468,25 +607,59 @@ Arnold ↔ V-Ray 互转时不创建置换节点（跳过）。
 
 ---
 
-## 八、批量转换
+## 七、验证与误差边界
 
-UI 支持同时批量转换多个材质：
+<a id="cc-live-verification"></a>
 
-1. 在 Hypershade 中选中材质或在视口中选中物体
-2. 工具自动识别每个材质的渲染器类型
-3. 已是目标类型的材质自动跳过
-4. 其余材质依次转换
-5. 转换完成后自动选中新创建的材质
+### 7.1 历史实景复验（启用新映射前）
 
-**结果语义**（见 `material_convert/core/conversion/results.py`）：每个材质产出一个 `ConversionResult`
-（`created` / `converted` / `wired` / `total_sgs` / `skipped` / `reason` / `sg_failures` / `restored` / `wired_before_rollback` / `rollback_failures`）。
-**所有** SG 接线均失败的转换计为失败（而非静默成功）——因为场景仍在使用旧材质。
-**SG 接线快照不完整**（任一槽读取失败）时，在改接**之前**即中止：`reason` 设为
-`failed to snapshot shading engine wiring`、不可读槽记入 `sg_failures`。原 SG 接线和贴图的亮度设置保持不变，新材质保留在场景中，结果计入 `unwired`
-（已创建但未接线）。因提交是事务性的（任一失败即回滚），`wired` 只可能是 `0` 或 `total_sgs`；
-`partial_wired` 为保留能力、当前不可达，回滚前的成功接线数由 `wired_before_rollback` 上报。
-`convert_all(..., on_progress=...)` 会在批量过程中逐材质向 UI 汇报进度，
-界面在批次运行期间实时刷新进度条，而不是等全部完成后一次性拨动。
-每个材质的 CC 边改写同样按材质事务处理：材质失败或 SG 提交失败时，恢复该材质重定向过的边与旧 CC 输入，回滚失败写入 `rollback_failures` 与 `reason`；同一批次中之前成功的材质保留转换结果。整批转换包裹在单个 Undo chunk 中。
+2026-12-17，Maya 2024。两个目标分别从原始场景开始，10 个引用文件和原文件的哈希均未改变。仅测试 RedshiftMaterial，排除 8 个 RedshiftStandardMaterial。
 
----
+| 检查项 | Arnold aiOpenPBRSurface | V-Ray VRayMtl |
+|---|---:|---:|
+| 材质和 SG 接线成功 | 203/203 | 203/203 |
+| CC 有效倍率回读正确 | 49/49 | 49/49 |
+| 转换失败 | 0 | 0 |
+| 有提示的材质 | 46 | 41 |
+
+共识别 53 个源 CC，49 个用于本轮转换。Arnold 原有 49 个倍率误映射、V-Ray 原有 37 个亮度越界问题均已解决。这里验证的是参数和连接，不能据此判断整张画面一致。本轮当时有 38 个材质涉及暂不转换的参数，其中 36 个是饱和度、1 个是对比度、1 个是 Gamma；新范围已覆盖其中可测的 Saturation 0.7 与 Gamma 1.5 / Level 1.25 组合，新映射需用自动化测试和实际场景复验。
+
+另外，工具在内存中开启了部分源贴图的 Alpha Is Luminance，Arnold 涉及 9 个节点、8 个材质，V-Ray 涉及 3 个节点、3 个材质。共享这些贴图的其他连接也可能受影响。
+
+两端的亮度参考测试各通过 4 组。合成参考场景为 64×64 全帧平面；Arnold 合成参考场景需断开默认 `defaultArnoldRenderOptions.imagers` 连接以关闭降噪等后处理，V-Ray 合成场景保持不变；运行要求新建空 `--out-dir`。实景预览中 Arnold 出现洋红轮廓，V-Ray 接近全黑，未通过外观验收。
+
+<a id="cc-results"></a>
+
+### 7.2 三端色卡测试
+
+**验收标准为线性 RGB 绝对误差不超过 0.05（含 0.05）。** 对 24 个 ACEScg ColorChecker 2014 色块分别取中心区域平均 RGB，与 Redshift 2027.1.0 的 updated 模式逐通道比较。下表列出 72 个差值中最大的绝对值，按未舍入的数值判断。这个标准用于颜色映射，不放宽节点接线检查。
+
+| Redshift 输入 | Arnold 候选与最大误差 | V-Ray 候选与最大误差 |
+|---|---|---|
+| 饱和度 0.7，Level 2 | Saturation 0.7、Multiply 2，**0.00580 通过** | Advanced Gain 2、Saturation −0.3，**0.18616 超差** |
+| 对比度 0.1 | Contrast 0.2、中心 0.5，**0.21662 超差** | Standard Contrast 0.2，**0.21662 超差** |
+| Gamma 1.5，Level 1.25 | Gamma 1.5、Multiply 1.25，**0.00316 通过** | Advanced Contrast 1.5、Base 1、Gain 为 1.25 的 1.5 次方，**0.00316 通过** |
+
+直通时两端与 Redshift 的最大差异都小于 0.00005。Redshift 默认 CC 相对直通也有约 0.00293 的偏差，表中没有扣除它。V-Ray 只写 1.25 倍亮度、跳过 Gamma 时误差约 0.18556。
+
+**差异在哪里？** 输入 (0.125, 0.25, 0.75) 完全去饱和时，Redshift 和 Arnold 输出约 0.75 灰，V-Ray 的中点算法输出 0.4375 灰。Redshift 对比度 0.1 会保持黑白端点，却把 0.25 灰提高到约 0.45。固定斜率的直线无法同时满足这些条件。
+
+#### 哪些输入需要特别注意
+
+合成板另外测试了 30 个输入。下面仍是最大通道绝对误差。对比度行采用重新拟合的直线（中心 0.5、斜率约 0.784），其余行与色卡测试采用相同组合。
+
+| 候选 | 常规 0–1（23 个） | HDR（5 个） | 含负分量（2 个） |
+|---|---:|---:|---:|
+| Arnold 饱和度 | 0.00053 | 0.00075 | 0.56016 |
+| V-Ray 饱和度 | 0.30016 | 1.05000 | 0.64016 |
+| Arnold / V-Ray 线性对比度 | 0.16896 | 2.81790 | 0.47716 / 0.32047 |
+| Arnold Gamma | 0.00043 | 0.00076 | 0.67751 |
+| V-Ray Gamma | 0.00043 | 0.00076 | 0.42751 |
+
+**范围依据**　Arnold 饱和度 1.5 在常规色块上最大误差达 0.30，因此只启用 S ∈ [0, 1] 的降饱和度。V-Ray 饱和度和两端对比度继续提示。含负分量时默认 CC 就可能改变颜色，且各渲染器对负值处理不同；未知贴图像素按非负假设处理，不扫描图像。
+
+**为什么有这些限制？** 在本轮样本中，Redshift updated 模式先取输入绝对值，再做 Gamma 或饱和度调整，最后乘 Level。Gamma 单项组合符合 `Level × |x|^(1/Gamma)`；Arnold 的 Gamma 在倍率之前，V-Ray 用 Advanced Contrast 与 Base 1 表达同一路径，V-Ray Gain 写 `Level**Gamma`。Arnold 和 V-Ray 没有相同的负值处理。V-Ray 的 Gamma 占用 Advanced Contrast，不能再同时表达另一项对比度操作；也不启用无关的幂对比度写入。
+
+**对比度后续方案**　若允许辅助节点，可再测试分段曲线。对 0–1 输入 x、对比度 c，取 t = 2 × min(x, 1 − x)，计算 z = 0.5 × t / (t + c / (1 − c) × (1 − t))。x ≤ 0.5 时输出 z，否则输出 1 − z。c 取 0.1、0.25 和 0.75 时，84 个灰阶样本的拟合误差不超过 0.00054。尚未验证辅助节点实现，不能直接外推到 HDR 或端点参数。当前实现不插入辅助节点。
+
+修改映射后运行[自动化测试](../tests/README.md)，如有本地归档，再用参考渲染脚本 `opencode/cc_lab/p7_reference_render.py` 复核亮度。配置字段与新增节点步骤见[CC 节点配置](CONFIG_GUIDE_zh.md#cc-node-config)。

@@ -135,8 +135,8 @@ Single letters (`d`/`b`/`s`/`g`…) have no built-in table because their meaning
 - Dedicated **Colorspace** tab — the single UI entry point for all file-node color-space operations (Node Tools no longer exposes any color-space UI)
 - **File Node List**: scans all scene `file` nodes into a sortable table (File Node / File Path / Colorspace / Prematch Colorspace / Diagnostic); the Diagnostic column carries the match state (e.g. `CONFLICT: ...`) and sorts by severity, not alphabetically
 - **Refresh**: evaluates automatic matching for every file node **without modifying the scene**
-- **Automatic Matching** driven by two drivers: **Name Driver** (channel aliases from `config/texture_channels.json`, plus the session overrides set in the Batch Builder's *Custom Channel Names* panel — the matched channel's `type` decides srgb vs raw) and **Channel Driver** (BFS-tracing all downstream connections against `commonAttributeRoles` + `config/material/*.json` expanded keywords); final states `MATCHED` / `CONFLICT` / `AMBIGUOUS` / `UNMATCHED` / `INVALID`. An alias shared by most files of the same directory (e.g. a `_METALNESS` suffix on a whole set) is treated as a set-wide suffix and not used as evidence for one file, so the channel evidence can decide
-- **Apply Selected** / **Apply All Matched**: apply only `MATCHED` results to `file.colorSpace` (single undo chunk); `CONFLICT` / `AMBIGUOUS` / `UNMATCHED` / `INVALID` are never auto-applied
+- **Automatic Matching** driven by two drivers: **Name Driver** (channel aliases from `config/texture_channels.json`, plus the session overrides set in the Batch Builder's *Custom Channel Names* panel — the matched channel's `type` decides srgb vs raw) and **Channel Driver** (BFS-tracing all downstream connections against `commonAttributeRoles` + `config/material/*.json` expanded keywords); final states `MATCHED` / `CONFLICT` / `AMBIGUOUS` / `UNMATCHED` / `INVALID`. An alias shared by most files of the same directory (e.g. a `_METALNESS` suffix on a whole set) is treated as a set-wide suffix and not used as evidence for one file, so the channel evidence can decide; when the channel trace is truncated by depth or node budget, channel-only evidence is incomplete and downgraded to `AMBIGUOUS` (not auto-applied), while complete filename evidence can still be `MATCHED`
+- **Apply Selected** / **Apply All Matched**: apply only `MATCHED` results to `file.colorSpace` (single undo chunk); before writing, each row is re-matched and changed suggestions are counted as `stale` and not applied; `CONFLICT` / `AMBIGUOUS` / `UNMATCHED` / `INVALID` are never auto-applied
 - **Manual Colorspace Assignment**: pick from the actual Maya input spaces and apply to selected rows only — never alters matcher rules or config
 - Selecting a row syncs the Maya selection to the corresponding file node(s); utility button sets `ignoreColorSpaceFileRules` on all file nodes
 
@@ -167,8 +167,8 @@ Source material → [Source JSON config] → Universal format → [Target JSON c
 
 ### Key Design Principles
 - **Config-driven**: All renderer mappings defined in JSON files, zero hardcoded attribute names in Python code
-- **Config-driven CC types**: Color-correction node detection reads the node types defined in `config/colorCorrection/`; adding a configured CC type requires no Python type-list update
-- **Easy extension**: Adding new renderer support = add JSON file in `config/material/`, no code changes needed
+- **Config-driven CC types**: Color-correction node detection reads the node types defined in `config/colorCorrection/`; under a currently supported renderer, adding a configured CC node type requires no Python type-list update
+- **Config-driven extension**: Under the currently supported renderers (`arnold` / `redshift` / `vray`), adding a material type is adding `config/material/<NodeType>.json` with no business-code changes. Adding a brand-new renderer currently still requires updating the `VALID_RENDERERS` whitelist in `material_convert/core/config/schema.py` and related validation; adding a CC node configuration is separate from adding full renderer support. Config-driven mappings remain the architecture goal
 - **Modular converters**: 4 independent modules handle attribute transfer, bump/normal, color correction, and displacement
 - **Domain-layered core**: `material_convert.core` is split into `config`, `scene`, `texture`, `conversion`, `builder`, and `colorspace` subpackages; one-way dependencies, relative internal imports and offline-safe pure modules are enforced by `tests/test_core_architecture.py`
 - **Unified imports**: PySide version detection centralized in `material_convert/ui/__init__.py`
@@ -300,6 +300,7 @@ materialConvert/
 - [CONVERSION_SPEC_zh.md](docs/CONVERSION_SPEC_zh.md) — 中文版转换规格说明
 - [CONFIG_GUIDE.md](docs/CONFIG_GUIDE.md) — Renderer JSON config authoring guide
 - [CONFIG_GUIDE_zh.md](docs/CONFIG_GUIDE_zh.md) — 渲染器 JSON 配置编写指南（中文版）
+- Color correction conversion — [English](docs/CONVERSION_SPEC.md#cc) · [简体中文](docs/CONVERSION_SPEC_zh.md#cc)
 - Changelog — [English](docs/CHANGELOG.md) · [简体中文](docs/CHANGELOG_zh.md)
 - KitBash3D Storefronts conversion test report — [English](docs/TEST_REPORT_KB3D.md) · [简体中文](docs/TEST_REPORT_KB3D_zh.md)
 

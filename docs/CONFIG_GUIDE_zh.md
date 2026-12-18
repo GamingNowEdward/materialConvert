@@ -4,7 +4,7 @@
 
 ## 概述
 
-本工具的**属性映射采用配置驱动**：所有渲染器属性映射全部定义在 `config/` 目录的 JSON 文件中，Python 代码中零硬编码属性名（转换行为本身由代码实现）。新增渲染器材质支持 = **添加 JSON 文件，不需要修改任何业务代码**。
+本工具的**属性映射采用配置驱动**：所有渲染器属性映射定义在 `config/` 目录的 JSON 文件中，Python 业务代码不硬编码属性名（转换行为本身由代码实现）。配置驱动是架构目标：在现有受支持渲染器（`arnold` / `redshift` / `vray`）下新增材质类型，只需在 `config/material/` 添加 JSON，无需修改业务代码；**当前限制**是新增全新渲染器仍需同步调整 `material_convert/core/config/schema.py` 的 `VALID_RENDERERS` 等校验代码（`bumpNormal.json` 校验另有 `maya` 段）。新增 CC 节点配置与新增完整渲染器支持是两个概念。
 
 **数据流：**
 
@@ -18,7 +18,7 @@
 |---|---|---|---|
 | `config/material/<NodeType>.json` | **必选** | 材质节点元数据 + 属性映射 + 置换配置 | 工具完全不认识该材质 |
 | `config/bumpNormal.json` | 强烈推荐 | 凹凸/法线节点映射（源按节点类型，目标按 `renderer`） | 转换时跳过凹凸/法线处理 |
-| `config/colorCorrection/` | 强烈推荐 | 颜色校正（CC）节点映射（源按节点类型，目标按 `renderer`） | CC 链不转换，贴图直接连到目标属性 |
+| `config/colorCorrection/` | 强烈推荐 | 颜色校正（CC）节点映射（源按节点类型，目标按 `renderer`） | 加载器记录 ERROR 且整目录不加载，所有 CC 节点不被识别，按普通连接把上游插槽转到目标材质属性；详见[转换规格](CONVERSION_SPEC_zh.md#cc-missing-config) |
 
 > `renderer` 键是三份配置之间的关联纽带：材质 JSON 中声明的 `renderer` 值（如 `"vray"`）会被用于在 `bumpNormal.json` 和 `colorCorrection/` 中查找对应配置。
 
@@ -77,7 +77,7 @@
 | 字段 | 必填 | 说明 |
 |---|---|---|
 | `node_type` | ✅ | Maya 节点类型名，**必须与实际类型精确一致（区分大小写）**。同时是整个配置体系的主键：转换目标选择、材质识别、Builder 下拉框都以此为准 |
-| `renderer` | ✅ | 渲染器查找键。内置取值为 `"arnold"`、`"redshift"`、`"vray"`；也允许自定义键。用于在 `bumpNormal.json` / `colorCorrection/` 中查找对应段，以及 Alpha Is Luminance 等按渲染器的特殊逻辑 |
+| `renderer` | ✅ | 渲染器查找键。当前受支持取值为 `"arnold"`、`"redshift"`、`"vray"`（`schema.py` 的 `VALID_RENDERERS` 强制校验；自定义值会报 ERROR）。用于在 `bumpNormal.json` / `colorCorrection/` 中查找对应段，以及 Alpha Is Luminance 等按渲染器的特殊逻辑。新增全新渲染器目前需先调整该校验白名单等代码；新增 CC 节点配置不等于新增渲染器 |
 | `uiPanel_display_name` | ✅ | UI 下拉框显示名称（缺省回落到 `node_type`） |
 | `short_name` | 建议 | 转换后新材质的命名后缀：`{源材质名}_{short_name}`（缺省用 `"converted"`）。现有约定：`aiStd` / `aiPBR` / `rsStd` / `rsPBR` / `rsStdMat` / `vray` |
 | `plugin` | 建议 | 渲染器插件模块名（如 `mtoa` / `redshift4maya` / `vrayformaya`）。仅 Debug 校验使用：检测插件加载状态，未安装则该渲染器整组 SKIP，不会误报拼写错误 |
@@ -368,15 +368,17 @@ Redshift 段（共享类型，bump 与 normal 是同一节点类型，仅 `is_no
 
 ---
 
-<a id="cc-setup"></a>
+<a id="cc-node-config"></a>
 
 ## 第三步：颜色校正节点
 
-### 新增渲染器的 CC 节点
+### 新增或扩展 CC 节点配置
 
 1. **先确认节点。** 在 Maya 加载插件，创建一个 CC，记录插件名、大小写准确的节点类型、颜色输入和输出插槽、模式开关及参数的真实属性名、类型、默认值和硬范围。面板上的名称可能与属性名不同。
 2. **创建节点文件。** 在 [colorCorrection 目录](../config/colorCorrection/) 下按节点类型创建 `<node_type>.json`。`renderer` 要与材质 JSON 一致。同一渲染器的多个材质共用一种 CC 时，只需一份节点文件。
 3. **指定转换方向。** 源端按节点类型识别，目标端和 Builder 按渲染器查找唯一的 `default_target: true`。给已有渲染器增加另一种源节点时设为 `false`。同一节点的多个模式写入同一个文件，用互斥的 `when` 条件区分。只把允许写入的模式按优先级列入 `target_modes`。
+
+**范围。** 在已受支持渲染器下，新增或扩展 CC 节点只需在 [colorCorrection 目录](../config/colorCorrection/) 添加或修改 `<node_type>.json`，无需修改 Python 代码；新增全新渲染器目前还需同步调整 `schema.py` 的渲染器白名单等校验代码（见上文范围说明）。新增 CC 节点配置与新增完整渲染器支持不同。
 
 下面用虚构的 `ExampleColorCorrect.json` 演示最小配置。假设 `level` 是以 1 为中性值的标量倍率，读到 2 时通用 `gain` 为 (2, 2, 2)。实际接入时替换示例名称。真实节点可对照 [Arnold](../config/colorCorrection/aiColorCorrect.json) 和[多模式 V-Ray](../config/colorCorrection/VRayColorCorrection.json)。
 
@@ -405,17 +407,95 @@ Redshift 段（共享类型，bump 与 normal 是同一节点类型，仅 `is_no
 }
 ```
 
-每条映射的 `encoding` 唯一决定原生 Maya 属性类型与通用参数类型（例如 `broadcast_float` 读取标量原生属性并转为 RGB `gain`）。不要在参数映射或 `derived` 输出上写 `type`；加载器会按编码推导原生类型供 Config Validation 核对，旧字段必须删除。`common.json` 的参数项保留 `type`、`neutral`、`combine`；通用 Hue 周期固定为 360°，不再在这里声明。各节点的 Hue 映射仍各自声明 `period` 与 `center`。
+每条映射的 `encoding` 唯一决定原生 Maya 属性类型与通用参数类型（见下表）。不要在参数映射或 `derived` 输出上写 `type`（出现即按未知字段拒绝）。`common.json` 的参数项保留 `type`、`neutral`、`combine`；通用 Hue 周期固定为 360°，不在 `common.json` 声明。字段集合固定：下表中未列出的字段一律报 ERROR；节点文件名必须等于 `<node_type>.json`。
+
+**顶层配置字段（`<node_type>.json`）**
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `node_type` | 是 | 非空 Maya 节点类型名（区分大小写），必须与文件名 `<node_type>.json` 一致；全目录不可重复。 |
+| `renderer` | 是 | 非空字符串，与材质 JSON 的 `renderer` 一致；完整 Config Validation 会检查存在对应材质配置（`maya` 除外）。当前材质 `renderer` 受 `schema.py` 白名单限制，见上文。 |
+| `plugin` | 是 | 非空插件模块名；Config Validation 据此检测插件加载状态，加载失败整组 SKIP。 |
+| `default_target` | 是 | 布尔值；每个 `renderer` 恰好一个 `true`，作为转换目标与 Builder 的默认目标；其他源节点设为 `false`。`true` 时 `target_modes` 至少一项。 |
+| `input` / `output` | 是 | 非空的 CC 输入属性名 / 输出属性名。 |
+| `target_modes` | 是 | 目标模式 id 数组，按优先级排序；不可重复，必须引用已声明且非 unsupported 的模式；`default_target: true` 时非空。 |
+| `modes` | 是 | 模式数组，`id` 文件内唯一；见下。 |
+
+**`common.json`（必需）通用参数定义（顶层 `parameters` 对象必填，且仅允许该顶层字段）**
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `parameters.<name>` | 是 | 通用参数名非空；节点映射的 `parameter` 必须引用这里声明的参数。 |
+| `type` | 是 | `rgb` 或 `float`。 |
+| `neutral` | 是 | `rgb` 为三个有限数；`float` 为有限数；仅 `contrast_pivot` 允许 `null`（无统一中性值）。 |
+| `combine` | 是 | `rgb` 用 `multiply` 或 `add`；`float` 用 `single`。 |
+
+当前内置参数为 [common.json](../config/colorCorrection/common.json) 中的七个通用参数（`gain`、`offset`、`gamma`、`contrast`、`contrast_pivot`、`saturation`、`hue`）。新增通用参数前须确认编解码、映射、校验和测试支持，不能仅靠新增 JSON 自动获得新算法。通用 Hue 周期固定 360°。
+
+**`modes[]` 与 `when`**
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `id` | 是 | 非空模式 id，文件内唯一。 |
+| `when` | 是 | 条件数组；每项为对象，含必填的 `attribute`（非空开关属性名）和必填的 `value`（布尔或有限数）。同一模式内同一属性不可重复/冲突；不同模式的 `when` 必须互斥（不可同时匹配同一组开关值）。 |
+| `unsupported_reason` | 否 | 非空字符串；标记该模式不支持，不可列入 `target_modes`；作为源匹配到时记 `unsupported_mode` WARN 并视为源模式未知。 |
+| `params` | 是 | 参数映射数组，见下。 |
+
+**`params[]` 映射字段**
+
+| 字段 | 必填 | 说明 / 默认值 / 适用条件 |
+|---|---|---|
+| `parameter` | 是 | 通用参数名，必须在 `common.json` 声明。 |
+| `attribute` | 是 | 原生 CC 属性名（非空）。 |
+| `encoding` | 是 | 编码类型；决定原生属性与通用参数类型，必须与通用参数类型匹配。见下。 |
+| `algorithm` | 条件必填 | 仅适用于 `contrast` / `saturation` / `hue`，对这三类参数必填，其他参数禁止声明：`contrast` 允许 `linear`、`power`；`saturation` 允许 `hsv_scale`、`midpoint_scale`、`unknown`；`hue` 允许 `hsv_rotation`、`unknown`。`unknown` 和 `power` 属于不可写映射（`power` 为近似规则），只能检测/报告；算法族须源/目标一致才能写入。 |
+| `fixed_pivot` | 否 | 仅 `contrast` 且 `algorithm: linear` 可用，有限数；线性对比度模式必须在 `fixed_pivot` 与该模式内的 `contrast_pivot` 映射中恰好声明一个。 |
+| `range` | 否 | `[min, max]` 两元素数组，端点可为 `null` 或有限数，且 min ≤ max；声明该原生属性的可编码硬范围，在编码与目标回读时校验，Config Validation 还会核对不超出 Maya 属性实际硬范围。 |
+| `period` | 条件必填 | 仅 `hue_degrees` 必填，有限数且 > 0：原生属性每 360° 一圈的单位数；其他编码禁止声明。 |
+| `center` | 条件必填 | 仅 `hue_degrees` 必填，有限数：中性原始值；其他编码禁止声明。 |
+| `writable` | 否 | 布尔值，默认 `true`；`false` 表示仅检测/报告：源非中性值记 WARN 且不进入通用参数，目标侧永不写入该映射。 |
+| `accepts` | 否 | 支持值域/组合守卫对象，至少包含 `range`、`values`、`requires` 之一；键与语义见下。 |
+| `derived` | 否 | 非空派生输出数组；每项仅允许 `parameter`/`attribute`/`encoding`/`range`/`value`，不可写 `type`；见下。带 `derived` 的映射在源侧跳过，仅在目标编码时使用。 |
+| `target_only` | 否 | 布尔值，默认 `false`；`true` 时源侧完全跳过（不读取、不推理），仅在目标编码时使用（如 V-Ray Advanced Contrast 不会被误读为源 Gamma）。 |
+
+`accepts`：
+
+| 字段 | 说明 |
+|---|---|
+| `range` | 同 `range` 两元素格式与数值校验；超出支持范围记 `out_of_scope`。 |
+| `values` | 非空有限数数组；不在允许值中（float32 容差）记 `out_of_scope`。 |
+| `requires` | `{参数名: [允许值, ...]}` 对象；参数名须在 `common.json` 声明，允许值为非空有限数数组；组合不满足记 `unsupported_combination`。 |
+
+`accepts` 源侧不满足时参数记 WARN 并从通用参数移除；目标规划不满足时记 WARN 且不写该参数；其他可表示参数与接线继续。当前实现对常规参数映射执行 `accepts` 源/目标检查；`contrast` / `contrast_pivot` 的专门求值分支不应用 `accepts`，请用 `range` 约束其原生范围。
+
+`derived[]`（数组非空，每项为对象；`encoding` 必填，取值为 `constant` 或 `power`）。`attribute` 对两种编码均必填，为非空字符串（目标 CC 节点上的原生属性名），同一 `derived` 数组内不可重复；`range` 选填，声明时按范围校验（并与 Maya 硬范围核对）。
+
+| `encoding` | 必填字段 | 行为 |
+|---|---|---|
+| `constant` | `value`（有限数）；禁止 `parameter` | 写入常量。 |
+| `power` | `parameter`（已在 `common.json` 声明的通用参数名）；禁止 `value` | 计算 `parameter 的通用值 ** 所属映射的通用值`（如 Gamma 组合的 `adv_brightness = gain ** gamma`）。 |
+
+`encoding` 可选类型：
+
+| `encoding` | 原生 Maya 类型 | 通用参数类型 | 解码 / 编码 |
+|---|---|---|---|
+| `identity_rgb` | `float3` / `double3` | `rgb` | 逐分量直接映射。 |
+| `broadcast_float` | `float` / `double` | `rgb` | 标量广播为 `(v, v, v)`；编码要求 RGB 三分量一致。 |
+| `pow2_stops` | `float` / `double` | `rgb` | 曝光档数：`gain = 2 ** stops`；`stops = log2(gain)`；要求均匀 RGB 且增益 > 0。 |
+| `identity_float` | `float` / `double` | `float` | 标量直接映射。 |
+| `plus_one_float` | `float` / `double` | `float` | `通用值 = raw + 1`；`raw = 通用值 - 1`（如 V-Ray saturation）。 |
+| `scale2_float` | `float` / `double` | `float` | `通用值 = raw × 2`；`raw = 通用值 / 2`（如 Redshift contrast）。 |
+| `hue_degrees` | `float` / `double` | `float` | 仅 `parameter: "hue"`；`度 = (raw - center) × 360 / period`；编码按 `period`/`center` 换算并在 `range` 内选择最接近 `center` 的周期代表值；必须声明 `period`/`center`。 |
 
 **选择映射。** 优先复用 [common.json](../config/colorCorrection/common.json) 的七个通用参数。先用灰阶和彩色输入区分乘法、加法和曝光档数，再决定映射到 `gain` 还是 `offset`。只要现有算法能够表达，添加节点 JSON 即可。未验证的已知参数用 `writable: false` 保留检测，非中性值会进入 `issues`。未声明的参数不会自动上报。新算法需要先扩展通用编码、解码、配置校验和测试，再启用写入。不要在 Python 中按渲染器名称分支。
 
-**验证新节点。** 在仓库根目录执行以下命令。没有报错且退出码为 0 表示 CC 目录通过结构校验。单个文件出错会使整套 CC 配置无法加载。
+**独立校验（仅 CC 目录）**。在仓库根目录执行以下命令。没有报错且退出码为 0 表示 `config/colorCorrection/` 通过结构校验。该命令调用 `validate_color_correction_files`，只检查 CC 目录的存在性、`common.json`、节点字段、编码与通用参数类型匹配、算法、范围、`accepts`、`derived`、`target_modes` 和每渲染器唯一 `default_target`；不检查材质 `renderer` 白名单、材质与 CC 的渲染器交叉引用、`bumpNormal.json` 或 Maya 实际节点属性/硬范围。单个文件出错会使整套 CC 配置无法加载（`ConfigLoader` 记录 ERROR 并清空 CC 配置，见[转换规格](CONVERSION_SPEC_zh.md#cc-missing-config)）。
 
 ```shell
 python -B -c "from material_convert.core.config.schema import validate_color_correction_files as check; errors = check(); print(*errors, sep='\n'); raise SystemExit(bool(errors))"
 ```
 
-重新启动工具，在 Maya 的 **Log → Config Validation** 核对实际插槽。插件未加载成功时显示 SKIP，仍需在装好插件的环境复测。分别把新节点用作源和默认目标，检查模式、参数回读、SG 接线和 Builder 的完整链。用相同 ACEScg 输入对比直通、中性和非中性线性 EXR，按[转换规格第 3 节](CONVERSION_SPEC_zh.md#cc)验收，实验结论写入文档。
+**完整校验。** 重新启动工具，在 Maya 的 **Log → Config Validation** 核对实际插槽。它先执行完整离线校验（材质配置 + `bumpNormal.json` + CC 配置 + 跨配置引用，包括 CC 的 `renderer` 必须有对应材质配置），再创建临时节点核对插件、`node_type`、属性拼写/类型/枚举/硬范围。插件未加载成功时显示 SKIP，仍需在装好插件的环境复测。分别把新节点用作源和默认目标，检查模式、参数回读、SG 接线和 Builder 的完整链。用相同 ACEScg 输入对比直通、中性和非中性线性 EXR，按[转换规格第 3 节](CONVERSION_SPEC_zh.md#cc)验收，实验结论写入文档。
 
 ## 验证流程
 
@@ -487,20 +567,20 @@ arnold → ai    redshift → rs    vray → vray
 
 ## Checklist
 
-新增一个渲染器材质类型的完整清单：
+新增材质类型的完整清单（当前适用于现有受支持渲染器；新增全新渲染器需先处理 `schema.py` 白名单等校验代码限制）：
 
 - [ ] 已用 `cmds.shadingNode` 验证 Maya 实际节点类型名（区分大小写）
-- [ ] `config/material/<NodeType>.json`：`material` 块含 `node_type` / `renderer`（内置：arnold/redshift/vray）/ `uiPanel_display_name`
+- [ ] `config/material/<NodeType>.json`：`material` 块含 `node_type` / `renderer`（当前白名单：arnold/redshift/vray）/ `uiPanel_display_name`
 - [ ] 属性段的键与通用属性总表完全一致；不支持项写 `""` 或整段省略
 - [ ] 需要开关/默认值的属性已配置 prerequisites（材质级或属性级）
 - [ ] 源属性若为 glossiness（数值与 roughness 相反），已在 `material.invert` 声明（含开关条件）
 - [ ] `displacement` 块已按哨兵值语义正确填写（或确认不支持）
 - [ ] `bumpNormal.json` 已添加同名 `renderer` 段（bump + normal），三种模式判别正确
-- [ ] CC 节点文件名匹配类型，渲染器有唯一默认目标。
+- [ ] CC 节点文件名匹配类型，渲染器有唯一默认目标；新增 CC 节点配置本身不需要改 Python 代码（全新渲染器除外）。
 - [ ] 已分别测试源模式和目标模式，确认未支持的非中性参数会进入 `issues`，并记录线性 EXR 最大通道误差（≤ 0.05）。
 - [ ] 运行 Log 标签页 Config Validation：无 ERROR/WARN（插件未装时整组 SKIP 属正常）
 - [ ] `python -m pytest tests/ -v` 通过
-- [ ] 本地 `mayapy -m unittest discover -s tests/mayapy -t tests -v` 通过（新渲染器自动纳入交叉转换矩阵）
+- [ ] 本地 `mayapy -m unittest discover -s tests/mayapy -t tests -v` 通过（新材质类型自动纳入交叉转换矩阵）
 - [ ] Maya 内实测一次双向转换（覆盖凹凸/CC/置换链路）
 
 ---
@@ -513,7 +593,7 @@ arnold → ai    redshift → rs    vray → vray
 | 下拉框里找不到新材质 | JSON 解析失败（查看日志中的 ConfigLoader ERROR）；或文件不在 `config/material/` 下 |
 | 某些属性转过去全是空的 | 属性值为 `""`（视为不支持）；或键名与通用属性总表不一致 |
 | 凹凸/法线没有被转换 | `bumpNormal.json` 缺少该渲染器的段，或 `renderer` 键与材质 JSON 中声明的不一致 |
-| CC 链没有转换、贴图直连了 | 目标渲染器在 `colorCorrection/` 中无配置（属预期降级行为），或 `node_type` 为空 |
+| CC 链没有转换，或目标属性未接线 | 整个 `colorCorrection/` 目录缺失或校验失败（整目录不发布，按普通连接传递上游插槽）；源 CC 未被识别（节点类型不在配置/已加载配置中）；或源 CC 已识别但目标渲染器没有 CC 配置（直连时原始输入直连；仅常量输入报 critical；间接链记 `unsupported` 且不接线，见[转换规格](CONVERSION_SPEC_zh.md#cc-missing-config)） |
 | Debug 校验报某属性不存在 | 映射的 Maya 属性名拼写错误；若整组 SKIP 则是插件未安装（正常忽略） |
 | hue 转换结果偏差 | `period` / `center` / `range` 与该渲染器实际量纲或硬范围不符 |
 | 置换没有创建节点 | `node_type` 写的是哨兵值 `displacementShader`（预期直连 SG）；或 `displacementTexture` 为空（视为不支持置换） |

@@ -35,7 +35,7 @@ Windows 用户也可双击 `copy_launch.bat` 复制命令。旧版先将项目�
 - **转换前请先保存场景**：原地 CC 替换会改写原网络，并可能影响共享该 CC 的未选中材质。CC 参数保留现有模式/编码限制、回读检查与 WARN issues。同一批次内共享源 CC 只转换一次并复用；整批转换是一个 Undo 步骤，失败材质会回滚其 CC 接线并上报回滚失败，之前成功的材质保持不变。
 - 保留粗糙度语义：源材质以 glossiness 存储的通道（如 V-Ray `reflectionGlossiness`）自动反转
 - 保留法线空间语义：object-space 法线在带空间开关的目标上保持 object，目标不支持时显式上报而不静默降级
-- SG 接线事务化：任一 SG 接线失败会回滚已改写的 SG 并在结果中断言恢复情况
+- SG 接线事务化：任一 SG 接线失败会回滚已改写的 SG 并在结果中记录恢复情况
 - 批量转换带进度条，支持单步撤销（Ctrl+Z）
 - 支持 6 种材质类型：`aiStandardSurface` / `aiOpenPBRSurface` / `RedshiftMaterial` / `RedshiftOpenPBRMaterial` / `RedshiftStandardMaterial` / `VRayMtl`
 
@@ -166,8 +166,8 @@ concrete-45_s050-g025.jpg   -> 需要同时处理 s050 和 g025
 
 ### 核心设计原则
 - **配置驱动**：所有渲染器映射定义在 JSON 文件中，Python 代码中零硬编码属性名
-- **CC 节点类型配置驱动**：颜色校正节点识别直接读取 `config/colorCorrection/` 定义的节点类型；新增已配置的 CC 节点类型无需维护 Python 类型列表
-- **易于扩展**：新增渲染器支持 = 在 `config/material/` 添加 JSON 文件，无需改代码
+- **CC 节点类型配置驱动**：颜色校正节点识别直接读取 `config/colorCorrection/` 定义的节点类型；在现有受支持渲染器下，新增已配置的 CC 节点类型无需维护 Python 类型列表
+- **配置驱动扩展**：在现有受支持渲染器（`arnold` / `redshift` / `vray`）下新增材质类型 = 在 `config/material/` 添加 JSON，无需修改业务代码。新增全新渲染器目前仍需同步更新 `material_convert/core/config/schema.py` 的 `VALID_RENDERERS` 白名单等校验代码；新增 CC 节点配置与新增完整渲染器支持是两个概念。配置驱动仍是架构目标
 - **模块化转换器**：4 个独立模块分别处理属性传递、凹凸/法线、颜色校正、置换
 - **按域分层的 core**：`material_convert.core` 拆分为 `config`、`scene`、`texture`、`conversion`、`builder`、`colorspace` 子包；单向依赖、内部相对导入与可离线导入的纯模块由 `tests/test_core_architecture.py` 守护
 - **统一导入**：PySide 版本探测集中在 `material_convert/ui/__init__.py`
@@ -299,7 +299,7 @@ materialConvert/
 - [CONVERSION_SPEC_zh.md](CONVERSION_SPEC_zh.md) — 转换规格说明（中文）
 - [CONFIG_GUIDE.md](CONFIG_GUIDE.md) — 渲染器 JSON 配置编写指南（英文）
 - [CONFIG_GUIDE_zh.md](CONFIG_GUIDE_zh.md) — 渲染器 JSON 配置编写指南（中文）
-- 颜色校正转换说明 — [简体中文](CONVERSION_SPEC_zh.md#cc)
+- 颜色校正转换说明 — [简体中文](CONVERSION_SPEC_zh.md#cc) · [English](CONVERSION_SPEC.md#cc)
 - 更新日志 — [简体中文](CHANGELOG_zh.md) · [English](CHANGELOG.md)
 - KitBash3D Storefronts 材质转换测试报告 — [简体中文](TEST_REPORT_KB3D_zh.md) · [English](TEST_REPORT_KB3D.md)
 

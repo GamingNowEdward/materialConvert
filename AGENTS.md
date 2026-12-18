@@ -5,7 +5,7 @@
 ## 按需查阅
 
 - `docs/CONVERSION_SPEC_zh.md` — 转换规格；CC 细节见 [`#cc`](docs/CONVERSION_SPEC_zh.md#cc)。
-- `docs/CONFIG_GUIDE_zh.md` — 材质 / `bumpNormal.json` / `colorCorrection/` 配置与验证；CC 配置见 [`#cc-setup`](docs/CONFIG_GUIDE_zh.md#cc-setup)。
+- `docs/CONFIG_GUIDE_zh.md` — 材质 / `bumpNormal.json` / `colorCorrection/` 配置与验证；CC 配置见 [`#cc-node-config`](docs/CONFIG_GUIDE_zh.md#cc-node-config)。
 - `docs/README_zh.md` — 用户功能与界面行为；Batch Builder、Custom Channel Names、Colorspace 等 UI 细节以此为准。
 - `tests/README.md` — 测试布局、覆盖与运行方式。
 
@@ -23,7 +23,7 @@
 ### 渲染器配置驱动
 
 - **未经用户明确同意，禁止在 Python 业务代码中硬编码渲染器名称、类型名或专属分支。** 渲染器差异通过 JSON 配置声明。
-- 所有渲染器映射在 `config/*.json` 中，Python 代码零硬编码渲染器类型名；新增渲染器只需在 `config/material/` 添加 JSON，无需改代码。
+- 配置驱动是架构目标，所有渲染器映射在 `config/*.json` 中。受支持渲染器（`arnold` / `redshift` / `vray`）下新增材质类型只需在 `config/material/` 添加 JSON，无需改代码；**当前限制**：`core/config/schema.py` 的 `VALID_RENDERERS` 仍只接受这三个渲染器（`bumpNormal.json` 校验另有 `maya`），新增全新渲染器仍需调整该校验白名单等代码。新增 CC 节点配置与新增完整渲染器支持是两个概念。
 
 ### Maya API 与节点铁律
 
@@ -85,10 +85,10 @@ from . import QtWidgets, shiboken    # main_window.py
 - `bump.py`：凹凸/法线节点检测与转换（独立节点 / 共享类型 / 材质内嵌）。
 - `displacement.py`：置换节点转换（Redshift ↔ 原生 `displacementShader`）；逐 shadingEngine 转换；一次性枚举源材质全部 SG 传入，源置换相同的 SG 复用同一目标节点。
 - `cc.py` + `cc_mapping.py` + `cc_parameters.py`（后两者为纯 Python，可离线单测）：
-  - 检测通过 `listHistory` 完成；`cc_mapping.py` 负责源模式匹配、读取状态/驱动检测、解码与增益/偏移合成、`accepts` 守卫、目标 `target_modes` 选择、编码与 `derived` 输出等；`cc_parameters.py` 定义通用参数契约、中性比较/float32 容差、读取状态与 `CCIssue`。细节见 `docs/CONVERSION_SPEC_zh.md#cc` 与 `docs/CONFIG_GUIDE_zh.md#cc-setup`。
+  - 检测通过 `listHistory` 完成；`cc_mapping.py` 负责源模式匹配、读取状态/驱动检测、解码与增益/偏移合成、`accepts` 守卫、目标 `target_modes` 选择、编码与 `derived` 输出等；`cc_parameters.py` 定义通用参数契约、中性比较/float32 容差、读取状态与 `CCIssue`。细节见 `docs/CONVERSION_SPEC_zh.md#cc` 与 `docs/CONFIG_GUIDE_zh.md#cc-node-config`。
   - **原地替换 CC（跨渲染器）**：源链中任意深度的 CC（直连、经过中间节点、串联 CC）均原地替换为目标 CC；中间节点保留原位。目标 CC 接管源 CC 的上游输入（有连接则转移连接，无连接则复制常量 RGB 并回读验证），并将源 CC 的全部下游信号插槽重定向到新 CC——包括源材质、未选中但共享该 CC 的材质、中间节点、下游分支及精确输出插槽（如 `outAlpha`/分量）；断开被替换的旧连接（含旧 CC 输入），旧节点保留在场景。不复制中间节点或 CC，不插入 CC 补偿/辅助节点。**警告：这会改写原网络并影响共享该 CC 的未选中材质，转换前必须先保存场景。** 同渲染器转换直接复用既有 CC 链，不改写网络。
   - **输入与失败**：源 CC 配置输入有上游时连接该上游；无上游时读取源常量输入 RGB（含黑色与 Maya 嵌套 getAttr 形状）写入目标 CC 配置输入并回读验证。输入连接查询仅查入向，区分查询失败与未连接；输入查询/读取/写入/验证失败、目标模式切换失败、节点创建、关键接线失败均为 critical（上报并阻止 SG 提交，失败目标 CC 不进入复用缓存）。
-  - 按 `when` 顺序写入并回读验证目标模式开关；按目标 `params` 顺序写入参数（重复增益映射先写其他路径原始中性值再写选中项），并回读/范围核对——写入或回读问题仅记 WARN `issues`，保留可用接线，不放弃提交。
+  - 按 `when` 顺序写入并回读验证目标模式开关；按目标 `params` 顺序写入参数（重复增益映射先写其他路径原始中性值再写选中项），并回读/范围核对——写入或回读问题通常仅记 WARN `issues`，保留可用接线，不放弃提交；**例外**：同一原生 CC 的 `derived` 参数组写入/回读失败会尝试恢复，恢复无法确认时记 critical `recovery_failed` 并阻止 SG 提交（见转换规格 3.11）。
   - 同一批次内共享源 CC 只转换一次并在后续材质中复用；按 `(源 CC 节点, 目标渲染器, 参数或开关, 原因码)` 在材质内去重，`begin_material()` 清空材质级问题缓存但保留批次复用，`reset()` / `end_batch()` 清空复用与问题缓存。未验证/仅检测映射由 `writable: false` 控制：源侧非中性值报告且不进入通用参数，目标侧永不写入。
   - **批处理事务**：每个材质独立开启 CC 边事务；该材质转换失败或 SG 提交失败时，回滚本次已改写的 CC 重定向与旧输入断开，回滚失败记入 `ConversionResult.rollback_failures`、`reason` 与 ERROR 日志；之前已成功转换的材质保持不变。整个批次包裹在单个 Maya Undo chunk 中，一次 Ctrl+Z 撤销整批。
 - `core/scene/node_utils.py`：模块级函数，包内用 `from ..scene import node_utils` 调用 `node_utils.xxx()`（公共入口仍可从 `material_convert.core import node_utils` 导入）。节点识别/创建函数（`identify_node_type`/`create_cc_node`/`create_target_material`）接受可选 `logger`，调用方传入实例 logger，缺省回落 `get_logger()`。CC 原始访问只保留 `cc_attribute_exists`/`read_cc_raw_attr`/`is_cc_attr_driven`/`set_cc_raw_attr`/`get_cc_input_plug`（仅入向查询），不含编解码或模式逻辑。
@@ -131,7 +131,7 @@ from . import QtWidgets, shiboken    # main_window.py
 
 ### 材质 JSON 与 bumpNormal
 
-- 材质 JSON 的 `material` 块必须含 `node_type`、`uiPanel_display_name`（UI 下拉框名称）、`renderer`（`"arnold"` / `"redshift"` / `"vray"`，转换逻辑识别归属）和属性映射。新增渲染器只需在 `config/material/` 添加 JSON，无需改 Python；源属性以 glossiness（roughness 反值）存储时另配 `material.invert` 条件反转（见 `docs/CONFIG_GUIDE_zh.md`），仍无需改 Python。
+- 材质 JSON 的 `material` 块必须含 `node_type`、`uiPanel_display_name`（UI 下拉框名称）、`renderer`（`"arnold"` / `"redshift"` / `"vray"`，转换逻辑识别归属）和属性映射。受支持渲染器下新增材质类型只需在 `config/material/` 添加 JSON，无需改 Python；新增全新渲染器需先按上述硬性规则调整校验白名单等代码；源属性以 glossiness（roughness 反值）存储时另配 `material.invert` 条件反转（见 `docs/CONFIG_GUIDE_zh.md`），仍无需改 Python。
 
 - `bumpNormal.json` 的字段表、模式值、`normal_space`、`common` 兜底规则、`normal.extra_nodes`（内嵌路径 `path`，继承 `file_source` 且不在 extra 重复声明，复用 `place2dTexture`/命名规则）详见 `docs/CONFIG_GUIDE_zh.md`。**新增字段必须接入消费代码**，禁止添加无消费方的键。`extra_nodes` 中 `path` 为空按跳过（不计失败）；关键物化失败（建 `file`、写 `fileTextureName`、任一 `place2dTexture → file` 连接失败）记 ERROR 并让整个材质转换失败，新建节点保留在场景。
 - 已知扩展点（未实施）：`MaterialBuilder.make_tex` 固定创建 Maya `file` + p2d；未来若需渲染器自带 tex node，bump/normal 段需增加可选 `texture_node`（默认 `"file"`）/`texture_path_attr`（`"fileTextureName"`）/`texture_use_p2d`（`true`）/`texture_out`（`"outColor"`）；`alphaIsLuminance` 与 p2d 连接仅对 `file` 生效。实施后移除本节。
@@ -185,7 +185,7 @@ from . import QtWidgets, shiboken    # main_window.py
      - 合成参考脚本 `opencode/cc_lab/p7_reference_render.py` 仅本地归档（Git 忽略）；Arnold 合成参考场景断开默认 `defaultArnoldRenderOptions.imagers` 连接，要求新建空 `--out-dir`。
 
      - 一次性诊断脚本 `p7_scene_verify.py` / `p7_scene_preview.py` / `p7_scene_preview_render.py` 保留在仓库外 `tools/`；必须显式 `--scene`/`--out-dir`，verify 另需 `--repo` 或从仓库工作目录运行，保存临时渲染场景时需显式 `--camera`。
-     - 所有报告、日志、EXR、PNG 预览只写入新建唯一临时目录；不保存原场景/引用，不改项目磁盘资产。结果见 `docs/CONVERSION_SPEC_zh.md#cc`。
+     - 所有报告、日志、EXR、PNG 预览只写入新建唯一临时目录；不保存原场景/引用，不改项目磁盘资产。结果见 `docs/CONVERSION_SPEC_zh.md#cc-live-verification`。
 
 ## 常见陷阱
 
@@ -201,7 +201,7 @@ from . import QtWidgets, shiboken    # main_window.py
 | float 值设置到 float3 属性报错 | 目标颜色(float3) 源标量(float) — 自动广播 `(v,v,v)` |
 | 转换后共享 CC 的源材质、未选中材质或中间节点被改写 | 跨渲染器原地替换会重定向源 CC 的全部下游信号插槽并断开旧链接；中间节点与旧 CC 保留，不复制节点、不插入补偿节点。操作改写原网络，先保存场景；同渲染器复用原链不改写 |
 | CC 未验证/近似映射被写入目标 | 未标 `writable: false` 或缺 `accepts` 守卫；仅已确认映射可写（Redshift default 仅 Level、updated 额外受保护 S∈[0,1] 与实测 Gamma/Level 组合、Maya 全部检测专用、V-Ray advanced_gain 的 gain/offset 与受保护 Gamma 组合）；源侧非中性值报告不传播；S>1、负参数、非中性对比度、未验证模式/组合记 WARN 并保留可表示参数 |
-| CC 模式切换/节点创建/关键接线失败后 SG 仍改接 | 这些失败为 critical 并中止材质提交；该材质已改写的 CC 边会回滚，回滚失败记入 `rollback_failures` 与 `reason`；参数写入/回读失败仅 WARN `issues` 并保留可用接线 |
+| CC 模式切换/节点创建/关键接线失败后 SG 仍改接 | 目标模式配置/切换/验证、节点创建、CC 输入或关键接线失败为 critical 并中止材质提交；该材质已改写的 CC 边会回滚，回滚失败记入 `rollback_failures` 与 `reason`；普通参数写入/回读失败仅 WARN `issues` 并保留可用接线；派生参数组恢复无法确认为 critical `recovery_failed` |
 | 转换失败后场景一半新一半旧 | 提交已事务化：SG 接线快照不可读时改接前中止（`reason` + `sg_failures`，计入 `unwired`，场景零改动）；快照完整时任一 SG 接线失败只回滚实际改写过的 SG（`restored`/`sg_failures`/`wired_before_rollback`；锁定插槽无法恢复记 ERROR） |
 | 批处理中重复点击产生两次构建 | `OperationGuard` 拒绝重入并禁用提交控件；Maya 场景命令仍在主线程 |
 | Redshift hue=0 转 Arnold 得到 -1 | 各渲染器 hue 周期/中性点语义不同 — 新 CC 配置以 `hue_degrees` 的 `period`/`center` 声明（Arnold `period=1, center=0`，其余 `period=360`，Maya `center=0`；旧 `hue_range`/`hue_center` 已移除） |

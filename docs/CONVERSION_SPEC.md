@@ -74,6 +74,8 @@ These universal attributes are **not** processed in the main transfer loop — t
 | `displacementScale` | `_convert_displacement()` | Requires displacement node creation |
 | `displacementTexture` | `_convert_displacement()` | Requires displacement node creation |
 
+> Note: color correction (CC) is not a universal material attribute, so it is not in this table. CC is a chain of upstream nodes discovered and replaced in place by the CC converter; see Chapter 3.
+
 ### 1.3 Value Transfer Rules
 
 - **V-Ray emission** uses `illumColor = emissionColor × emissionWeight`. A constant zero weight produces black even with a texture. A weight of one preserves the color input. Other static values are multiplied directly. A driven weight or a texture with a fractional weight uses a target-side `multiplyDivide`. Converting back preserves effective emission, but the original separate factors and any muted texture cannot be recovered from the color alone.
@@ -86,9 +88,9 @@ These universal attributes are **not** processed in the main transfer loop — t
 - **Numeric values**: Copied directly (float/int); **non-finite** values (NaN / Inf) are refused and recorded as an `issue` (Maya accepts NaN silently, producing render artefacts); if the target attribute is `float3`/`double3` (e.g., Arnold `opacity`/`subsurfaceRadius`, V-Ray `opacityMap`, Redshift `ms_radius`), the value is broadcast to all three channels `(v, v, v)`
 - **Color values**: Copied directly (tuple/list, length >= 3); if target attribute is float, falls back to first channel value
 - **Source inversion**: If the source config declares a common attribute under `material.invert`, it is inverted as `1 - x` — scalars in place; texture/CC connections get a Maya `reverse` node inserted on the edge into the target plug (source network untouched)
-- **Failure classification**: **Critical** channel failures (prerequisites / CC chains / bump-normal / displacement) fail the whole material and abort the conversion (`reason` + `converted=False`); **non-critical** failures (single attribute / emission / alphaIsLuminance / reverse) go into `ConversionResult.issues` (`converted` stays True, summarized as `with_issues`)
+- **Failure classification**: critical vs. non-critical channel failures, rollback and result semantics are described in Chapter 5
 - **Anisotropy sign is not mappable**: `specularAnisotropy` is unsigned `[0, 1]` on Arnold / RedshiftOpenPBR, while V-Ray / RedshiftMaterial allow `[-1, 1]` (negative stretches along the x/u axis). When the source is negative and the target unsigned the value cannot be mapped: it is handled as a non-critical failure (recorded in `issues`, `converted` stays True) and the direction is lost; `rotation` is not converted either
-- **Connection chains**: On cross-renderer conversion, upstream CC nodes are replaced in place at any chain depth (direct, through intermediate nodes, or serial CC chains); intermediate nodes stay in place and no clones or CC compensation nodes are created. The replacement takes the connected input or constant RGB (readback verified) and redirects all downstream signal plugs—including the source material, unselected materials sharing the CC, intermediate nodes, and exact outputs such as `outAlpha`/components—then disconnects the replaced old links and keeps the old CC node. Same-renderer conversion reuses the existing CC chain unchanged. **Save the scene first:** in-place replacement changes the original network and can affect unselected shared consumers; a failed material rolls back its CC rewiring and reports rollback failures while earlier successful materials stay (see 3.6)
+- **Connection chains**: cross-renderer conversion replaces upstream CC chains in place at any depth; see 3.1 and 3.9 for wiring redirection, shared-consumer impact, and the save-the-scene warning
 
 ### 1.4 Black Color Auto-Zeroing
 
@@ -226,39 +228,152 @@ Besides `RedshiftBumpMap`, Redshift ships a deprecated `RedshiftNormalMap` (text
 
 ## 3. Color Correction Conversion
 
-### 3.1 Conversion Flow
+### 3.1 Understanding CC Conversion
 
+Color correction (CC) is usually not a property on the material itself. Instead it is a chain of utility nodes placed upstream of a material input. For example:
+
+```text
+file → RedshiftColorCorrection → material baseColor
 ```
-mode/switch read → raw value/driver/read state → common parameters → algorithm/capability matching → target mode/encoding → ordered write + readback → wiring and issue summary
+
+Each renderer has its own CC node, parameter units, and algorithms. Conversion does the following:
+
+1. Find CC nodes upstream of the source material, including direct connections, chains through intermediate nodes, and serial CC chains.
+2. Determine the source CC mode, read its parameters, and convert them to common parameters.
+3. Create a native CC node for the target renderer, write representable parameters, and read them back.
+4. Redirect the original wiring to the replacement CC, disconnect the old links, and keep the old node.
+
+Conversion flow:
+
+```text
+find source CC → determine source mode → read and normalize parameters → select target mode
+→ create target CC, write mode/parameters and read back → validate input → replace wiring in place
 ```
 
-- The source node matches exactly one configured mode by `node_type` and mode switches. Missing switches, no match, ambiguity, read failure or a driven switch reports an unknown mode without guessing a default.
-- Common parameters are `gain` (RGB multiplier, duplicate mappings multiply per channel), `offset` (RGB additive offset, duplicate mappings add), `gamma` (> 0), `contrast` and `contrast_pivot` (evaluated together only when contrast is non-neutral), `saturation`, and `hue` (signed angle, 360-degree period). Neutral values are omitted and logged at DEBUG.
-- Read/write failures, missing or driven parameters, bad shapes/non-finite values, out-of-range/unrepresentable values and unconfirmed operations marked `writable: false` are reported per item while other parameters and usable wiring continue. `accepts` guards limit supported values and cross-parameter combinations (for example Redshift updated S in [0,1], Gamma in {1.5,2} with Level in {1,1.25,2}); out-of-scope values and unverified combinations report `out_of_scope`/`unsupported_combination` and keep representable parameters. Known negative parameters (Level<0, S<0, gamma<=0) are reported; images are not scanned and unknown texture pixels are assumed nonnegative.
-- Target modes are selected in `target_modes` order: full coverage of all non-neutral parameters first, otherwise the mode representing the most parameters, with ties keeping the earlier mode. Algorithm families must match and must not be `unknown`; linear contrast requires pivot equality with a target `fixed_pivot` or a writable target `contrast_pivot`. This version writes no approximate rules, inserts no helper/compensation nodes and performs no combination reordering; `derived` outputs (`constant`/`power`) on the same native target CC are encoded with their owner mapping and gain remains represented once; `target_only` mappings are target-write-only and skipped on the source side (so target-only mappings such as V-Ray Advanced Contrast are never misread as source Gamma).
-- Write sequence: create the target node → apply target mode switches in `when` order and verify readback (failure is critical and blocks the SG commit) → write representable non-neutral parameters and their `derived` outputs in `params` order (when one generic parameter has multiple mappings, write the other paths to their raw neutral value first, then the selected encoding; attributes emitted by another mapping's `derived` outputs are not written twice) → read back with float32 tolerance and range checks (ordinary failures become WARN `issues` and do not abandon usable wiring) → stage and verify the target CC input (connected input or constant RGB) → redirect all downstream signal plugs of the replaced source CC(s) to their replacements and disconnect the old replaced links (including old CC input), retaining intermediate and old CC nodes → wire the target material channel. A failed material rolls back its CC edge changes; rollback failures are reported.
-- CC input transfer: a connected source CC input feeds the target CC configured input; an unconnected source CC input copies its constant RGB value to the target CC configured input and verifies readback. Connection queries are incoming-only and distinguish a failed query from an unconnected input. Input query, constant read, target write and readback/verification failures are critical, reported, and block the SG commit; a failed target CC is never cached for reuse.
-- Issues are deduplicated per material by `(source CC node, target renderer, parameter or switch, reason code)`; `begin_material()` clears per-material issue state while keeping the batch reuse cache, and `reset()`/`end_batch()` clears reuse and issue caches. A shared source CC is converted once per batch and its replacement reused across materials. Messages include node, parameter/switch, raw value, attempted value and reason; logs are never parsed back for results.
+This is not a plain copy of parameter values: parameter meanings, units, and algorithms differ between renderers. Only parameters confirmed to be representable are written; unsupported values keep the representable part and report WARN. When the **source mode cannot be identified, read failure, driven switch, or unsupported mode** occurs, it is reported as WARN `issues`; parameters are not guessed and conversion continues to target-mode selection and target CC wiring. Failures in **target mode configuration/selection, target mode switch set/verify, node creation, CC input handling, critical wiring, and derived-parameter group recovery (`recovery_failed`)** are critical: that material fails and rolls back its CC edge changes (see Chapter 5).
 
-### 3.2 Renderer Configurations and Writable Scope
+> **Warning — save the scene first.** Cross-renderer in-place replacement changes the original network and affects unselected materials that share that CC.
 
-| Renderer | CC Node Type | Input Attribute | Output Attribute | Writable scope |
+### 3.2 Currently Configured CC Nodes
+
+| Renderer | Node Type | Input / Output | Recognized modes (source) | Target mode(s) used |
 |---|---|---|---|---|
-| **Maya** | `colorCorrect` | `inColor` | `outColor` | all mappings detection/report only (`writable: false`) |
-| **Arnold** | `aiColorCorrect` | `input` | `outColor` | all confirmed mappings writable; Gamma is limited by `accepts` to measured values/combinations and Saturation to [0,1] (desaturation); hue period 1 turn, no hard range |
-| **Redshift** | `RedshiftColorCorrection` | `input` | `outColor` | `level` (gain, nonnegative multiplier) writable; `default` mode gamma/contrast/saturation/hue detection/report only; `updated` additionally supports `saturation` (S in [0,1] to Arnold) and `gamma` (measured g in {1.5,2}, L in {1,1.25,2}), contrast/hue remain report-only |
-| **V-Ray** | `VRayColorCorrection` | `texture_map` | `outColor` | `standard` all writable; `advanced_gain` writes `gain`/`offset` plus the guarded Gamma combination (`adv_contrast=g`, `adv_base=1`, `adv_brightness=L**g`), contrast remains approximate report-only and unrelated power contrast is not enabled; saturation/hue unconfirmed report-only (V-Ray Advanced saturation treats native 0 as neutral and nonzero including +1 as report-only); `advanced_fstops` source decode only; Printer Lights mode unsupported |
+| Maya | `colorCorrect` | `inColor` / `outColor` | `default` | `default` (all parameters detection-only) |
+| Arnold | `aiColorCorrect` | `input` / `outColor` | `default` | `default` |
+| Redshift | `RedshiftColorCorrection` | `input` / `outColor` | `default`, `updated` | creates `default` only |
+| V-Ray | `VRayColorCorrection` | `texture_map` / `outColor` | `standard`, `advanced_gain`, `advanced_fstops` | `advanced_gain`, `standard` |
 
+The table lists the node configurations shipped with this repository; it is not a fixed allow-list. Supported CC node types come from `config/colorCorrection/`: under the currently supported renderers, adding a CC node only requires adding `<node_type>.json` with its modes, parameter mappings, and default-target flag; no Python changes are required. Adding a **brand-new renderer** currently also requires updating validation code such as `VALID_RENDERERS` in `schema.py` and adding its material configuration (see the scope note in [CC node configuration](CONFIG_GUIDE.md#cc-node-config)). See [CC node configuration](CONFIG_GUIDE.md#cc-node-config) for complete fields and steps.
 
-Redshift targets use the default mode, which writes Level only. For updated sources, Level 2 and saturation 0.7 produce Arnold multiply 2 and saturation 0.7. V-Ray retains gain 2 and reports saturation. Gamma 1.5 and Level 1.25 produce Arnold gamma 1.5 and multiply 1.25, or V-Ray Advanced Contrast 1.5, Base 1 and Gain `1.25 ** 1.5`.
+Source-mode recognition and target-mode selection are separate: the source mode is matched exactly by the node's `when` conditions, while target mode is selected from `target_modes` by the capability/order rules in 3.8; a mode omitted from `target_modes` can still be recognized as a source mode (for example V-Ray `advanced_fstops`). Mode switches select which parameter semantics apply to a node. The converter never guesses a default.
 
-Undeclared attributes are not reported. A locked, undriven Base with verified correct value can retain the warning and continue. A failed linked write triggers recovery to plain gain. If recovery cannot be verified, the SG commit is blocked. See [adding a CC node](CONFIG_GUIDE.md#cc-setup).
+- **Redshift:** with `xsiMode=false`, `updatedMode=false` is `default` and `updatedMode=true` is `updated`. In Maya, `updatedMode` has the label **Use HSV Conversion**. `xsiMode=true` currently does not match a supported mode.
+- **V-Ray:** `lightness_mode=0` is `standard`; with `lightness_mode=1`, `adv_exposure_mode` selects `advanced_gain` (0), `advanced_fstops` (1), or `advanced_printer` (2, unsupported).
+- **Maya / Arnold:** only a single `default` mode without switch conditions.
+- Missing, driven, unreadable, ambiguous, or `unsupported_reason` mode switches report an unknown/unsupported source mode: WARN `issues` (`switch_missing` / `switch_driven` / `switch_read_failed` / `no_mode_match` / `ambiguous_mode` / `unsupported_mode`), no guessed source parameters, and target CC creation/wiring continues. Target mode configuration/selection or target mode switch set/readback/verification failure is critical (see 3.11).
 
-### 3.3 Hue Period, Center and Range
+### 3.3 Writable Scope by Renderer
 
-Common Hue is a **signed angle** with a fixed 360-degree period; `common.json` has no hue period field. Raw units per full turn (`period`), neutral raw value (`center`) and hard bounds (`range`, endpoints may be null) are declared on each Hue mapping in config:
+The table describes what a target CC can write. “Detection/report only” means a non-neutral source value is not written to the target and produces a WARN.
 
-Color-correction mappings derive their native Maya attribute type and common parameter type from `encoding` through one shared lookup (for example `broadcast_float` is a scalar native attribute representing RGB `gain`). Parameter and `derived` mappings omit `type`, which validation rejects as an unknown field; `common.json` parameter entries keep `type`, `neutral` and `combine`. Unknown encodings and removed fields are rejected before any color-correction config is loaded.
+| Renderer / Mode | Parameters written to target | Detection/report only |
+|---|---|---|
+| **Maya** `default` | none (`writable: false` for all) | `gain`, `offset`, `saturation`, `hue` |
+| **Arnold** `default` | `gain`, `offset`, `gamma`, `contrast`, `contrast_pivot`, `saturation`, `hue` | values outside `accepts` ranges/combinations or algorithm mismatches |
+| **Redshift** `default` | `gain` (`level`; no `range`/`accepts` guard in the current config) | `gamma`, `contrast`, `saturation`, `hue` |
+| **Redshift** `updated` | `gain` (`level`, `accepts.range: [0, null]`); measured ranges of `saturation` and `gamma` | `contrast`, `hue`; out-of-range/unverified combinations |
+| **V-Ray** `standard` | `offset`, `contrast`, `saturation`, `hue` (written only when the mode is selected and `range`/`accepts` and algorithm family are compatible) | `gain` (not mapped in this mode; reports `not_mapped`); out-of-range or algorithm-mismatched values |
+| **V-Ray** `advanced_gain` | `gain`, `offset`, guarded `gamma` combination (writes `adv_contrast` / `adv_base` / `adv_brightness` via derived outputs) | `contrast`, `saturation`, `hue` |
+| **V-Ray** `advanced_fstops` | source-side decoding only, not a target mode | — |
+| **V-Ray** `advanced_printer` | unsupported | — |
+
+Notes:
+
+- Redshift targets create only the `default` mode. Desaturation and Gamma rules therefore apply only when converting from a Redshift `updated` source and are never written back to Redshift.
+- The V-Ray `advanced_gain` Gamma mapping uses `adv_contrast`, so it cannot express another contrast operation on the same node; `advanced_fstops` is used only to read source parameters.
+- `V-Ray standard` can write `saturation` (`midpoint_scale`) and `hue` (`hsv_rotation`) in config, but **whether a value is finally written** depends on target mode selection, `range`/`accepts`, and matching source/target algorithm families: the other built-in sources use `hsv_scale` or `unknown` for saturation, which mismatches `midpoint_scale`, so cross-renderer saturation still reports WARN (`algorithm_mismatch` / `unsupported_algorithm`). When both sides use `hsv_rotation` and the source value is writable (e.g. Arnold source → V-Ray `standard`), `hue` is written. `advanced_gain` and source-side-decoded `advanced_fstops` have `saturation`/`hue` as `writable: false`, detection/report-only; the ordinary `contrast` mapping in `advanced_gain` uses the `power` approximate algorithm and is not written either.
+- Target modes are selected in `target_modes` order (see 3.8); a mode can be recognized as a source mode but omitted from `target_modes` (e.g. `advanced_fstops`), or not selected by the capability choice, so do not conflate the two.
+- Unverified, detection-only mappings set `writable: false` (`algorithm: "unknown"` or `"power"` is also non-writable): non-neutral source values do not enter common parameters, and the target never writes those mappings.
+
+### 3.4 Common Parameters and Neutral Values
+
+The converter first translates source CC attributes into common parameters, then encodes them for the target renderer:
+
+| Common parameter | Meaning | Neutral value (no color change) | Combination |
+|---|---|---|---|
+| `gain` | RGB brightness multiplier | `(1, 1, 1)` | duplicate mappings multiply |
+| `offset` | RGB additive offset | `(0, 0, 0)` | duplicate mappings add |
+| `gamma` | Tone/Gamma curve | `1` | single value |
+| `contrast` | Contrast adjustment | `1` | single value |
+| `contrast_pivot` | Gray level held fixed by contrast | no universal default | single value |
+| `saturation` | Saturation multiplier | `1` | single value |
+| `hue` | Hue offset in degrees | `0°` | single value |
+
+Panel values and units differ between renderers: for example Redshift contrast has neutral value `0.5`, and V-Ray saturation uses a +1 offset encoding. Values are normalized on read and encoded back for the target. Neutral parameters are not written and are logged at DEBUG.
+
+### 3.5 Typical Conversion Examples
+
+All examples use a Redshift `updated` mode `RedshiftColorCorrection` as the source.
+
+**Example 1: only Level (`gain`) is non-neutral**
+
+```text
+Level = 2.0
+```
+
+- Arnold: writes `multiply = 2` (other gain paths are reset to neutral, i.e. `exposure = 0`).
+- V-Ray Advanced Gain: writes `adv_brightness = 2`.
+
+**Example 2: Level + Saturation**
+
+```text
+Level = 2.0, Saturation = 0.7
+```
+
+- Arnold: writes `multiply = 2`, `saturation = 0.7`.
+- V-Ray Advanced Gain: writes only `adv_brightness = 2` and logs WARN for Saturation (the V-Ray saturation mapping is unconfirmed; wiring and other representable parameters are kept).
+
+**Example 3: Gamma + Level**
+
+```text
+Gamma = 1.5, Level = 1.25
+```
+
+- Arnold: writes `gamma = 1.5`, `multiply = 1.25`, `exposure = 0`.
+- V-Ray Advanced Gain: writes the derived combination
+  - `adv_contrast = 1.5`
+  - `adv_base = 1`
+  - `adv_brightness = 1.25 ** 1.5`
+
+### 3.6 Parameter Rules and Limits
+
+**Basic rules**
+
+- The source CC mode must match exactly one mode; unknown modes are not guessed. Missing, driven, unreadable, unmatched, ambiguous, or unsupported source modes report WARN `issues`, derive no source parameters, and still continue target-mode selection and wiring.
+- Missing, driven, unreadable, malformed, non-finite, out-of-range, unrepresentable, or algorithm-mismatched parameters are reported item by item as WARN `issues`.
+- Representable parameters are kept where possible; non-neutral values that cannot be represented are reported, never silently dropped.
+- `accepts` limits verified values and cross-parameter combinations; out-of-scope or unverified combinations report `out_of_scope` / `unsupported_combination` and keep other representable parameters and wiring.
+- Non-neutral values on `writable: false` source mappings (and algorithms such as `unknown` / `power`) are reported and do not enter common parameters; the target never writes them.
+- Attributes not declared in the configuration are never auto-reported.
+- One target CC is created for a source CC shared across material channels; a source CC shared by multiple materials in one batch is converted once and reused.
+- No CC compensation/helper nodes are inserted. `derived` outputs on the same target node are encoded with their owner mapping, with one gain path only. Mappings carrying `derived` themselves and `target_only` mappings are skipped on the source side.
+- Target mode configuration/selection failure, target mode switch set/readback/verification failure, node creation, CC input handling, critical wiring failure, and derived-parameter recovery failure (`recovery_failed`) are critical and block the SG commit (see 3.11); ordinary target parameter write/readback/range failures are WARN `issues` only.
+
+**Measured limits**
+
+These limits come from tests against Redshift 2027.1.0 `updated` mode; they are not native Redshift attribute bounds:
+
+- Saturation to Arnold supports only `S ∈ [0, 1]` (desaturation). `S > 1` and `S < 0` are unsupported.
+- Gamma supports only `Gamma ∈ {1.5, 2}` with `Level ∈ {1, 1.25, 2}`, including neutral Level 1.
+- Arnold's Gamma mapping requires other non-neutral parameters not to participate (e.g. with non-neutral Gamma and Saturation together, Gamma is not written; the representable Saturation / Level part is kept). V-Ray Advanced Gain's Gamma combination requires neutral `offset`.
+- Contrast is not written to targets: Redshift contrast is nonlinear, and a linear contrast with a fixed slope cannot match black/white endpoints and midtones at once. No helper node is inserted; the converter reports WARN and keeps other representable parameters.
+- V-Ray `advanced_gain` expresses Gamma through `adv_contrast`, so it cannot express a second contrast operation on the same node. `advanced_gain` / `advanced_fstops` treat `saturation` and `hue` as report-only (`writable: false`); `standard` has writable `saturation` and `hue`, but final writes depend on algorithm-family matching and `range`/`accepts` (see 3.3). `advanced_fstops` is source-side decoding only; Printer Lights mode is unsupported.
+- Inputs with negative components are outside the mapping guarantee. Images are not read or scanned; unknown texture pixels are assumed nonnegative. Configuration-level guards vary by mapping: `accepts` is the supported value/combination guard, `range` declares the encodable raw-attribute range and Config Validation checks it against Maya's actual hard bounds, and `gamma <= 0` reports WARN (`gamma_non_positive`) during decoding. Redshift `updated` `gain` declares `accepts.range: [0, null]`, so `Level < 0` reports `out_of_scope` WARN; `updated` `S < 0` is likewise rejected by `accepts`, and other `writable: false` mappings report non-neutral values as at least not-writable WARN. Redshift `default` `level` declares no `range`/`accepts`, so the tool does not block negative values during source read/planning; a WARN appears only if a target mapping range or Maya's native attribute hard bound rejects the write. Do not assume every mode reports `Level < 0` first.
+- The three-way color-chart acceptance limit is linear RGB absolute channel error ≤ `0.05` (24 ACEScg ColorChecker 2014 patches against Redshift 2027.1.0 `updated` mode). Full error tables, synthetic-board tests, and historical live-scene verification are in Chapter 7: [7.1 historical live-scene verification](#cc-live-verification) and [7.2 three-way color-chart tests](#cc-results).
+
+### 3.7 Hue Period, Center and Range
+
+Common Hue is a **signed angle** with a fixed 360-degree period. Each Hue mapping declares its raw units per turn (`period`), neutral raw value (`center`), and hard range (`range`, endpoints may be null):
 
 | Renderer | Attribute | `period` (raw units/turn) | `center` (neutral raw) | Hard range |
 |---|---|---|---|---|
@@ -267,59 +382,104 @@ Color-correction mappings derive their native Maya attribute type and common par
 | **Redshift** | `RedshiftColorCorrection.hue` | 360 | 0 | `[0, 360]` |
 | **V-Ray** | `hue_shift` | 360 | 0 | `[-180, 180]` |
 
-Decode: `degrees = (raw - center) × 360 / period`. Encode: `raw = center + degrees × period / 360`, then add/subtract integer target periods and choose the representative inside the target hard range nearest neutral (`center`). Without a hard range keep the converted value; if no representative fits, report unrepresentable and do not write.
+- Decode: `degrees = (raw - center) × 360 / period`.
+- Encode: `raw = center + degrees × period / 360`, then add/subtract integer target periods and choose the representative inside the target hard range nearest neutral (`center`). Without a hard range keep the converted value; if no representative fits, report unrepresentable and do not write.
+- Unit conversion only; Redshift Hue is currently detection-only. `hue=90` → Arnold `hueShift=0.25`, V-Ray `hue_shift=90`; `hue=270` → Arnold `hueShift=0.75`, V-Ray `hue_shift=-90` (nearest-to-neutral representative).
 
-Unit conversion only. Redshift Hue is currently detection-only. Redshift `hue=90` → Arnold `hueShift=0.25`, V-Ray `hue_shift=90`; Redshift `hue=270` → Arnold `hueShift=0.75`, V-Ray `hue_shift=-90` (nearest-to-neutral representative).
+### 3.8 Target Mode Selection and Write Order
 
-### 3.4 CC Upstream Detection
+**Target mode selection**
 
-Two detection strategies:
+Target modes are selected in `target_modes` order: full coverage of all non-neutral parameters first, otherwise the mode representing the most parameters, keeping the earlier mode on ties. Algorithm families must match and must not be `unknown`; linear contrast requires pivot equality with a target `fixed_pivot` or a writable target `contrast_pivot`. This version writes no approximate rules, inserts no helper/compensation nodes, and performs no combination reordering. Mappings carrying `derived` themselves and `target_only` mappings are skipped on the source side (not read or inferred, so target-only mappings such as V-Ray Advanced Contrast are never misread as source Gamma); `derived` outputs (`constant` / `power`) on the same native target CC are encoded with their owner mapping, and `gain` remains represented once. Parameters failing algorithm-family, `range`, or `accepts` checks report WARN `issues`, are not written, and leave other representable parameters and usable wiring intact.
 
-1. **Direct connection**: detected immediately when the material attribute is directly connected to a CC node
-2. **Upstream search** (`listHistory()` and upstream connection traversal): scans the full upstream history at any depth, including intermediate nodes (layeredTexture, ramp, multiplyDivide, etc.) and serial CC chains. All detected CC nodes are converted in place (see 3.6)
+**Write order**
 
-### 3.5 Multi-Channel Deduplication
+1. Create the target CC node.
+2. Write target mode switches in `when` order and verify readback; failure is critical and blocks the SG commit.
+3. Write representable non-neutral parameters and their `derived` outputs in `params` order. When one common parameter has multiple mappings, write the other paths to their raw neutral value first, then write the selected encoding; attributes emitted by another mapping's `derived` outputs are not written twice.
+4. Read back with float32 tolerance and range checks; ordinary write/readback failures become WARN `issues` and do not abandon usable wiring.
+5. Stage and verify the target CC input (connected input or constant RGB; see 3.9).
+6. Redirect all downstream signal plugs to the replacement and disconnect the old replaced links (including the old CC input), retaining intermediate nodes and the old CC.
+7. Wire the target material channel.
 
-If the same source CC node drives multiple material channels (directly or through intermediate nodes, e.g. baseColor + subsurfaceColor), the converter creates only **one** target CC node and reuses it for every channel and downstream consumer. A source CC shared by multiple materials in one batch is converted once and its replacement reused for the rest of the batch.
+A failed material rolls back its CC edge changes; rollback failures are reported (see Chapter 5).
 
-### 3.6 In-Place Replacement and Shared Connections
+**Issue deduplication and caches**
 
-On cross-renderer conversion, every upstream CC node is replaced in place, regardless of chain depth or shared use. Intermediate nodes (layeredTexture, ramp, multiplyDivide, etc.) and the old CC nodes stay in the scene; no intermediate or CC clones and no CC compensation/helper nodes are created.
+- Issues are deduplicated within one material by `(source CC node, target renderer, parameter or switch, reason code)`.
+- Messages include node, parameter/switch, raw value, attempted value, and reason; results are never parsed back from logs.
+- At material start, `begin_material()` clears per-material issue state while keeping the batch reuse cache; `reset()` / `end_batch()` clears reuse and issue caches. A shared source CC is converted once per batch and its replacement is reused for later materials; a failed target CC never enters the reuse cache.
 
-For each replaced CC:
+### 3.9 Upstream Detection and In-Place Replacement
 
-1. Preserve parameter behavior (mode selection, encoding, ordered writes/readback, WARN issues) and transfer its input: connect the source upstream input, or copy the constant RGB input and verify readback.
-2. Redirect all downstream signal plugs from the old CC to the replacement with the same output plug where possible (including source material, unselected materials sharing the CC, intermediate nodes, downstream branches, and exact outputs such as `outAlpha`/components).
-3. Disconnect the replaced old links, including the old CC input, and keep the old CC node.
+**Detection**
 
-Serial CC chains are replaced link by link in the same order; intermediate nodes remain in place. Same-renderer conversion reuses the existing CC chain unchanged.
+- Direct connection: a material attribute connected directly to a CC node is detected immediately.
+- Upstream search: `listHistory()` and upstream connection traversal scan the full upstream history at any depth, including intermediate nodes (`layeredTexture`, `ramp`, `multiplyDivide`, etc.) and serial CC chains.
 
-> **Warning — save the scene first.** In-place replacement changes the original network and affects unselected materials that share a CC. Batch conversion runs in one Maya Undo chunk; if a material fails after rewriting CC edges, that material's CC rewiring is rolled back and rollback failures are reported (`ConversionResult.rollback_failures` and `reason`), while earlier successful materials stay converted.
+**In-place replacement**
 
-### 3.7 Node Naming
+Cross-renderer conversion replaces every upstream CC node in place, regardless of chain depth or shared use.
+
+1. Create a target CC for each source CC and transfer its input:
+   - Source CC configured input has an upstream connection → connect that upstream to the target CC configured input.
+   - No upstream connection → read the source constant input RGB (including black and Maya nested getAttr shapes), write it to the target CC input, and verify readback.
+   - Connection queries are incoming-only and distinguish a failed query from an unconnected input; query or read/write/verify failures are critical.
+2. Redirect all downstream signal plugs of the source CC to the new CC, including:
+   - the source material;
+   - unselected materials sharing that CC;
+   - intermediate nodes and downstream branches;
+   - exact output plugs such as `outAlpha`/components.
+3. Disconnect the replaced old links (including the old CC input), keeping the old CC node and intermediate nodes.
+
+- No intermediate or CC clones and no CC compensation/helper nodes are created.
+- Serial CC chains are replaced link by link in order.
+- Same-renderer conversion reuses the existing CC chain unchanged.
+- A source CC shared across channels or a batch creates one target CC and reuses it; a source CC shared by multiple materials in one batch is converted only once.
+
+<a id="cc-missing-config"></a>
+
+**Degradation when CC configuration is missing**
+
+| Case | Behavior |
+|---|---|
+| The whole `config/colorCorrection/` directory is missing, or CC config validation fails (load time) | `ConfigLoader` logs ERROR and rejects the whole CC directory (no partial index is published); source CCs are no longer recognized, and generic attribute transfer connects the upstream plug (the source CC output for a direct chain, or the intermediate node output for an indirect chain) to the target material attribute through `_smart_connect`; the source network is untouched and no CC-specific conversion issue is added (the config error was already reported at load/validation time). Likewise, an upstream CC node type absent from the loaded config stays in its original chain and passes its connection through generically. |
+| Source CC is recognized and config is loaded, but the target renderer has no CC config: direct CC with an upstream input connection | Connect that raw upstream input plug directly to the target material attribute (bypassing CC); connection failure is critical and the material conversion fails; the source network is untouched. |
+| Same, but direct CC has only a constant input (no upstream connection) | There is no raw input plug to fall back to; report critical (`no CC input to fall back to ...`), fail the material conversion, and leave the target material channel unwired; the constant is not copied to a nonexistent target CC. |
+| Same, but an indirect chain with intermediate nodes (multi-hop) | Report a non-critical `unsupported` issue (`multi-hop CC chain through <node>`); leave the source network untouched and the target material channel unwired; the material still counts as converted with `with_issues`. |
+
+> **Warning — save the scene first.** Cross-renderer in-place replacement changes the original network and affects unselected materials sharing the CC. Batch conversion runs in one Maya Undo chunk; if a material fails after rewriting CC edges, only that material's CC wiring is rolled back and rollback failures are reported, while earlier successful materials stay converted (see Chapter 5).
+
+### 3.10 Node Naming
 
 New CC node naming: `{source_CC_name}_{renderer_short}`
 
 - `cc_test_color` → Redshift → `cc_test_color_rs`
 - `CC_sofa_sss` → Arnold → `CC_sofa_sss_ai`
 
-### 3.8 No CC Support in Target Renderer
+### 3.11 Failure Handling and Rollback
 
-If the target renderer has no CC node configuration, CC conversion is skipped: the raw input of a direct CC connects directly to the target material attribute. An indirect chain has no configured replacement to redirect to, so it is reported unsupported and left unwired with the source network untouched.
+| Situation | Result |
+|---|---|
+| Supported conversion succeeds or parameters are neutral | DEBUG only, no issue, no WARN. |
+| Unknown/unreadable/driven/unmatched/ambiguous/unsupported source mode; source parameter missing, driven, unreadable, malformed, non-finite, out-of-range, unverified, `writable: false`, or non-writable algorithm (`unsupported_algorithm` / `approximate_rule`); target mapping unrepresentable, algorithm-family mismatch, or `range`/`accepts` failure; ordinary target parameter write/readback/range failure | WARN and `issues`; keep other usable parameters and wiring. An unknown source mode writes no source parameters but still creates the target CC and wires it using `target_modes`; a successful material counts as `with_issues`. |
+| Target mode configuration missing/no target mode (`mode_configuration_failed`), target mode switch write/readback/verify failure (`mode_switch_failed` / `mode_verify_failed`), node creation failure (`node_create_failed`), CC input query/read/write/verify/connect failure (`input_*`), or critical wiring failure (edge snapshot/redirect/old-input disconnect/output connect failure) | ERROR; material conversion fails and does not commit new shading-engine (SG) wiring; that material's CC edge changes roll back, and rollback failures are recorded in `rollback_failures` / `reason`. |
+| Derived parameter group fails a write/readback and recovers | The individual parameter failure first reports a WARN `issue` and recovery is attempted; successful recovery logs INFO and keeps usable wiring; if recovery cannot be confirmed, report critical `recovery_failed`, fail the material conversion, roll back that material's CC edges, and block the SG commit. |
 
-### 3.9 Scene and color tests
+Do not conflate source-mode failures with target-mode failures: the former are WARN `issues` that do not block target CC creation/wiring; the latter (target mode configuration/switch/verification failure) are critical. A failed target CC node never enters the reuse cache. Full material failure classification and SG transactions are in Chapter 5.
 
-**Historical live-scene verification (before the new mappings).** Two independent conversions of 203 RedshiftMaterial nodes to Arnold and V-Ray each produced 203 correct SG connections and 49 correct CC gains out of 53 source CCs. Eight RedshiftStandardMaterial nodes were excluded. All 37 former V-Ray brightness overflows were resolved. The original file and ten references retained their hashes. The 46 Arnold and 41 V-Ray materials with issues included 36 saturation, one contrast and one gamma case per target. Alpha Is Luminance changed in memory on nine shared file nodes across eight materials for Arnold and three across three materials for V-Ray. Four gain references passed per target. The full-scene previews showed magenta in Arnold and near-black output in V-Ray, so appearance remains unverified.
+V-Ray's Gamma, Base, and gain are validated together. If Base is locked but undriven and its readback value is correct, keep the warning and continue; if the linked write fails, try restoring plain brightness, and block the commit as `recovery_failed` if recovery cannot be confirmed.
 
-**Acceptance.** For each of 24 ACEScg ColorChecker 2014 patches, take the mean linear EXR RGB over the central area. The largest absolute channel difference against Redshift 2027.1.0 updated mode must be at most **0.05**. This threshold applies to rendered colors only. The target bypass errors were below 0.00005. Redshift neutral CC differed from bypass by up to 0.00293. No baseline subtraction was applied.
+### 3.12 Configuration Entry Points
 
-| Redshift input | Arnold maximum error | V-Ray maximum error |
-|---|---|---|
-| Saturation 0.7, Level 2 | 0.00580, pass | 0.18616, fail with saturation −0.3 |
-| Contrast 0.1 | 0.21662, fail | 0.21662, fail |
-| Gamma 1.5, Level 1.25 | 0.00316, pass | 0.00316, pass with compensated gain |
+The single source for CC configuration is `config/colorCorrection/`:
 
-**Limits.** On 23 nonnegative SDR and five HDR samples, Arnold desaturation at 0.7 and both gamma combinations above stayed below 0.001. Two negative samples exposed different sign handling. Arnold clips HSV saturation at 1, with errors up to 0.30 for saturation 1.5 on SDR samples. V-Ray uses the midpoint of the largest and smallest RGB components for desaturation. Neither target reproduced the nonlinear source contrast with a linear slope. See the [full numeric results](CONVERSION_SPEC_zh.md#cc-results) and [test instructions](../tests/README.md).
+- `common.json` declares common parameters (`type` / `neutral` / `combine`; common Hue period is fixed at 360 degrees and has no `period` field). Other files are named by Maya `node_type` (must be `<node_type>.json`; no version field, no legacy single-file/dual-read compatibility) and each renderer has one unique `default_target`.
+- The allowed field sets, `modes`/`target_modes`, `when`, `params`, all `encoding`/`algorithm` types, `fixed_pivot`, `range`, `period`/`center`, `writable`, `accepts`, `derived`, `target_only`, and `unsupported_reason` syntax and constraints are maintained centrally in [CC node configuration](CONFIG_GUIDE.md#cc-node-config); this spec does not duplicate them.
+- Each mapping's native Maya attribute type and common parameter type are derived from `encoding` via the shared `core/config/cc_encoding.py` table; unknown encodings error instead of falling back. Parameter mappings and `derived` outputs must not write `type` (it is rejected as an unknown field). The loader passes the derived native `mapping.type` to `validator.py` to check actual Maya attribute types, enums, and hard ranges.
+- Never hard-code CC renderer names, node types, or attribute names in Python, or maintain a CC type list in Python.
+
+See [CC node configuration](CONFIG_GUIDE.md#cc-node-config) for complete fields, examples, and steps to add a node.
 
 ---
 
@@ -377,7 +537,62 @@ their own displacement each get their own converted node.
 
 ---
 
-## 5. Node Creation & Hypershade Registration
+## 5. Transactions, Results and Failure Semantics
+
+### 5.1 Conversion Result Model
+
+- `material_convert/core/conversion/results.py`: each material produces one `ConversionResult` (`created` / `converted` / `wired` / `total_sgs` / `skipped` / `reason` / `sg_failures` / `restored` / `wired_before_rollback` / `rollback_failures`) + `summarize_results()`.
+- `material_convert/core/builder/results.py`: Builder uses `BuildResult` (`material` / `new_material` / `built` / `reason` / `issues` / `failures`) + `summarize_build_results()`.
+- All converters share `TransferOutcome` (`ok` / `issues` / `critical` / `unsupported`, `bool(outcome) == ok`); pure Python, unit-testable, shared by core and UI.
+
+Status semantics:
+
+- **`unwired`**: the material was created but all SG wiring failed (condition `total_sgs > 0 and wired == 0 and bool(sg_failures)`), so it counts as a failure — the scene still renders the old material, never a silent success. `summarize_results` checks it first; otherwise the batch log's `unwired` count would always be 0.
+- Because any failure rolls back (transactional commit), `wired` is only `0` or `total_sgs`. `partial_wired` is a reserved model capability and currently unreachable; the pre-rollback successful count is reported through `wired_before_rollback`.
+- Floating materials with `total_sgs == 0` do not count as failures.
+- An SG enumeration failure (`_find_shading_engines` raises) aborts before creating the target material, sets `reason`, and counts as a failure.
+- Materials already of the target type or explicitly skipped count as `skipped`, not failures.
+
+### 5.2 Failure Classification
+
+- **Critical channel failure** (prerequisites / CC chain / bump-normal / displacement): the whole material fails, sets `reason`, `converted=False`, and aborts conversion. CC critical failures include target mode configuration/selection failure, target mode switch set/readback/verify failure, node creation failure, critical wiring failure, CC input query/read/write/verify/connect failure, and derived-parameter group recovery failure (`recovery_failed`) (see 3.11).
+- **Non-critical channel failure and explicit unsupported cases** (single attribute / emission / alphaIsLuminance / reverse / unsupported space or topology / unknown CC source mode or indirect chain without a target CC config / ordinary CC parameter write/readback failure): recorded in `ConversionResult.issues`; `converted` stays True and the summary counts `with_issues`; `convert_all` logs WARN.
+- **Every failure stays visible**: no silent skips or silent success. Per-item attribute/parameter issues are written individually to `issues`; log messages include node, parameter/switch, raw value, attempted value, and reason.
+
+### 5.3 ShadingEngine Wiring Transaction
+
+1. Before commit, `_snapshot_sg_wiring()` records each SG's `surfaceShader` and `displacementShader` upstream and returns `(snapshot, unreadable)`.
+2. With a complete snapshot, surface and displacement are committed in order. If any commit fails, `_restore_sg_wiring(snapshot, touched)` **rolls back only the SGs actually rewritten by this commit** (untouched SGs are not falsely restored). `result.restored` / `sg_failures` / `wired_before_rollback` report the recovery, `converted=False`; a locked slot that cannot be restored logs ERROR. Never leave a half-new, unreported scene.
+3. An incomplete snapshot (any slot read failure) aborts before rewiring:
+   - `reason` becomes `failed to snapshot shading engine wiring`;
+   - unreadable slots are listed in `sg_failures`;
+   - `wired=0`, `converted=False` (material created but never wired; the result counts as `unwired`);
+   - the scene has zero changes, original SG wiring and texture luminance settings stay intact, and the new material remains in the scene.
+
+### 5.4 CC Edge Transaction and Batch Handling
+
+- Each material opens an independent CC edge transaction: if that material fails or the SG commit fails, the CC edges redirected by that material and the old CC inputs are restored.
+- Rollback failures are recorded in `ConversionResult.rollback_failures` and `reason`, and logged as ERROR.
+- Earlier successful materials in the same batch keep their conversions; the whole batch is wrapped in one Maya Undo chunk, so a single Ctrl+Z undoes the batch.
+- Shared source CC reuse and cache lifetimes are described in 3.8; a failed target CC never enters the reuse cache.
+
+### 5.5 Batch Conversion Flow
+
+The UI supports converting multiple materials in a batch:
+
+1. Select materials in Hypershade or objects in the viewport.
+2. The tool automatically detects each material's renderer type.
+3. Materials already of the target type are skipped.
+4. Remaining materials are converted sequentially.
+5. Newly created materials are selected after conversion.
+
+`convert_all(..., on_progress=...)` reports per-material progress to the UI during the batch; the UI refreshes the progress bar while the batch runs instead of updating once after completion.
+
+---
+
+## 6. Basic Conventions and Compatibility
+
+### 6.1 Node Creation & Hypershade Registration
 
 All node types are created using `cmds.shadingNode()` to ensure automatic Hypershade registration:
 
@@ -388,15 +603,11 @@ All node types are created using `cmds.shadingNode()` to ensure automatic Hypers
 | Color Correction | `asUtility=True` |
 | Displacement | `asUtility=True` |
 
----
-
-## 6. Old Node Handling
+### 6.2 Old Node Handling
 
 Converted **materials**, **bump/normal nodes**, **color correction nodes**, and **displacement nodes** are **preserved in the scene** and disconnected from shadingEngine — **not deleted**, for manual comparison or rollback.
 
----
-
-## 7. Texture Connection Compatibility
+### 6.3 Texture Connection Compatibility
 
 All texture connections are handled via `_smart_connect()`, trying three connection methods in order:
 
@@ -406,35 +617,32 @@ All texture connections are handled via `_smart_connect()`, trying three connect
 
 ---
 
-## 8. Batch Conversion
+## 7. Validation and Error Bounds
 
-UI supports batch conversion of multiple materials:
+<a id="cc-live-verification"></a>
 
-1. Select materials in Hypershade or objects in viewport
-2. Tool auto-detects each material's renderer type
-3. Materials already in target type are automatically skipped
-4. Remaining materials are converted sequentially
-5. Newly created materials are automatically selected after conversion
+### 7.1 Historical Live-Scene Verification (before the new mappings)
 
-**Result semantics** (see `material_convert/core/conversion/results.py`): each material produces a
-`ConversionResult` (`created` / `converted` / `wired` / `total_sgs` /
-`skipped` / `reason` / `sg_failures` / `restored` / `wired_before_rollback` /
-`rollback_failures`). A conversion whose shading-engine reconnection failed
-for **every** SG is reported as failed (not a silent success), because the
-scene would still render the old material. When the SG wiring **snapshot is
-incomplete** (any slot failed to read) the conversion aborts **before** rewiring:
-`reason` becomes `failed to snapshot shading engine wiring`, the unreadable slots
-are listed in `sg_failures`, and the original SG wiring and texture luminance settings stay intact. The new material remains in the scene (the result counts as
-`unwired`: created but never wired). Because the commit is transactional (any
-failure rolls back), `wired` is only `0` or `total_sgs`; `partial_wired` is a
-reserved capability and currently unreachable, while the pre-rollback count is
-reported through `wired_before_rollback`. Conversion run by `convert_all(...,
-on_progress=...)` reports per-material progress to the UI, which repaints the
-progress bar during the batch instead of after it completes. Each material's CC
-edge rewiring is also transactional: if the material fails or the SG commit
-fails, that material's redirected edges and old CC inputs are restored and
-rollback failures are reported in `rollback_failures` and `reason`; earlier
-successful materials in the same batch keep their conversions. Batch conversion
-wraps all materials in one Undo chunk.
+2026-12-17, Maya 2024. Each target started separately from the original scene; the original file and ten references retained their hashes. Only RedshiftMaterial was tested; eight RedshiftStandardMaterial nodes were excluded. All 203/203 materials and SG connections succeeded for both Arnold and V-Ray; 53 source CCs were identified and 49 were used in this round, with 49/49 CC effective multipliers read back correctly and 0 conversion failures. All 49 former Arnold gain mis-mappings and 37 former V-Ray brightness overflows were resolved. These results verify parameters and connections, not overall image appearance. At that time 38 materials involved parameters not yet converted: 36 saturation, one contrast and one gamma; the new scope covers the measurable Saturation 0.7 and Gamma 1.5 / Level 1.25 combinations, and the new mappings require automated tests and live-scene verification.
 
----
+The 46 Arnold and 41 V-Ray materials with issues included 36 saturation, one contrast and one gamma case per target. Alpha Is Luminance changed in memory on nine shared file nodes across eight materials for Arnold and three across three materials for V-Ray; sharing those textures can affect other connections using them.
+
+Four gain references passed per target. Synthetic reference scenes are 64×64 full-frame flat planes; the Arnold synthetic reference scene disconnects the default `defaultArnoldRenderOptions.imagers` connection to disable the default imager/denoise post-processing, while V-Ray synthetic scenes are unchanged; runs require a new empty `--out-dir`. The full-scene previews showed magenta in Arnold and near-black output in V-Ray, so appearance acceptance failed.
+
+<a id="cc-results"></a>
+
+### 7.2 Three-Way Color Chart Tests
+
+The full per-patch and synthetic-board tables are maintained in [CONVERSION_SPEC_zh.md](CONVERSION_SPEC_zh.md#cc-results); this section gives a summary, while the Chinese version contains the detailed tables and explanations.
+
+**Acceptance.** For each of 24 ACEScg ColorChecker 2014 patches, take the mean linear EXR RGB over the central area. The largest absolute channel difference against Redshift 2027.1.0 updated mode must be at most **0.05**. This threshold applies to rendered colors only. The target bypass errors were below 0.00005. Redshift neutral CC differed from bypass by up to 0.00293. No baseline subtraction was applied.
+
+| Redshift input | Arnold maximum error | V-Ray maximum error |
+|---|---|---|
+| Saturation 0.7, Level 2 | 0.00580, pass | 0.18616, fail with saturation −0.3 |
+| Contrast 0.1 | 0.21662, fail | 0.21662, fail |
+| Gamma 1.5, Level 1.25 | 0.00316, pass | 0.00316, pass with compensated gain |
+
+**Limits.** On 23 nonnegative SDR and five HDR samples, Arnold desaturation at 0.7 and both gamma combinations above stayed below 0.001. Two negative samples exposed different sign handling. Arnold clips HSV saturation at 1, with errors up to 0.30 for saturation 1.5 on SDR samples. V-Ray uses the midpoint of the largest and smallest RGB components for desaturation. Neither target reproduced the nonlinear source contrast with a linear slope. See the [full numeric results](CONVERSION_SPEC_zh.md#cc-results) and [test instructions](../tests/README.md).
+
+After changing mappings, run the [automated tests](../tests/README.md); when the local archive is available, recheck brightness with the reference render script `opencode/cc_lab/p7_reference_render.py`. Configuration fields and node-addition steps are in [CC node configuration](CONFIG_GUIDE.md#cc-node-config).
