@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-19
+
+### Tests
+- **Latest live-scene retest after the renderer-registry and CC mapping fixes**: Arnold and V-Ray each converted 203/203 `RedshiftMaterial` nodes with 0 failures, and 49/49 participating CC effective-multiplier checks passed; 4 source CCs serving only excluded `RedshiftStandardMaterial` nodes remained unchanged. Materials with issues dropped from 46 to 1 for Arnold and from 41 to 37 for V-Ray. The remaining 36 V-Ray Saturation hints and one Contrast `not_writable` hint per target are expected degradation. CC in-place replacement, shared reuse, serial chains and constant inputs were verified, as was cross-stage failure propagation from failed source parameters to dependent target Gamma writes. No rendering was performed. See [latest live-scene verification](CONVERSION_SPEC.md#cc-live-verification-current) for environment, scope, boundaries and results. The 2026-12-18 registry and CC changes remain listed below.
+
 ## 2026-12-18
 
 ### Added

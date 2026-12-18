@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2026-12-19
+
+### 测试
+- **渲染器注册表与 CC 映射修复后的最新实景复验**：Arnold 与 V-Ray 均完成 203/203 个 `RedshiftMaterial` 转换，转换失败为 0；49/49 个参与转换的 CC 有效倍率验证通过，4 个仅服务排除 `RedshiftStandardMaterial` 的源 CC 保持不变。Arnold 有 issues 的材质由 46 降至 1，V-Ray 由 41 降至 37。剩余问题为 V-Ray 36 个预期的 Saturation 提示，以及两端各 1 个预期的非中性 Contrast `not_writable` 提示。已验证 CC 原地替换、共享复用、串联 CC、常量输入，以及源参数失败到依赖目标 Gamma 写入的跨阶段失败传递。本次未执行渲染；环境、范围、边界与结果见[最新实景复验](CONVERSION_SPEC_zh.md#cc-live-verification-current)。2026-12-18 的注册表与 CC 变更记录保留于下文。
+
 ## 2026-12-18
 
 ### 新增

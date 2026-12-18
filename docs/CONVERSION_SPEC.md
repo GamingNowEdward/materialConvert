@@ -405,7 +405,7 @@ These limits come from tests against Redshift 2027.1.0 `updated` mode; they are 
 - Contrast is not written to targets: Redshift contrast is nonlinear, and a linear contrast with a fixed slope cannot match black/white endpoints and midtones at once. No helper node is inserted; the converter reports WARN and keeps other representable parameters.
 - V-Ray `advanced_gain` expresses Gamma through `adv_contrast`, so it cannot express a second contrast operation on the same node. `advanced_gain` / `advanced_fstops` treat `saturation` and `hue` as report-only (`writable: false`); `standard` has writable `saturation` and `hue`, but final writes depend on algorithm-family matching and `range`/`accepts` (see 3.3). `advanced_fstops` is source-side decoding only; Printer Lights mode is unsupported.
 - Inputs with negative components are outside the mapping guarantee. Images are not read or scanned; unknown texture pixels are assumed nonnegative. Configuration-level guards vary by mapping: `accepts` is the supported value/combination guard, `range` declares the encodable raw-attribute range and Config Validation checks it against Maya's actual hard bounds, and `gamma <= 0` reports WARN (`gamma_non_positive`) during decoding. Redshift `updated` `gain` declares `accepts.range: [0, null]`, so `Level < 0` reports `out_of_scope` WARN; `updated` `S < 0` is likewise rejected by `accepts`, and other `writable: false` mappings report non-neutral values as at least not-writable WARN. Redshift `default` `level` declares no `range`/`accepts`, so the tool does not block negative values during source read/planning; a WARN appears only if a target mapping range or Maya's native attribute hard bound rejects the write. Do not assume every mode reports `Level < 0` first.
-- The three-way color-chart acceptance limit is linear RGB absolute channel error ≤ `0.05` (24 ACEScg ColorChecker 2014 patches against Redshift 2027.1.0 `updated` mode). Full error tables, synthetic-board tests, and historical live-scene verification are in Chapter 7: [7.1 historical live-scene verification](#cc-live-verification) and [7.2 three-way color-chart tests](#cc-results).
+- The three-way color-chart acceptance limit is linear RGB absolute channel error ≤ `0.05` (24 ACEScg ColorChecker 2014 patches against Redshift 2027.1.0 `updated` mode). Full error tables, synthetic-board tests, historical and latest live-scene verification are in Chapter 7: [7.1 historical live-scene verification](#cc-live-verification), [7.2 latest live-scene verification](#cc-live-verification-current), and [7.3 three-way color-chart tests](#cc-results).
 
 ### 3.7 Hue Period, Center and Range
 
@@ -659,15 +659,41 @@ All texture connections are handled via `_smart_connect()`, trying three connect
 
 ### 7.1 Historical Live-Scene Verification (before the new mappings)
 
-2026-12-17, Maya 2024. Each target started separately from the original scene; the original file and ten references retained their hashes. Only RedshiftMaterial was tested; eight RedshiftStandardMaterial nodes were excluded. All 203/203 materials and SG connections succeeded for both Arnold and V-Ray; 53 source CCs were identified and 49 were used in this round, with 49/49 CC effective multipliers read back correctly and 0 conversion failures. All 49 former Arnold gain mis-mappings and 37 former V-Ray brightness overflows were resolved. These results verify parameters and connections, not overall image appearance. At that time 38 materials involved parameters not yet converted: 36 saturation, one contrast and one gamma; the new scope covers the measurable Saturation 0.7 and Gamma 1.5 / Level 1.25 combinations, and the new mappings require automated tests and live-scene verification.
+2026-12-17, Maya 2024. Each target started separately from the original scene; the original file and ten references retained their hashes. Only RedshiftMaterial was tested; eight RedshiftStandardMaterial nodes were excluded. All 203/203 materials and SG connections succeeded for both Arnold and V-Ray; 53 source CCs were identified and 49 were used in this round, with 49/49 CC effective multipliers read back correctly and 0 conversion failures. All 49 former Arnold gain mis-mappings and 37 former V-Ray brightness overflows were resolved. These results verify parameters and connections, not overall image appearance. At that time 38 materials involved parameters not yet converted: 36 saturation, one contrast and one gamma; those new mappings had not yet been retested in the live scene in that round; see 7.2 for the 2026-12-19 latest live-scene retest.
 
 The 46 Arnold and 41 V-Ray materials with issues included 36 saturation, one contrast and one gamma case per target. Alpha Is Luminance changed in memory on nine shared file nodes across eight materials for Arnold and three across three materials for V-Ray; sharing those textures can affect other connections using them.
 
 Four gain references passed per target. Synthetic reference scenes are 64×64 full-frame flat planes; the Arnold synthetic reference scene disconnects the default `defaultArnoldRenderOptions.imagers` connection to disable the default imager/denoise post-processing, while V-Ray synthetic scenes are unchanged; runs require a new empty `--out-dir`. The full-scene previews showed magenta in Arnold and near-black output in V-Ray, so appearance acceptance failed.
 
+<a id="cc-live-verification-current"></a>
+
+### 7.2 Latest Live-Scene Retest (2026-12-19)
+
+2026-12-19, baseline commit `343894c`. Environment: Maya 2024, Python 3.10.8, MtoA 5.5.6.2, Redshift 2027.1.0, V-Ray 7.40.02, lookdevKit 1.0, and OCIO `ACEScg`. Only `RedshiftMaterial` was converted; eight `RedshiftStandardMaterial` nodes were excluded. Arnold and V-Ray each ran in a separate process starting from the original scene, without saving the scene, modifying reference files, or rendering. The source scene and all reference files retained matching hashes before and after conversion.
+
+| Check | Arnold historical | Arnold current | V-Ray historical | V-Ray current |
+|---|---:|---:|---:|---:|
+| Conversion succeeded | 203/203 | 203/203 | 203/203 | 203/203 |
+| CC effective-multiplier verification | 49/49 | 49/49 | 49/49 | 49/49 |
+| Conversion failures | 0 | 0 | 0 | 0 |
+| Materials with issues | 46 | 1 | 41 | 37 |
+
+Current conversion time (material conversion phase only): about 2.24 seconds for Arnold and 2.27 seconds for V-Ray; excludes Maya startup, scene loading, and full diagnostics, and is not a fixed performance commitment.
+
+- Both targets completed all 203 materials and their SG wiring. The scene contained 53 source CCs; 49 participated in conversion, while the other four served only excluded materials and remained unchanged.
+- The former Arnold gain mis-mapping issue and the former 37 V-Ray Brightness out-of-range issues did not recur.
+- All 36 Arnold `Saturation=0.7` values mapped correctly. The `Gamma=1.5 / Level=1.25` combination mapped correctly in both Arnold and V-Ray, and the V-Ray Gamma derived parameter group read back as expected.
+- Each target retained one non-neutral Contrast `not_writable` hint; V-Ray additionally retained 36 Saturation `unsupported_algorithm` hints. These current 37 V-Ray issues differ in cause from the historical 37 Brightness out-of-range issues. All remaining hints are expected degradation defined by the shipped configuration.
+
+**CC in-place replacement.** Conversion preserved old CC nodes; target CCs took over upstream inputs and redirected downstream connections; the `layeredTexture` intermediate node stayed in place without cloning. Each target converted one actual participating `outColorR` component path correctly; the scene's other `outColorR` path belonged only to an excluded material and remained unchanged. No CC compensation or helper nodes were added. Shared CC, serial CC, and constant-input cases were verified in separate synthetic real-Maya scenes.
+
+**Cross-stage failure propagation.** The targeted verification contained six primary cases and eight supplemental cases. Neutral Contrast allowed Gamma to be written. Non-neutral unwritable Contrast, Contrast driven by a real upstream node, read failure, missing attribute, and out-of-range Saturation all correctly prevented dependent Gamma writes. The checks recorded actual write calls rather than relying solely on target attribute defaults. Valid Gain and wiring were retained, source-parameter failures and target dependency failures were reported separately, and other materials and candidate target modes were unaffected. `read_failed` and `missing_attribute` used local fault injection; the other primary cases used real Maya nodes and properties.
+
+This verification covered parameter mapping, actual attribute readback, node networks, SG wiring, and issue reporting. It did not perform rendering and does not establish final image or pixel equivalence. The customer scene had no displacement connections, so this does not demonstrate live-scene displacement conversion. The historical color-chart acceptance limit remains linear RGB per-channel absolute error ≤ 0.05; these results do not reinterpret or supersede the historical color-chart results in 7.3.
+
 <a id="cc-results"></a>
 
-### 7.2 Three-Way Color Chart Tests
+### 7.3 Three-Way Color Chart Tests
 
 The full per-patch and synthetic-board tables are maintained in [CONVERSION_SPEC_zh.md](CONVERSION_SPEC_zh.md#cc-results); this section gives a summary, while the Chinese version contains the detailed tables and explanations.
 

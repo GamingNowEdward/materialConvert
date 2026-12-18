@@ -400,7 +400,7 @@ Redshift `updated` 源参数：`Level = 1.25`、`Gamma = 1.5`、`Saturation = 1.
 - 对比度不写入目标：Redshift 对比度是非线性的，固定斜率的线性对比度无法同时匹配黑白端点和中间调；当前不插入辅助节点，只记录 WARN，并保留其他可表示参数。
 - V-Ray `advanced_gain` 的 Gamma 通过 `adv_contrast` 表达，不能再同时表达另一项对比度操作；`advanced_gain`/`advanced_fstops` 的 `saturation` 与 `hue` 仅检测/报告（`writable: false`）；`standard` 模式的 `saturation`、`hue` 配置为可写，但最终写入受算法族匹配及 `range`/`accepts` 约束（见 3.3）；`advanced_fstops` 只作为源侧解码；Printer Lights 模式不支持。
 - 含负分量的输入不在映射保证范围内；转换不读取或扫描贴图图像，未知纹理像素按非负假设处理。配置层守卫因映射而异：`accepts` 是支持值域/组合守卫，`range` 声明原生属性可编码范围并由 Config Validation 核对不超出 Maya 实际硬范围；`gamma <= 0` 在解码时以 `gamma_non_positive` 报 WARN。Redshift `updated` 的 `gain` 声明 `accepts.range: [0, null]`，因此 `Level < 0` 报 `out_of_scope` WARN；`updated` 的 `S < 0` 同样由 `accepts` 范围拒绝，其他 `writable: false` 映射的非中性值至少以不可写 WARN 报告。Redshift `default` 的 `level` 映射未声明 `range`/`accepts`，工具层在读取/规划阶段不拦截负值；只有目标侧映射范围或 Maya 原生属性硬范围写入失败时才会记 WARN，不能笼统保证所有模式下 `Level < 0` 都先报 WARN。
-- 三端色卡验收标准为线性 RGB 逐通道绝对误差 ≤ `0.05`（24 个 ACEScg ColorChecker 2014 色块，对 Redshift 2027.1.0 `updated` 模式）。完整误差表、合成板测试和历史实景复验见第七章：[7.1 历史实景复验](#cc-live-verification)、[7.2 三端色卡测试](#cc-results)。
+- 三端色卡验收标准为线性 RGB 逐通道绝对误差 ≤ `0.05`（24 个 ACEScg ColorChecker 2014 色块，对 Redshift 2027.1.0 `updated` 模式）。完整误差表、合成板测试、历史实景复验与最新实景复验见第七章：[7.1 历史实景复验](#cc-live-verification)、[7.2 最新实景复验](#cc-live-verification-current)、[7.3 三端色卡测试](#cc-results)。
 
 ### 3.7 Hue 周期、中心与范围
 
@@ -658,15 +658,41 @@ UI 支持同时批量转换多个材质：
 | 转换失败 | 0 | 0 |
 | 有提示的材质 | 46 | 41 |
 
-共识别 53 个源 CC，49 个用于本轮转换。Arnold 原有 49 个倍率误映射、V-Ray 原有 37 个亮度越界问题均已解决。这里验证的是参数和连接，不能据此判断整张画面一致。本轮当时有 38 个材质涉及暂不转换的参数，其中 36 个是饱和度、1 个是对比度、1 个是 Gamma；新范围已覆盖其中可测的 Saturation 0.7 与 Gamma 1.5 / Level 1.25 组合，新映射需用自动化测试和实际场景复验。
+共识别 53 个源 CC，49 个用于本轮转换。Arnold 原有 49 个倍率误映射、V-Ray 原有 37 个亮度越界问题均已解决。这里验证的是参数和连接，不能据此判断整张画面一致。本轮当时有 38 个材质涉及暂不转换的参数，其中 36 个是饱和度、1 个是对比度、1 个是 Gamma；这些新映射在该轮尚未完成实景复验；2026-12-19 的最新实景复验见 7.2。
 
 另外，工具在内存中开启了部分源贴图的 Alpha Is Luminance，Arnold 涉及 9 个节点、8 个材质，V-Ray 涉及 3 个节点、3 个材质。共享这些贴图的其他连接也可能受影响。
 
 两端的亮度参考测试各通过 4 组。合成参考场景为 64×64 全帧平面；Arnold 合成参考场景需断开默认 `defaultArnoldRenderOptions.imagers` 连接以关闭降噪等后处理，V-Ray 合成场景保持不变；运行要求新建空 `--out-dir`。实景预览中 Arnold 出现洋红轮廓，V-Ray 接近全黑，未通过外观验收。
 
+<a id="cc-live-verification-current"></a>
+
+### 7.2 最新实景复验（2026-12-19）
+
+2026-12-19，基准提交 `343894c`。环境：Maya 2024、Python 3.10.8、MtoA 5.5.6.2、Redshift 2027.1.0、V-Ray 7.40.02、lookdevKit 1.0，OCIO 使用 `ACEScg`。仅转换 `RedshiftMaterial`，排除 8 个 `RedshiftStandardMaterial`；Arnold 与 V-Ray 分别在独立进程中从原始场景转换，不保存场景、不修改引用文件、未执行渲染。原场景及全部引用文件的哈希在转换前后保持一致。
+
+| 检查项 | Arnold 历史 | Arnold 当前 | V-Ray 历史 | V-Ray 当前 |
+|---|---:|---:|---:|---:|
+| 转换成功 | 203/203 | 203/203 | 203/203 | 203/203 |
+| CC 有效倍率验证 | 49/49 | 49/49 | 49/49 | 49/49 |
+| 转换失败 | 0 | 0 | 0 | 0 |
+| 有 issues 的材质 | 46 | 1 | 41 | 37 |
+
+当前转换耗时（仅材质转换阶段）：Arnold 约 2.24 秒，V-Ray 约 2.27 秒；不包含 Maya 启动、场景加载及完整诊断耗时，不作为固定性能承诺。
+
+- 两端均完成 203 个材质及其 SG 接线；共识别 53 个源 CC，其中 49 个参与转换，另外 4 个仅服务排除材质并保持不动。
+- Arnold 原有倍率误映射问题未复现；V-Ray 原有 37 个 Brightness 越界问题未复现。
+- Arnold 的 36 个 `Saturation=0.7` 均正确映射；`Gamma=1.5 / Level=1.25` 组合在 Arnold 与 V-Ray 均正确映射，V-Ray Gamma 派生参数组实际回读符合预期。
+- 两端均保留 1 个非中性 Contrast 的 `not_writable` 提示；V-Ray 另有 36 个 Saturation 的 `unsupported_algorithm` 提示。V-Ray 当前 37 个问题由上述两类组成，与历史上的 37 个 Brightness 越界问题原因不同。剩余提示均属于当前正式配置定义的预期降级。
+
+**CC 原地替换。** 转换保留旧 CC 节点；目标 CC 正确接管上游输入并重定向下游连接；`layeredTexture` 中间节点原位保留、不复制；每个目标实际参与转换的 `outColorR` 分量路径为 1 条，并正确转换，场景中另一条 `outColorR` 路径仅属于被排除材质且保持不变；未增加 CC 补偿节点或辅助节点。共享 CC、串联 CC 和常量输入通过独立合成的真实 Maya 场景验证。
+
+**跨阶段失败状态传递。** 专项验证包含 6 个主用例和 8 个补充用例。Contrast 为中性值时允许 Gamma 正常写入；非中性且不可写的 Contrast、受真实上游节点驱动的 Contrast、读取失败、属性缺失，以及超范围 Saturation，均能正确阻止依赖它们的 Gamma 写入。验证记录了实际写入调用，不仅依据目标属性默认值判断；有效 Gain 及接线保留，源参数失败与目标依赖失败分别报告，且不影响同批次其他材质或候选目标模式。`read_failed` 与 `missing_attribute` 为局部故障注入，其余主用例使用真实 Maya 节点与属性。
+
+本次验证覆盖参数映射、实际属性回读、节点网络、SG 接线和问题上报；未执行实际渲染，不代表最终画面或像素一致。客户场景没有置换连接，不能据此宣称完成实景置换转换验证。历史色卡误差验收标准仍为线性 RGB 逐通道绝对误差 ≤ 0.05；本次结果不重新解释或覆盖 7.3 的历史色卡实验结果。
+
 <a id="cc-results"></a>
 
-### 7.2 三端色卡测试
+### 7.3 三端色卡测试
 
 **验收标准为线性 RGB 绝对误差不超过 0.05（含 0.05）。** 对 24 个 ACEScg ColorChecker 2014 色块分别取中心区域平均 RGB，与 Redshift 2027.1.0 的 updated 模式逐通道比较。下表列出 72 个差值中最大的绝对值，按未舍入的数值判断。这个标准用于颜色映射，不放宽节点接线检查。
 
