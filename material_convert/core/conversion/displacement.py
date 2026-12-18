@@ -3,7 +3,6 @@ import maya.cmds as cmds
 from dataclasses import dataclass, field
 
 from ..logger import get_logger
-from ..scene.node_utils import RENDERER_SHORT
 from .results import TransferOutcome
 
 _SOURCE = "DisplacementConverter"
@@ -93,7 +92,7 @@ class DisplacementConverter:
                           source=_SOURCE)
             return plan
 
-        renderer_short = RENDERER_SHORT.get(target_renderer, target_renderer)
+        renderer_short = self.config.get_renderer_short_name(target_renderer)
         disp_by_source = {}
         converted = 0
         skipped = 0

@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from material_convert.core.config.loader import ConfigLoader, MaterialConfig
@@ -424,6 +426,63 @@ def test_found_alpha_source_is_still_logged(monkeypatch):
     assert enabled[0].nodes == ("tex1",)
     assert not any("no alpha source" in m for m in messages)
     assert not any("Non-critical transfer issue" in m for m in messages)
+
+
+def test_alpha_luminance_policy_follows_registry_configuration(
+        monkeypatch, tmp_path):
+    material_dir = tmp_path / "material"
+    material_dir.mkdir()
+    (material_dir / "common.json").write_text("{}", encoding="utf-8")
+    cc_dir = tmp_path / "colorCorrection"
+    cc_dir.mkdir()
+    (cc_dir / "common.json").write_text(
+        json.dumps({"parameters": {}}), encoding="utf-8")
+    (tmp_path / "bumpNormal.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "renderers.json").write_text(json.dumps({
+        "renderers": {
+            "arnold": {"alpha_is_luminance": False},
+            "redshift": {},
+            "nova": {"alpha_is_luminance": False},
+            "plain": {},
+        },
+    }), encoding="utf-8")
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+    loader = ConfigLoader()
+    conv = AttributeConverter(loader, FakeUtils(), FakeCC(), Logger())
+
+    assert loader.alpha_luminance_enabled("arnold") is False
+    assert loader.alpha_luminance_enabled("redshift") is True
+    assert loader.alpha_luminance_enabled("nova") is False
+    assert loader.alpha_luminance_enabled("plain") is True
+
+    set_calls = []
+    log = Logger()
+    conv.log = log
+    monkeypatch.setattr(attribute_module.cmds, "objExists", lambda plug: True)
+    monkeypatch.setattr(attribute_module.cmds, "listConnections",
+                        lambda *a, **k: ["tex1.outAlpha"])
+    monkeypatch.setattr(attribute_module.cmds, "attributeQuery",
+                        lambda *a, **k: True)
+    monkeypatch.setattr(attribute_module.cmds, "getAttr",
+                        lambda *a, **k: False)
+    monkeypatch.setattr(attribute_module.cmds, "setAttr",
+                        lambda *a, **k: set_calls.append(a))
+
+    for renderer in ("arnold", "nova"):
+        conv._fix_alpha_luminance("mat1", renderer, _AlphaConfig({"a": "shared"}))
+    assert set_calls == []
+    skips = [r for r in log.poll(0) if "Alpha Is Luminance fix skipped" in r.message]
+    assert len(skips) == 2
+    assert all(r.level == LogLevel.DEBUG for r in skips)
+    assert any("arnold" in r.message for r in skips)
+    assert any("nova" in r.message for r in skips)
+
+    for renderer in ("redshift", "plain"):
+        conv._fix_alpha_luminance("mat1", renderer, _AlphaConfig({"a": "shared"}))
+    assert set_calls == [
+        ("tex1.alphaIsLuminance", True),
+        ("tex1.alphaIsLuminance", True),
+    ]
 
 
 def test_already_enabled_alpha_luminance_is_debug_without_issue(monkeypatch):

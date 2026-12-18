@@ -6,6 +6,8 @@ from types import MappingProxyType
 
 from .cc_encoding import (cc_derived_encoding_native_type,
                           cc_encoding_native_type)
+from .renderer_registry import (RENDERER_REGISTRY_FILENAME,
+                                load_renderer_registry)
 from .schema import (default_config_dir, validate_color_correction_files,
                      validate_conversion_rules)
 from ..logger import get_logger
@@ -308,6 +310,8 @@ class ConfigLoader:
         self._material_configs = {}
         self._common_attrs = {}
         self._bump_normal_configs = {}
+        self._renderers = {}
+        self._renderer_registry_valid = False
         self.cc_by_node_type = {}
         self.cc_target_by_renderer = {}
         self._cc_parameters = MappingProxyType({})
@@ -322,13 +326,24 @@ class ConfigLoader:
         self._load_all()
 
     def _load_all(self):
+        self._load_renderer_registry()
         common = self._load_common()
-        self._load_materials(common)
-        self._load_bump_normal()
-        self._load_color_correction()
+        if self._renderer_registry_valid:
+            self._load_materials(common)
+            self._load_bump_normal()
+            self._load_color_correction()
         self._load_builder_naming()
         self._load_color_space()
         self._load_texture_channels()
+
+    def _load_renderer_registry(self):
+        definitions, errors = load_renderer_registry(self._CONFIG_DIR)
+        for field_path, message in errors:
+            location = (f"{RENDERER_REGISTRY_FILENAME}:{field_path}"
+                        if field_path else RENDERER_REGISTRY_FILENAME)
+            self.log.error(f"{location}: {message}", source="ConfigLoader")
+        self._renderers = definitions
+        self._renderer_registry_valid = not errors
 
     def _load_common(self):
         path = os.path.join(self._CONFIG_DIR, "material", "common.json")
@@ -358,6 +373,28 @@ class ConfigLoader:
                 continue
             path = os.path.join(mat_dir, fname)
             raw = self._read_json(path)
+            mat_data = raw.get("material", {}) if isinstance(raw, dict) else {}
+            renderer = mat_data.get("renderer", "") if isinstance(mat_data, dict) else ""
+            if not isinstance(renderer, str) or not renderer.strip():
+                self.log.error(
+                    f"{fname}:material.renderer: missing or empty renderer string",
+                    source="ConfigLoader",
+                )
+                continue
+            definition = self._renderers.get(renderer)
+            if definition is None:
+                self.log.error(
+                    f"{fname}:material.renderer: unknown renderer '{renderer}'",
+                    source="ConfigLoader",
+                )
+                continue
+            if definition.native:
+                self.log.error(
+                    f"{fname}:material.renderer: native renderer group "
+                    f"'{renderer}' cannot be used by a material",
+                    source="ConfigLoader",
+                )
+                continue
             errors = validate_conversion_rules(fname, raw, common)
             if errors:
                 # Keep the validator and other materials available. Loading
@@ -383,8 +420,20 @@ class ConfigLoader:
             "bumpNormal.json", BumpNormalConfig
         )
 
+    def _material_renderers(self):
+        return {config.renderer for config in self._material_configs.values()}
+
+    def _renderer_section_error(self, renderer, material_renderers):
+        definition = self._renderers.get(renderer)
+        if definition is None:
+            return f"unknown renderer '{renderer}'"
+        if not definition.native and renderer not in material_renderers:
+            return f"renderer '{renderer}' has no material config"
+        return ""
+
     def _load_color_correction(self):
-        issues = validate_color_correction_files(self._CONFIG_DIR)
+        issues = validate_color_correction_files(
+            self._CONFIG_DIR, renderer_definitions=self._renderers)
         if issues:
             for issue in issues:
                 self.log.error(issue.as_text(), source="ConfigLoader")
@@ -399,11 +448,25 @@ class ConfigLoader:
 
         by_node_type = {}
         target_by_renderer = {}
+        material_renderers = self._material_renderers()
+        parsed = []
         for filename in sorted(os.listdir(cc_dir)):
             if not filename.endswith(".json") or filename == "common.json":
                 continue
             raw = self._read_json(os.path.join(cc_dir, filename))
             config = self._parse_cc_config(raw, parameters)
+            definition = self._renderers[config.renderer]
+            if not definition.native and config.renderer not in material_renderers:
+                self.log.error(
+                    f"{filename}:renderer: renderer '{config.renderer}' has no material config",
+                    source="ConfigLoader",
+                )
+                self.cc_by_node_type = {}
+                self.cc_target_by_renderer = {}
+                self._cc_parameters = MappingProxyType({})
+                return
+            parsed.append(config)
+        for config in parsed:
             by_node_type[config.node_type] = config
             if config.default_target:
                 target_by_renderer[config.renderer] = config
@@ -519,9 +582,15 @@ class ConfigLoader:
         raw = self._read_json(path)
 
         common_data = raw.get("common", {})
+        material_renderers = self._material_renderers()
         result = {}
         for renderer in raw:
             if renderer == "common":
+                continue
+            error = self._renderer_section_error(renderer, material_renderers)
+            if error:
+                self.log.error(f"{filename}:{renderer}: {error}",
+                               source="ConfigLoader")
                 continue
             renderer_data = dict(raw[renderer])
             for section_name, section_defaults in common_data.items():
@@ -618,6 +687,14 @@ class ConfigLoader:
     def get_renderer_name(self, node_type):
         config = self._material_configs.get(node_type)
         return config.renderer if config else "unknown"
+
+    def get_renderer_short_name(self, renderer):
+        definition = self._renderers.get(renderer)
+        return definition.short_name if definition is not None else renderer
+
+    def alpha_luminance_enabled(self, renderer):
+        definition = self._renderers.get(renderer)
+        return definition.alpha_is_luminance if definition is not None else True
 
     def get_all_cc_types(self):
         return set(self.cc_by_node_type)

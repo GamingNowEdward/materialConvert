@@ -15,12 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .cc_encoding import CC_DERIVED_ENCODING_TYPES, CC_ENCODING_TYPES
-
-VALID_RENDERERS = ("arnold", "redshift", "vray")
-
-#: Renderer-config sections may also describe native Maya nodes (``maya``),
-#: which never have a material JSON of their own.
-VALID_CONFIG_RENDERERS = VALID_RENDERERS + ("maya",)
+from .renderer_registry import (RENDERER_REGISTRY_FILENAME,
+                                load_renderer_registry)
 
 
 @dataclass
@@ -143,10 +139,21 @@ def validate_conversion_rules(filename, raw, common):
     return issues
 
 
-def validate_material_files(config_dir=None, issues=None):
+def _schema_renderer_registry(config_dir, issues):
+    definitions, errors = load_renderer_registry(config_dir)
+    for field_path, message in errors:
+        issues.append(ConfigIssue(RENDERER_REGISTRY_FILENAME, field_path,
+                                  "ERROR", message))
+    return definitions, not errors
+
+
+def validate_material_files(config_dir=None, issues=None, registry=None):
     """Validate every ``config/material/*.json`` file (structure + duplicates)."""
     config_dir = config_dir or default_config_dir()
     issues = issues if issues is not None else []
+    if registry is None:
+        registry = _schema_renderer_registry(config_dir, issues)
+    renderer_definitions, registry_ok = registry
     mat_dir = os.path.join(config_dir, "material")
     if not os.path.isdir(mat_dir):
         issues.append(ConfigIssue("config/material", "", "ERROR",
@@ -175,10 +182,17 @@ def validate_material_files(config_dir=None, issues=None):
             _require_string(filename, "material", material, field, issues)
 
         renderer = material.get("renderer")
-        if isinstance(renderer, str) and renderer and renderer not in VALID_RENDERERS:
-            issues.append(ConfigIssue(filename, "material.renderer", "ERROR",
-                                      f"unknown renderer '{renderer}' "
-                                      f"(expected one of {VALID_RENDERERS})"))
+        if registry_ok and isinstance(renderer, str) and renderer.strip():
+            if renderer not in renderer_definitions:
+                issues.append(ConfigIssue(
+                    filename, "material.renderer", "ERROR",
+                    f"unknown renderer '{renderer}' "
+                    f"(not declared in {RENDERER_REGISTRY_FILENAME})"))
+            elif renderer_definitions[renderer].native:
+                issues.append(ConfigIssue(
+                    filename, "material.renderer", "ERROR",
+                    f"native renderer group '{renderer}' cannot be used "
+                    f"by a material"))
 
         plugin = material.get("plugin", "")
         if plugin is not None and not isinstance(plugin, str):
@@ -275,20 +289,26 @@ CC_ALGORITHMS = {
 }
 
 
-def validate_renderer_files(config_dir=None, issues=None):
+def validate_renderer_files(config_dir=None, issues=None, registry=None):
     config_dir = config_dir or default_config_dir()
     issues = issues if issues is not None else []
-    _validate_bump_normal(os.path.join(config_dir, "bumpNormal.json"), issues)
-    validate_color_correction_files(config_dir, issues)
+    if registry is None:
+        registry = _schema_renderer_registry(config_dir, issues)
+    renderer_definitions, registry_ok = registry
+    _validate_bump_normal(os.path.join(config_dir, "bumpNormal.json"), issues,
+                          renderer_definitions if registry_ok else None)
+    validate_color_correction_files(
+        config_dir, issues,
+        renderer_definitions=renderer_definitions if registry_ok else None)
     return issues
 
 
-def _renderer_entries(raw, filename, issues):
+def _renderer_entries(raw, filename, issues, renderer_definitions):
     for renderer, data in raw.items():
         if renderer == "common":
             continue
-        if renderer not in VALID_CONFIG_RENDERERS:
-            issues.append(ConfigIssue(filename, renderer, "WARN",
+        if renderer_definitions is not None and renderer not in renderer_definitions:
+            issues.append(ConfigIssue(filename, renderer, "ERROR",
                                       f"unknown renderer '{renderer}'"))
         if not isinstance(data, dict):
             issues.append(ConfigIssue(filename, renderer, "ERROR",
@@ -297,7 +317,7 @@ def _renderer_entries(raw, filename, issues):
         yield renderer, data
 
 
-def _validate_bump_normal(path, issues):
+def _validate_bump_normal(path, issues, renderer_definitions=None):
     filename = "bumpNormal.json"
     raw = _load_json(path, issues)
     if raw is None:
@@ -310,7 +330,8 @@ def _validate_bump_normal(path, issues):
     if not isinstance(common, dict):
         issues.append(ConfigIssue(filename, "common", "ERROR", "common must be an object"))
 
-    for renderer, data in _renderer_entries(raw, filename, issues):
+    for renderer, data in _renderer_entries(raw, filename, issues,
+                                             renderer_definitions):
         for section in ("bump", "normal"):
             section_data = data.get(section)
             if section_data is None:
@@ -796,7 +817,8 @@ def _validate_cc_mode(filename, path, mode, param_info, issues):
     }
 
 
-def _validate_cc_node(filename, raw, param_info, issues):
+def _validate_cc_node(filename, raw, param_info, issues,
+                      renderer_definitions=None):
     if not isinstance(raw, dict):
         issues.append(ConfigIssue(filename, "", "ERROR", "top level must be an object"))
         return None
@@ -814,6 +836,13 @@ def _validate_cc_node(filename, raw, param_info, issues):
 
     for field in ("renderer", "plugin", "input", "output"):
         _require_string(filename, "", raw, field, issues)
+    renderer = raw.get("renderer")
+    if (renderer_definitions is not None and isinstance(renderer, str)
+            and renderer.strip() and renderer not in renderer_definitions):
+        issues.append(ConfigIssue(
+            filename, "renderer", "ERROR",
+            f"unknown renderer '{renderer}' "
+            f"(not declared in {RENDERER_REGISTRY_FILENAME})"))
 
     default_target = raw.get("default_target")
     if "default_target" not in raw:
@@ -895,7 +924,8 @@ def _validate_cc_node(filename, raw, param_info, issues):
     }
 
 
-def validate_color_correction_files(config_dir=None, issues=None):
+def validate_color_correction_files(config_dir=None, issues=None,
+                                    renderer_definitions=None):
     config_dir = config_dir or default_config_dir()
     issues = issues if issues is not None else []
     cc_dir = os.path.join(config_dir, "colorCorrection")
@@ -922,7 +952,8 @@ def validate_color_correction_files(config_dir=None, issues=None):
         raw = _load_json(os.path.join(cc_dir, filename), issues)
         if raw is None:
             continue
-        node = _validate_cc_node(filename, raw, param_info, issues)
+        node = _validate_cc_node(filename, raw, param_info, issues,
+                                 renderer_definitions)
         if node is None:
             continue
         nodes.append(node)
@@ -961,10 +992,13 @@ def validate_color_correction_files(config_dir=None, issues=None):
 # Cross references
 # --------------------------------------------------------------------------- #
 
-def validate_cross_references(config_dir=None, issues=None):
+def validate_cross_references(config_dir=None, issues=None, registry=None):
     """Check that configs only reference attributes/roles that actually exist."""
     config_dir = config_dir or default_config_dir()
     issues = issues if issues is not None else []
+    if registry is None:
+        registry = _schema_renderer_registry(config_dir, issues)
+    renderer_definitions, registry_ok = registry
 
     common_raw = _load_json(os.path.join(config_dir, "material", "common.json"), issues)
     common_attrs = set()
@@ -1036,17 +1070,20 @@ def validate_cross_references(config_dir=None, issues=None):
                 material_renderers.add(material["renderer"])
 
     bump_raw = _load_json(os.path.join(config_dir, "bumpNormal.json"), issues)
-    if isinstance(bump_raw, dict):
+    if isinstance(bump_raw, dict) and registry_ok:
         for renderer in bump_raw:
-            if renderer == "common" or renderer == "maya":
+            if renderer == "common":
                 continue
-            if material_renderers and renderer not in material_renderers:
+            definition = renderer_definitions.get(renderer)
+            if definition is None or definition.native:
+                continue
+            if renderer not in material_renderers:
                 issues.append(ConfigIssue(
                     "bumpNormal.json", renderer, "ERROR",
                     f"renderer '{renderer}' has no material config"))
 
     cc_dir = os.path.join(config_dir, "colorCorrection")
-    if os.path.isdir(cc_dir):
+    if os.path.isdir(cc_dir) and registry_ok:
         for filename in sorted(os.listdir(cc_dir)):
             if not filename.endswith(".json") or filename == "common.json":
                 continue
@@ -1054,9 +1091,12 @@ def validate_cross_references(config_dir=None, issues=None):
             if not isinstance(raw, dict):
                 continue
             renderer = raw.get("renderer")
-            if not isinstance(renderer, str) or renderer == "maya":
+            if not isinstance(renderer, str) or not renderer:
                 continue
-            if material_renderers and renderer not in material_renderers:
+            definition = renderer_definitions.get(renderer)
+            if definition is None or definition.native:
+                continue
+            if renderer not in material_renderers:
                 issues.append(ConfigIssue(
                     filename, "renderer", "ERROR",
                     f"renderer '{renderer}' has no material config"))
@@ -1068,8 +1108,9 @@ def run_all(config_dir=None):
     """All offline checks as a list of :class:`ConfigIssue` (errors first)."""
     config_dir = config_dir or default_config_dir()
     issues = []
-    validate_material_files(config_dir, issues)
-    validate_renderer_files(config_dir, issues)
-    validate_cross_references(config_dir, issues)
+    registry = _schema_renderer_registry(config_dir, issues)
+    validate_material_files(config_dir, issues, registry=registry)
+    validate_renderer_files(config_dir, issues, registry=registry)
+    validate_cross_references(config_dir, issues, registry=registry)
     issues.sort(key=lambda issue: (issue.level != "ERROR", issue.filename, issue.field_path))
     return issues

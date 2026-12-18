@@ -48,7 +48,7 @@ class ConfigValidator:
         return f"{self.VALIDATION_PREFIX}{self._counter}"
 
     def _read_raw(self, filename):
-        path = os.path.join(ConfigLoader._CONFIG_DIR, filename)
+        path = os.path.join(self.loader._CONFIG_DIR, filename)
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
 
@@ -159,7 +159,7 @@ class ConfigValidator:
         dangling cross references and invalid ``normal_space`` values with their
         filename and field path.
         """
-        for issue in config_schema.run_all():
+        for issue in config_schema.run_all(self.loader._CONFIG_DIR):
             level = Level.ERROR if issue.level == "ERROR" else Level.WARN
             detail = issue.message
             if issue.field_path:

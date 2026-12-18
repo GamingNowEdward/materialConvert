@@ -6,6 +6,7 @@ import pytest
 
 from material_convert.core.config import schema as config_schema
 from material_convert.core.config.loader import ConfigLoader
+from material_convert.core.config.renderer_registry import load_renderer_registry
 
 
 def _cc_common_payload():
@@ -49,6 +50,17 @@ def _write_cc_file(tmp_path, filename, payload):
     (cc_dir / filename).write_text(json.dumps(payload), encoding="utf-8")
 
 
+def _write_registry(tmp_path, renderers=None, raw=None):
+    payload = raw if raw is not None else {
+        "renderers": renderers if renderers is not None else {"arnold": {}},
+    }
+    (tmp_path / "renderers.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _write_registry_text(tmp_path, text):
+    (tmp_path / "renderers.json").write_text(text, encoding="utf-8")
+
+
 def _base(tmp_path):
     mat = tmp_path / "material"
     mat.mkdir(parents=True, exist_ok=True)
@@ -63,6 +75,7 @@ def _base(tmp_path):
         "color": {"baseColor": "baseColor"},
         "scalar": {"specularRoughness": "roughness"},
     }), encoding="utf-8")
+    _write_registry(tmp_path)
     (tmp_path / "bumpNormal.json").write_text(json.dumps({
         "common": {"normal": {"scale": "scale", "file_source": "outColor"}},
         "arnold": {"normal": {"node_type": "aiNormalMap", "input": "input",
@@ -188,6 +201,223 @@ def test_unknown_renderer_is_an_error(tmp_path):
     issues = config_schema.run_all(str(tmp_path))
 
     assert any("unknown renderer" in issue.message for issue in _errors(issues))
+
+
+def test_renderer_registry_defaults_and_optional_fields(tmp_path):
+    _write_registry(tmp_path, {"minimal": {}, "full": {
+        "short_name": "fu", "alpha_is_luminance": False, "native": True,
+    }})
+
+    definitions, errors = load_renderer_registry(str(tmp_path))
+
+    assert errors == []
+    assert definitions["minimal"].short_name == "minimal"
+    assert definitions["minimal"].alpha_is_luminance is True
+    assert definitions["minimal"].native is False
+    assert definitions["full"].short_name == "fu"
+    assert definitions["full"].alpha_is_luminance is False
+    assert definitions["full"].native is True
+
+
+@pytest.mark.parametrize("raw,field_fragment", [
+    ([], ""),
+    ({}, "renderers"),
+    ({"renderers": []}, "renderers"),
+    ({"renderers": {}}, "renderers"),
+    ({"renderers": {"nova": "bad"}}, "renderers.nova"),
+    ({"renderers": {"common": {}}}, "renderers.common"),
+    ({"renderers": {"nova": {"extra": 1}}}, "renderers.nova.extra"),
+    ({"renderers": {"nova": {"short_name": ""}}}, "renderers.nova.short_name"),
+    ({"renderers": {"nova": {"short_name": 5}}}, "renderers.nova.short_name"),
+    ({"renderers": {"nova": {"alpha_is_luminance": "no"}}},
+     "renderers.nova.alpha_is_luminance"),
+    ({"renderers": {"nova": {"native": 1}}}, "renderers.nova.native"),
+    ({"renderers": {"nova": {}}, "extra": {}}, "extra"),
+])
+def test_renderer_registry_invalid_shapes_are_errors(
+        tmp_path, raw, field_fragment):
+    _write_registry(tmp_path, raw=raw)
+
+    definitions, errors = load_renderer_registry(str(tmp_path))
+
+    assert definitions == {}
+    assert errors
+    if field_fragment:
+        assert any(field_fragment in path for path, _message in errors)
+
+
+@pytest.mark.parametrize("raw_text,field_path,key", [
+    ('{"renderers":{"arnold":{}},"renderers":{"arnold":{}}}',
+     "renderers", "renderers"),
+    ('{"renderers":{"nova":{"short_name":"nv"},"nova":{"short_name":"nv2"}}}',
+     "renderers.nova", "nova"),
+    ('{"renderers":{"nova":{"short_name":"nv","short_name":"nv"}}}',
+     "renderers.nova.short_name", "short_name"),
+    ('{"renderers":{"nova":{"short_name":"nv","short_name":"nv2"}}}',
+     "renderers.nova.short_name", "short_name"),
+    ('{"renderers":{"nova":{"alpha_is_luminance":false,'
+     '"alpha_is_luminance":true}}}',
+     "renderers.nova.alpha_is_luminance", "alpha_is_luminance"),
+    ('{"renderers":{"nova":{"alpha_is_luminance":false,'
+     '"alpha_is_luminance":false}}}',
+     "renderers.nova.alpha_is_luminance", "alpha_is_luminance"),
+    ('{"renderers":{"nova":{"native":true,"native":true}}}',
+     "renderers.nova.native", "native"),
+    ('{"renderers":{"nova":{"native":true,"native":false}}}',
+     "renderers.nova.native", "native"),
+    ('{"renderers":{"nova":{"extra":{"x":1,"x":2}}}}',
+     "renderers.nova.extra.x", "x"),
+])
+def test_renderer_registry_duplicate_json_keys_are_errors(
+        tmp_path, raw_text, field_path, key):
+    _write_registry_text(tmp_path, raw_text)
+
+    definitions, errors = load_renderer_registry(str(tmp_path))
+
+    assert definitions == {}
+    assert any(path == field_path
+               and f"duplicate JSON key '{key}'" in message
+               for path, message in errors), errors
+
+
+def test_duplicate_registry_keys_report_schema_errors_without_cascade(tmp_path):
+    _base(tmp_path)
+    _write_registry_text(
+        tmp_path,
+        '{"renderers":{"arnold":{"short_name":"ai","short_name":"aa"}}}')
+
+    errors = _errors(config_schema.run_all(str(tmp_path)))
+
+    assert any(e.filename == "renderers.json"
+               and e.field_path == "renderers.arnold.short_name"
+               and "duplicate JSON key 'short_name'" in e.message
+               for e in errors)
+    assert not any("unknown renderer" in e.message for e in errors)
+
+
+@pytest.mark.parametrize("mode,expected", [
+    ("missing", "file is missing"),
+    ("malformed", "invalid JSON"),
+])
+def test_broken_registry_does_not_cascade_unknown_renderer_errors(
+        tmp_path, mode, expected):
+    _base(tmp_path)
+    registry = tmp_path / "renderers.json"
+    if mode == "missing":
+        registry.unlink()
+    else:
+        registry.write_text("{broken", encoding="utf-8")
+
+    issues = config_schema.run_all(str(tmp_path))
+    errors = _errors(issues)
+
+    assert any(e.filename == "renderers.json" and expected in e.message
+               for e in errors)
+    assert not any("unknown renderer" in e.message for e in errors)
+
+
+def test_unused_registered_and_native_group_are_allowed(tmp_path):
+    _base(tmp_path)
+    _write_registry(tmp_path, {
+        "arnold": {},
+        "unused": {},
+        "maya": {"native": True},
+    })
+    bump_path = tmp_path / "bumpNormal.json"
+    bump = json.loads(bump_path.read_text(encoding="utf-8"))
+    bump["maya"] = {
+        "normal": {"node_type": "bump2d", "input": "bumpValue",
+                   "output": "outNormal"},
+    }
+    bump_path.write_text(json.dumps(bump), encoding="utf-8")
+
+    assert config_schema.run_all(str(tmp_path)) == []
+
+
+def test_native_renderer_cannot_be_used_as_material_renderer(tmp_path):
+    _base(tmp_path)
+    _write_registry(tmp_path, {"arnold": {}, "maya": {"native": True}})
+    _write_material(tmp_path, "TestMat.json", {
+        "material": {"node_type": "testMat", "uiPanel_display_name": "Test",
+                     "renderer": "maya"},
+    })
+
+    errors = _errors(config_schema.run_all(str(tmp_path)))
+
+    assert any(e.filename == "TestMat.json"
+               and e.field_path == "material.renderer"
+               and "native renderer group" in e.message for e in errors)
+
+
+def test_unknown_renderer_references_in_bump_and_cc_are_errors(tmp_path):
+    _base(tmp_path)
+    bump_path = tmp_path / "bumpNormal.json"
+    bump = json.loads(bump_path.read_text(encoding="utf-8"))
+    bump["ghost"] = {
+        "normal": {"node_type": "bump2d", "input": "bumpValue",
+                   "output": "outNormal"},
+    }
+    bump_path.write_text(json.dumps(bump), encoding="utf-8")
+    _write_cc_file(tmp_path, "GhostCC.json",
+                   _cc_node_payload(node_type="GhostCC", renderer="ghost"))
+
+    errors = _errors(config_schema.run_all(str(tmp_path)))
+
+    assert any(e.filename == "bumpNormal.json" and e.field_path == "ghost"
+               and "unknown renderer" in e.message for e in errors)
+    assert any(e.filename == "GhostCC.json" and e.field_path == "renderer"
+               and "unknown renderer" in e.message for e in errors)
+
+
+def test_registered_non_native_sections_need_a_material_config(tmp_path):
+    _base(tmp_path)
+    _write_registry(tmp_path, {"arnold": {}, "redshift": {}})
+    bump_path = tmp_path / "bumpNormal.json"
+    bump = json.loads(bump_path.read_text(encoding="utf-8"))
+    bump["redshift"] = {
+        "normal": {"node_type": "bump2d", "input": "bumpValue",
+                   "output": "outNormal"},
+    }
+    bump_path.write_text(json.dumps(bump), encoding="utf-8")
+    _write_cc_file(tmp_path, "RedshiftCC.json",
+                   _cc_node_payload(node_type="RedshiftCC", renderer="redshift"))
+
+    errors = _errors(config_schema.run_all(str(tmp_path)))
+
+    assert any(e.filename == "bumpNormal.json" and e.field_path == "redshift"
+               and "has no material config" in e.message for e in errors)
+    assert any(e.filename == "RedshiftCC.json" and e.field_path == "renderer"
+               and "has no material config" in e.message for e in errors)
+
+
+def test_multiple_materials_and_cc_nodes_per_renderer_are_allowed(tmp_path):
+    _base(tmp_path)
+    _write_material(tmp_path, "OtherMat.json", {
+        "material": {"node_type": "otherMat", "uiPanel_display_name": "Other",
+                     "renderer": "arnold"},
+    })
+    _write_cc_file(tmp_path, "aiColorCorrect2.json", _cc_node_payload(
+        node_type="aiColorCorrect2", renderer="arnold", default_target=False))
+
+    assert config_schema.run_all(str(tmp_path)) == []
+
+
+def test_independent_cc_validation_needs_no_material_or_registry(tmp_path):
+    cc_dir = tmp_path / "colorCorrection"
+    cc_dir.mkdir()
+    (cc_dir / "common.json").write_text(
+        json.dumps(_cc_common_payload()), encoding="utf-8")
+    _write_cc_file(tmp_path, "aiColorCorrect.json", _cc_node_payload())
+
+    assert config_schema.validate_color_correction_files(str(tmp_path)) == []
+
+    payload = _cc_node_payload()
+    payload["modes"][0]["params"][0]["encoding"] = "bogus"
+    _write_cc_file(tmp_path, "aiColorCorrect.json", payload)
+    errors = _errors(config_schema.validate_color_correction_files(str(tmp_path)))
+    assert any(e.filename == "aiColorCorrect.json"
+               and e.field_path == "modes[0].params[0].encoding"
+               for e in errors)
 
 
 def test_non_object_section_is_an_error(tmp_path):

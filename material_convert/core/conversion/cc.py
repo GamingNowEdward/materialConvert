@@ -1,7 +1,6 @@
 import maya.cmds as cmds
 
 from ..logger import get_logger
-from ..scene.node_utils import RENDERER_SHORT
 from . import cc_mapping
 from .cc_parameters import (
     CCConfigurationError,
@@ -685,7 +684,9 @@ class CCConverter:
             try:
                 target_plan = cc_mapping.plan_target_params(
                     target_config, source_name, analysis.parameters,
-                    target_renderer=target_renderer)
+                    target_renderer=target_renderer,
+                    unavailable_parameters=analysis.unavailable_parameters,
+                )
             except (CCModeError, CCConfigurationError) as exc:  # noqa: silent-fallback converted to read state / _record_issue
                 self._record_issue(outcome, make_issue(
                     source_name, "mode", "mode_configuration_failed",
@@ -701,7 +702,7 @@ class CCConverter:
             plans.append((entry, target_plan))
 
         staged = []
-        renderer_short = RENDERER_SHORT.get(target_renderer, target_renderer)
+        renderer_short = self.config.get_renderer_short_name(target_renderer)
         for entry, target_plan in plans:
             source_name = entry.get("cc_node", "") or ""
             base_name = ((source_name + "_" + renderer_short)

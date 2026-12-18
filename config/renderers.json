@@ -1,0 +1,17 @@
+{
+  "renderers": {
+    "arnold": {
+      "short_name": "ai"
+    },
+    "redshift": {
+      "short_name": "rs",
+      "alpha_is_luminance": false
+    },
+    "vray": {
+      "short_name": "vray"
+    },
+    "maya": {
+      "native": true
+    }
+  }
+}

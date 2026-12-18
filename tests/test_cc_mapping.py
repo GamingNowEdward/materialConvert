@@ -1,12 +1,14 @@
 """P4 tests for pure decoding, encoding, source evaluation and target planning."""
 
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from material_convert.core.config.loader import (
-    CCCondition, CCMode, CCParamMapping, CCParameterSpec, ConfigLoader,
+    CCAccepts, CCCondition, CCMode, CCParamMapping, CCParameterSpec,
+    ConfigLoader,
 )
 from material_convert.core.conversion import cc_mapping
 from material_convert.core.conversion import cc_parameters as params
@@ -44,6 +46,87 @@ def _switches(**values):
         attr: SwitchReading(attr, state="ok", value=value)
         for attr, value in values.items()
     }
+
+
+def _accepts(value_range=None, values=None, requires=None):
+    req = tuple(
+        (name, tuple(allowed))
+        for name, allowed in (requires or {}).items()
+    )
+    return CCAccepts(
+        range=None if value_range is None else tuple(value_range),
+        values=None if values is None else tuple(values),
+        requires=req,
+    )
+
+
+def _with_accepts(config, parameter, accepts, attribute=None, mode_id=None):
+    modes = []
+    for mode in config.modes:
+        if mode_id is not None and mode.id != mode_id:
+            modes.append(mode)
+            continue
+        params = tuple(
+            replace(mapping, accepts=accepts)
+            if mapping.parameter == parameter
+            and (attribute is None or mapping.attribute == attribute)
+            else mapping
+            for mapping in mode.params
+        )
+        modes.append(replace(mode, params=params))
+    return replace(config, modes=tuple(modes))
+
+
+def _move_parameter_before(config, mode_id, moving, before):
+    modes = []
+    for mode in config.modes:
+        if mode.id != mode_id:
+            modes.append(mode)
+            continue
+        moving_params = [m for m in mode.params if m.parameter == moving]
+        remaining = [m for m in mode.params if m.parameter != moving]
+        index = next(i for i, m in enumerate(remaining)
+                     if m.parameter == before)
+        params = remaining[:index] + moving_params + remaining[index:]
+        modes.append(replace(mode, params=tuple(params)))
+    return replace(config, modes=tuple(modes))
+
+
+def _two_mode_config(config, first_id, first_updates,
+                     second_id, second_updates, target_modes):
+    base = config.get_mode(config.target_modes[0])
+
+    def customize(mode_id, updates):
+        params = list(base.params)
+        for parameter, attribute, accepts in updates:
+            params = [
+                replace(mapping, accepts=accepts)
+                if mapping.parameter == parameter
+                and (attribute is None or mapping.attribute == attribute)
+                else mapping
+                for mapping in params
+            ]
+        return replace(base, id=mode_id, params=tuple(params))
+
+    modes = (customize(first_id, first_updates),
+             customize(second_id, second_updates))
+    return replace(config, modes=modes, target_modes=tuple(target_modes))
+
+
+def _arnold_source_values(**overrides):
+    values = {
+        "multiply": (1.0, 1.0, 1.0), "exposure": 0.0,
+        "add": (0.0, 0.0, 0.0), "gamma": 1.0,
+        "contrastPivot": 0.5, "contrast": 2.0,
+        "saturation": 1.0, "hueShift": 0.0,
+    }
+    values.update(overrides)
+    return values
+
+
+def _evaluate_arnold(config, **values):
+    return cc_mapping.evaluate_source(
+        config, "cc1", {}, _raw_obs(_arnold_source_values(**values)))
 
 
 def _mode_config(loader, node_type, mode_ids):
@@ -706,7 +789,8 @@ def _redshift_updated(**overrides):
 def _plan(target_renderer, analysis):
     return cc_mapping.plan_target_params(
         LOADER.get_cc_target_config(target_renderer), "cc1",
-        analysis.parameters, target_renderer)
+        analysis.parameters, target_renderer,
+        unavailable_parameters=analysis.unavailable_parameters)
 
 
 def _ops_by_attr(plan):
@@ -941,6 +1025,81 @@ def test_redshift_updated_contrast_warns_keeps_other_parameters():
     }
 
 
+@pytest.mark.parametrize("case,contrast_raw,observation_state,expected_source_reason", [
+    ("neutral", 0.5, "ok", None),
+    ("not_writable", 0.2, "ok", "not_writable"),
+    ("read_failed", 0.5, "read_failed", "read_failed"),
+    ("driven", 0.5, "driven", "driven"),
+    ("missing", 0.5, "missing", "missing_attribute"),
+])
+def test_redshift_updated_contrast_failure_blocks_arnold_gamma(
+        case, contrast_raw, observation_state, expected_source_reason):
+    config = LOADER.get_cc_config_by_node_type("RedshiftColorCorrection")
+    values = {
+        "level": 1.25, "gamma": 1.5, "contrast": contrast_raw,
+        "saturation": 1.0, "hue": 0.0,
+    }
+    if observation_state == "ok":
+        observations = _raw_obs(values)
+    else:
+        observations = _raw_obs(values, contrast=RawObservation(
+            "contrast", state=observation_state))
+    analysis = cc_mapping.evaluate_source(
+        config, "cc1", _switches(xsiMode=False, updatedMode=True),
+        observations)
+    assert analysis.parameters["gamma"].value == pytest.approx(1.5)
+    assert analysis.parameters["gain"].value == pytest.approx((1.25,) * 3)
+
+    plan = _plan("arnold", analysis)
+    ops = _ops_by_attr(plan)
+    assert ops["exposure"] == 0.0
+    assert ops["multiply"] == pytest.approx((1.25, 1.25, 1.25))
+
+    if expected_source_reason is None:
+        assert "contrast" not in analysis.unavailable_parameters
+        assert plan.issues == ()
+        assert ops["gamma"] == pytest.approx(1.5)
+    else:
+        assert {"contrast", "contrast_pivot"} <= analysis.unavailable_parameters
+        assert "gamma" not in ops
+        assert any(issue.reason_code == expected_source_reason
+                   for issue in analysis.issues)
+        assert [(issue.parameter, issue.reason_code)
+                for issue in plan.issues] == [
+            ("gamma", "unsupported_combination")]
+        assert all(issue.critical is False for issue in plan.issues)
+
+
+def test_redshift_updated_contrast_temporary_guard_blocks_arnold_gamma():
+    config = LOADER.get_cc_config_by_node_type("RedshiftColorCorrection")
+    updated = config.get_mode("updated")
+    params = tuple(
+        replace(mapping, writable=True,
+                accepts=_accepts(values=(0.9,)))
+        if mapping.parameter == "contrast" else mapping
+        for mapping in updated.params)
+    config = replace(config, modes=tuple(
+        replace(mode, params=params) if mode.id == "updated" else mode
+        for mode in config.modes))
+    analysis = cc_mapping.evaluate_source(
+        config, "cc1", _switches(xsiMode=False, updatedMode=True),
+        _raw_obs({"level": 1.25, "gamma": 1.5, "contrast": 0.2,
+                  "saturation": 1.0, "hue": 0.0}))
+
+    assert "contrast" not in analysis.parameters
+    assert {"contrast", "contrast_pivot"} <= analysis.unavailable_parameters
+    assert any(issue.parameter == "contrast"
+               and issue.reason_code == "out_of_scope"
+               for issue in analysis.issues)
+    plan = _plan("arnold", analysis)
+    ops = _ops_by_attr(plan)
+    assert "gamma" not in ops
+    assert ops == {"exposure": 0.0, "multiply": pytest.approx((1.25,) * 3)}
+    assert [(issue.parameter, issue.reason_code)
+            for issue in plan.issues] == [
+        ("gamma", "unsupported_combination")]
+
+
 def test_redshift_default_mode_does_not_enable_updated_scope():
     config = LOADER.get_cc_config_by_node_type("RedshiftColorCorrection")
     analysis = cc_mapping.evaluate_source(
@@ -1069,3 +1228,733 @@ def test_vray_gamma_combo_rejects_unmeasured_gain_and_offset_combos():
         assert "adv_contrast" not in ops
         assert "adv_base" not in ops
         assert expected_attr in ops
+
+
+@pytest.mark.parametrize("guard,expected_reason", [
+    ("range", "out_of_scope"),
+    ("values", "out_of_scope"),
+    ("requires", "unsupported_combination"),
+])
+def test_source_accepts_rejection_blocks_target_dependency(
+        guard, expected_reason):
+    source_config = LOADER.get_cc_config_by_node_type("aiColorCorrect")
+    if guard == "range":
+        accepts = _accepts(value_range=(0.0, 0.5))
+    elif guard == "values":
+        accepts = _accepts(values=(0.5,))
+    else:
+        accepts = _accepts(requires={"saturation": (0.5,)})
+    source_config = _with_accepts(source_config, "gain", accepts)
+    analysis = _evaluate_arnold(
+        source_config, contrast=1.0, gamma=1.0,
+        multiply=(2.0, 2.0, 2.0), add=(0.2, 0.2, 0.2))
+
+    assert "gain" not in analysis.parameters
+    assert "gain" in analysis.unavailable_parameters
+    assert set(analysis.parameters) == {"offset"}
+    assert any(issue.parameter == "gain"
+               and issue.reason_code == expected_reason
+               for issue in analysis.issues)
+
+    target_config = _with_accepts(
+        LOADER.get_cc_target_config("arnold"), "gamma",
+        _accepts(requires={"gain": (1.0,)}))
+    common = dict(analysis.parameters)
+    common["gamma"] = CommonParameterValue("gamma", 1.5)
+    plan = cc_mapping.plan_target_params(
+        target_config, "cc1", common, "arnold",
+        unavailable_parameters=analysis.unavailable_parameters)
+
+    assert _ops_by_attr(plan) == {"add": pytest.approx((0.2, 0.2, 0.2))}
+    assert set(plan.supported_parameters) == {"offset"}
+    assert [(issue.parameter, issue.reason_code)
+            for issue in plan.issues] == [
+        ("gamma", "unsupported_combination")]
+    assert "'gain'" in plan.issues[0].detail
+    assert "unavailable" in plan.issues[0].detail
+
+
+@pytest.mark.parametrize("dependency,allowed", [
+    ("contrast", (1.0,)),
+    ("contrast_pivot", (0.5,)),
+])
+def test_formal_contrast_failure_blocks_ordinary_target_dependency(
+        dependency, allowed):
+    analysis = _redshift_updated(level=1.25, gamma=1.5, contrast=0.2)
+    assert {"contrast", "contrast_pivot"} <= analysis.unavailable_parameters
+    assert "gamma" in analysis.parameters
+
+    target_config = _with_accepts(
+        LOADER.get_cc_target_config("arnold"), "gamma",
+        _accepts(requires={dependency: allowed}))
+    plan = cc_mapping.plan_target_params(
+        target_config, "cc1", analysis.parameters, "arnold",
+        unavailable_parameters=analysis.unavailable_parameters)
+
+    assert _ops_by_attr(plan) == {
+        "exposure": 0.0, "multiply": pytest.approx((1.25,) * 3)}
+    assert set(plan.supported_parameters) == {"gain"}
+    assert [(issue.parameter, issue.reason_code)
+            for issue in plan.issues] == [
+        ("gamma", "unsupported_combination")]
+    assert f"'{dependency}'" in plan.issues[0].detail
+    assert "unavailable" in plan.issues[0].detail
+
+
+def test_target_contrast_dependency_on_source_failed_ordinary_parameter():
+    source_config = _with_accepts(
+        LOADER.get_cc_config_by_node_type("aiColorCorrect"), "gain",
+        _accepts(values=(0.5,)), attribute="multiply")
+    analysis = _evaluate_arnold(
+        source_config, contrast=2.0, contrastPivot=0.5, gamma=1.0,
+        multiply=(2.0, 2.0, 2.0), add=(0.2, 0.2, 0.2))
+    assert "gain" in analysis.unavailable_parameters
+    assert {"contrast", "contrast_pivot", "offset"} <= set(analysis.parameters)
+
+    target_config = _with_accepts(
+        LOADER.get_cc_target_config("arnold"), "contrast",
+        _accepts(requires={"gain": (1.0,)}))
+    plan = cc_mapping.plan_target_params(
+        target_config, "cc1", analysis.parameters, "arnold",
+        unavailable_parameters=analysis.unavailable_parameters)
+
+    assert _ops_by_attr(plan) == {"add": pytest.approx((0.2, 0.2, 0.2))}
+    assert set(plan.supported_parameters) == {"offset"}
+    assert [(issue.parameter, issue.reason_code)
+            for issue in plan.issues] == [
+        ("contrast", "unsupported_combination")]
+    assert "'gain'" in plan.issues[0].detail
+    assert "unavailable" in plan.issues[0].detail
+
+
+def test_unavailable_dependency_with_neutral_default_stays_available():
+    target_config = _with_accepts(
+        LOADER.get_cc_target_config("arnold"), "gamma",
+        _accepts(requires={"gain": (1.0,)}))
+    common = {"gamma": CommonParameterValue("gamma", 1.5)}
+    plan = cc_mapping.plan_target_params(
+        target_config, "cc1", common, "arnold",
+        unavailable_parameters=["offset"])
+
+    assert plan.issues == ()
+    assert _ops_by_attr(plan) == {"gamma": 1.5}
+    assert set(plan.supported_parameters) == {"gamma"}
+
+
+@pytest.mark.parametrize("parameter", ["gain", "offset"])
+def test_partial_duplicate_failure_keeps_value_but_blocks_dependency(parameter):
+    source_config = LOADER.get_cc_config_by_node_type("aiColorCorrect")
+    if parameter == "gain":
+        observations = _raw_obs(
+            _arnold_source_values(
+                contrast=1.0, gamma=1.0, multiply=(2.0, 2.0, 2.0)),
+            exposure=RawObservation("exposure", state="read_failed"))
+        expected = (2.0, 2.0, 2.0)
+        allowed = 2.0
+    else:
+        mode = source_config.modes[0]
+        offset_mapping = next(
+            mapping for mapping in mode.params
+            if mapping.parameter == "offset")
+        extra = replace(offset_mapping, attribute="extraOffset")
+        source_config = replace(
+            source_config, modes=(replace(
+                mode, params=tuple(mode.params) + (extra,)),))
+        observations = _raw_obs(_arnold_source_values(
+            contrast=1.0, gamma=1.0, add=(0.2, 0.2, 0.2)))
+        expected = (0.2, 0.2, 0.2)
+        allowed = 0.2
+
+    analysis = cc_mapping.evaluate_source(
+        source_config, "cc1", {}, observations)
+    assert analysis.parameters[parameter].value == pytest.approx(expected)
+    assert parameter in analysis.unavailable_parameters
+    assert any(issue.parameter == parameter for issue in analysis.issues)
+
+    target_config = _with_accepts(
+        LOADER.get_cc_target_config("arnold"), "gamma",
+        _accepts(requires={parameter: (allowed,)}))
+    common = {
+        parameter: analysis.parameters[parameter],
+        "gamma": CommonParameterValue("gamma", 1.5),
+    }
+    plan = cc_mapping.plan_target_params(
+        target_config, "cc1", common, "arnold",
+        unavailable_parameters=analysis.unavailable_parameters)
+    ops = _ops_by_attr(plan)
+
+    if parameter == "gain":
+        assert ops == {"exposure": 0.0, "multiply": pytest.approx(expected)}
+    else:
+        assert ops == {"add": pytest.approx(expected)}
+    assert "gamma" not in ops
+    assert set(plan.supported_parameters) == {parameter}
+    assert [(issue.parameter, issue.reason_code)
+            for issue in plan.issues] == [
+        ("gamma", "unsupported_combination")]
+    assert f"'{parameter}'" in plan.issues[0].detail
+    assert "unavailable" in plan.issues[0].detail
+
+
+def test_target_mode_blocks_do_not_leak_between_modes():
+    base = _with_accepts(
+        LOADER.get_cc_target_config("arnold"), "gamma",
+        _accepts(requires={"gain": (2.0,)}))
+    mode = base.get_mode(base.target_modes[0])
+    reject_params = tuple(
+        replace(mapping, accepts=_accepts(values=(0.5,)))
+        if mapping.parameter == "gain" else mapping
+        for mapping in mode.params)
+    config = replace(
+        base,
+        modes=(
+            replace(mode, id="reject_gain", params=reject_params),
+            replace(mode, id="accept_gain"),
+        ),
+        target_modes=("reject_gain", "accept_gain"),
+    )
+    common = {
+        "gain": CommonParameterValue("gain", (2.0, 2.0, 2.0)),
+        "gamma": CommonParameterValue("gamma", 1.5),
+    }
+    source_unavailable = ["offset"]
+
+    plan = cc_mapping.plan_target_params(
+        config, "cc1", common, "arnold",
+        unavailable_parameters=source_unavailable)
+
+    assert source_unavailable == ["offset"]
+    assert plan.mode.id == "accept_gain"
+    assert plan.issues == ()
+    assert _ops_by_attr(plan) == {
+        "exposure": 0.0,
+        "multiply": (2.0, 2.0, 2.0),
+        "gamma": 1.5,
+    }
+
+
+def test_source_unavailable_dependency_changes_target_mode_selection():
+    base = LOADER.get_cc_target_config("arnold")
+    mode = base.get_mode(base.target_modes[0])
+    needs_contrast = replace(
+        mode, id="needs_contrast",
+        params=tuple(
+            replace(mapping,
+                    accepts=_accepts(requires={"contrast": (1.0,)}))
+            if mapping.parameter == "gamma" else mapping
+            for mapping in mode.params),
+    )
+    independent = replace(
+        mode, id="independent",
+        params=tuple(
+            replace(mapping,
+                    accepts=_accepts(requires={"gain": (2.0,)}))
+            if mapping.parameter == "gamma" else mapping
+            for mapping in mode.params),
+    )
+    config = replace(
+        base, modes=(needs_contrast, independent),
+        target_modes=("needs_contrast", "independent"),
+    )
+    common = {
+        "gain": CommonParameterValue("gain", (2.0, 2.0, 2.0)),
+        "gamma": CommonParameterValue("gamma", 1.5),
+    }
+    source_unavailable = frozenset({"contrast"})
+
+    plan = cc_mapping.plan_target_params(
+        config, "cc1", common, "arnold",
+        unavailable_parameters=source_unavailable)
+    only_dependent = replace(
+        config, modes=(needs_contrast,), target_modes=("needs_contrast",))
+    dependent = cc_mapping.plan_target_params(
+        only_dependent, "cc1", common, "arnold",
+        unavailable_parameters=source_unavailable)
+
+    assert plan.mode.id == "independent"
+    assert set(plan.supported_parameters) == {"gain", "gamma"}
+    assert _ops_by_attr(plan) == {
+        "exposure": 0.0, "multiply": pytest.approx((2.0, 2.0, 2.0)),
+        "gamma": 1.5,
+    }
+    assert plan.issues == ()
+    assert set(dependent.supported_parameters) == {"gain"}
+    assert _ops_by_attr(dependent) == {
+        "exposure": 0.0, "multiply": pytest.approx((2.0, 2.0, 2.0))}
+    assert [(issue.parameter, issue.reason_code)
+            for issue in dependent.issues] == [
+        ("gamma", "unsupported_combination")]
+    assert source_unavailable == frozenset({"contrast"})
+
+
+def test_plan_target_params_preserves_source_unavailable_and_is_repeatable():
+    analysis = _redshift_updated(level=1.25, gamma=1.5, contrast=0.2)
+    unavailable = analysis.unavailable_parameters
+    parameters_before = dict(analysis.parameters)
+    assert isinstance(unavailable, frozenset)
+    assert {"contrast", "contrast_pivot"} <= unavailable
+
+    arnold_first = _plan("arnold", analysis)
+    arnold_second = _plan("arnold", analysis)
+    vray = _plan("vray", analysis)
+
+    assert arnold_first.mode.id == arnold_second.mode.id
+    assert arnold_first.operations == arnold_second.operations
+    assert arnold_first.issues == arnold_second.issues
+    assert "gamma" not in _ops_by_attr(arnold_first)
+    assert "adv_brightness" in _ops_by_attr(vray)
+    assert analysis.unavailable_parameters == unavailable
+    assert analysis.parameters == parameters_before
+
+
+# --------------------------------------------------------------------------- #
+# accepts guards for contrast / contrast_pivot
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("accepts,contrast,gain,should_pass,reason", [
+    (_accepts(values=(2.0,)), 2.0, (1.0, 1.0, 1.0), True, "out_of_scope"),
+    (_accepts(values=(2.0,)), 1.5, (1.0, 1.0, 1.0), False, "out_of_scope"),
+    (_accepts(values=(2.0,)), 2.0 + 5e-7, (1.0, 1.0, 1.0), True, "out_of_scope"),
+    (_accepts(values=(2.0,)), 2.0 + 3e-6, (1.0, 1.0, 1.0), False, "out_of_scope"),
+    (_accepts(value_range=(1.5, 2.0)), 1.5 - 5e-7, (1.0, 1.0, 1.0), True, "out_of_scope"),
+    (_accepts(value_range=(1.5, 2.0)), 1.5 - 3e-6, (1.0, 1.0, 1.0), False, "out_of_scope"),
+    (_accepts(requires={"gain": (2.0,)}), 2.0, (2.0, 2.0, 2.0), True, "unsupported_combination"),
+    (_accepts(requires={"gain": (2.0,)}), 2.0, (1.0, 1.0, 1.0), False, "unsupported_combination"),
+])
+def test_source_contrast_accepts_guard(accepts, contrast, gain, should_pass, reason):
+    config = LOADER.get_cc_config_by_node_type("aiColorCorrect")
+    config = _with_accepts(config, "contrast", accepts)
+
+    analysis = _evaluate_arnold(config, contrast=contrast, multiply=gain)
+
+    if should_pass:
+        assert analysis.issues == ()
+        assert analysis.parameters["contrast"].value == pytest.approx(contrast)
+        assert analysis.parameters["contrast_pivot"].value == pytest.approx(0.5)
+    else:
+        assert "contrast" not in analysis.parameters
+        assert "contrast_pivot" not in analysis.parameters
+        assert [(issue.parameter, issue.reason_code)
+                for issue in analysis.issues] == [("contrast", reason)]
+
+
+@pytest.mark.parametrize("accepts,pivot,gain,should_pass,reason", [
+    (_accepts(values=(0.5,)), 0.5, (1.0, 1.0, 1.0), True, "out_of_scope"),
+    (_accepts(values=(0.5,)), 0.4, (1.0, 1.0, 1.0), False, "out_of_scope"),
+    (_accepts(values=(0.5,)), 0.5000005, (1.0, 1.0, 1.0), True, "out_of_scope"),
+    (_accepts(values=(0.5,)), 0.50002, (1.0, 1.0, 1.0), False, "out_of_scope"),
+    (_accepts(value_range=(0.3, 0.5)), 0.5000005, (1.0, 1.0, 1.0), True, "out_of_scope"),
+    (_accepts(value_range=(0.3, 0.5)), 0.500003, (1.0, 1.0, 1.0), False, "out_of_scope"),
+    (_accepts(requires={"gain": (2.0,)}), 0.5, (2.0, 2.0, 2.0), True, "unsupported_combination"),
+    (_accepts(requires={"gain": (2.0,)}), 0.5, (1.0, 1.0, 1.0), False, "unsupported_combination"),
+])
+def test_source_contrast_pivot_accepts_guard(
+        accepts, pivot, gain, should_pass, reason):
+    config = LOADER.get_cc_config_by_node_type("aiColorCorrect")
+    config = _with_accepts(config, "contrast_pivot", accepts)
+
+    analysis = _evaluate_arnold(
+        config, contrastPivot=pivot, multiply=gain)
+
+    if should_pass:
+        assert analysis.issues == ()
+        assert analysis.parameters["contrast"].value == pytest.approx(2.0)
+        assert analysis.parameters["contrast_pivot"].value == pytest.approx(pivot)
+    else:
+        assert "contrast" not in analysis.parameters
+        assert "contrast_pivot" not in analysis.parameters
+        assert [(issue.parameter, issue.reason_code)
+                for issue in analysis.issues] == [("contrast_pivot", reason)]
+
+
+def test_source_neutral_contrast_does_not_check_pivot_accepts():
+    config = LOADER.get_cc_config_by_node_type("aiColorCorrect")
+    config = _with_accepts(
+        config, "contrast_pivot", _accepts(values=(0.9,)))
+
+    analysis = _evaluate_arnold(
+        config, contrast=1.0, contrastPivot=0.5)
+
+    assert analysis.issues == ()
+    assert analysis.parameters == {}
+    assert any(item[0] == "contrast" for item in analysis.omitted_neutral)
+    plan = cc_mapping.plan_target_params(
+        LOADER.get_cc_target_config("arnold"), "cc1",
+        analysis.parameters, "arnold")
+    assert plan.operations == () and plan.issues == ()
+
+
+def test_source_fixed_pivot_does_not_use_dynamic_pivot_guard():
+    config = LOADER.get_cc_config_by_node_type("VRayColorCorrection")
+    values = {"brightness": 0.0, "contrast": 1.5,
+              "saturation": 0.0, "hue_shift": 0.0}
+    switches = _switches(lightness_mode=0, adv_exposure_mode=0)
+
+    accepted = _with_accepts(
+        config, "contrast", _accepts(values=(1.5,)), mode_id="standard")
+    analysis = cc_mapping.evaluate_source(
+        accepted, "cc1", switches, _raw_obs(values))
+    assert analysis.issues == ()
+    assert analysis.parameters["contrast"].value == pytest.approx(1.5)
+    assert analysis.parameters["contrast_pivot"].value == pytest.approx(0.5)
+
+    rejected = _with_accepts(
+        config, "contrast", _accepts(values=(1.0,)), mode_id="standard")
+    analysis = cc_mapping.evaluate_source(
+        rejected, "cc1", switches, _raw_obs(values))
+    assert "contrast" not in analysis.parameters
+    assert "contrast_pivot" not in analysis.parameters
+    assert [(issue.parameter, issue.reason_code)
+            for issue in analysis.issues] == [("contrast", "out_of_scope")]
+
+
+@pytest.mark.parametrize("blocked_parameter", ["contrast", "contrast_pivot"])
+def test_source_guard_failure_blocks_dependent_parameters(blocked_parameter):
+    base = LOADER.get_cc_config_by_node_type("aiColorCorrect")
+    required = {"contrast": (2.0,)} if blocked_parameter == "contrast" \
+        else {"contrast_pivot": (0.5,)}
+    dependency = _with_accepts(
+        base, "gamma", _accepts(requires=required))
+    analysis = _evaluate_arnold(dependency, gamma=1.5)
+    assert analysis.issues == ()
+    assert analysis.parameters["gamma"].value == pytest.approx(1.5)
+
+    if blocked_parameter == "contrast":
+        config = _with_accepts(
+            dependency, "contrast", _accepts(values=(1.0,)))
+    else:
+        config = _with_accepts(
+            dependency, "contrast_pivot", _accepts(values=(0.4,)))
+    analysis = _evaluate_arnold(config, gamma=1.5)
+
+    assert "gamma" not in analysis.parameters
+    assert "contrast" not in analysis.parameters
+    assert "contrast_pivot" not in analysis.parameters
+    assert {(issue.parameter, issue.reason_code)
+            for issue in analysis.issues} == {
+        (blocked_parameter, "out_of_scope"),
+        ("gamma", "unsupported_combination"),
+    }
+
+
+@pytest.mark.parametrize("reorder", [False, True])
+def test_source_guard_dependencies_are_order_independent(reorder):
+    config = LOADER.get_cc_config_by_node_type("aiColorCorrect")
+    config = _with_accepts(
+        config, "gain", _accepts(values=(0.5,)), attribute="multiply")
+    config = _with_accepts(
+        config, "gamma", _accepts(requires={"gain": (2.0,)}))
+    if reorder:
+        config = _move_parameter_before(config, "default", "gamma", "gain")
+
+    analysis = _evaluate_arnold(
+        config, contrast=1.0, gamma=1.5, multiply=(2.0, 2.0, 2.0))
+
+    assert analysis.parameters == {}
+    assert {(issue.parameter, issue.reason_code)
+            for issue in analysis.issues} == {
+        ("gain", "out_of_scope"),
+        ("gamma", "unsupported_combination"),
+    }
+
+
+@pytest.mark.parametrize("bad_state,reason", [
+    ("missing", "missing_attribute"),
+    ("driven", "driven"),
+])
+def test_source_failed_parameter_is_not_treated_as_neutral(bad_state, reason):
+    config = LOADER.get_cc_config_by_node_type("aiColorCorrect")
+    config = _with_accepts(
+        config, "gamma", _accepts(requires={"contrast": (1.0,)}))
+    values = _arnold_source_values(gamma=1.5)
+    observations = _raw_obs(values, contrast=RawObservation(
+        "contrast", state=bad_state))
+
+    analysis = cc_mapping.evaluate_source(
+        config, "cc1", {}, observations)
+
+    assert "contrast" not in analysis.parameters
+    assert "contrast_pivot" not in analysis.parameters
+    assert "gamma" not in analysis.parameters
+    assert {(issue.parameter, issue.reason_code)
+            for issue in analysis.issues} == {
+        ("contrast", reason),
+        ("gamma", "unsupported_combination"),
+    }
+
+
+def test_source_dependency_neutral_is_still_neutral():
+    config = LOADER.get_cc_config_by_node_type("aiColorCorrect")
+    config = _with_accepts(
+        config, "gamma", _accepts(requires={"gain": (1.0,)}))
+    analysis = _evaluate_arnold(config, contrast=1.0, gamma=1.5)
+
+    assert analysis.issues == ()
+    assert analysis.parameters["gamma"].value == pytest.approx(1.5)
+
+
+# Target-side guards ---------------------------------------------------------
+
+@pytest.mark.parametrize("accepts,should_pass,reason", [
+    (_accepts(values=(1.5,)), True, "out_of_scope"),
+    (_accepts(values=(1.0,)), False, "out_of_scope"),
+    (_accepts(value_range=(1.0, 1.6)), True, "out_of_scope"),
+    (_accepts(value_range=(0.0, 1.2)), False, "out_of_scope"),
+    (_accepts(requires={"contrast_pivot": (0.5,)}), True,
+     "unsupported_combination"),
+    (_accepts(requires={"contrast_pivot": (0.6,)}), False,
+     "unsupported_combination"),
+])
+def test_target_contrast_accepts_guard(accepts, should_pass, reason):
+    config = LOADER.get_cc_target_config("arnold")
+    config = _with_accepts(config, "contrast", accepts)
+    common = {
+        "offset": CommonParameterValue("offset", (0.2, 0.2, 0.2)),
+        "contrast": CommonParameterValue("contrast", 1.5, algorithm="linear"),
+        "contrast_pivot": CommonParameterValue("contrast_pivot", 0.5),
+    }
+    plan = cc_mapping.plan_target_params(config, "cc1", common, "arnold")
+    ops = _ops_by_attr(plan)
+
+    if should_pass:
+        assert plan.issues == ()
+        assert ops == {
+            "add": (0.2, 0.2, 0.2),
+            "contrastPivot": 0.5,
+            "contrast": 1.5,
+        }
+    else:
+        assert ops == {"add": (0.2, 0.2, 0.2)}
+        assert [(issue.parameter, issue.reason_code, issue.attempted)
+                for issue in plan.issues] == [
+            ("contrast", reason, 1.5)]
+        assert "contrast" not in plan.supported_parameters
+        assert "contrast_pivot" not in plan.supported_parameters
+
+
+def test_target_contrast_accepts_boundary_tolerance():
+    config = LOADER.get_cc_target_config("arnold")
+    config = _with_accepts(
+        config, "contrast", _accepts(values=(1.5,)))
+    common = {
+        "contrast": CommonParameterValue(
+            "contrast", 1.5000005, algorithm="linear"),
+        "contrast_pivot": CommonParameterValue("contrast_pivot", 0.5),
+    }
+    plan = cc_mapping.plan_target_params(config, "cc1", common, "arnold")
+    assert plan.issues == ()
+    assert _ops_by_attr(plan)["contrast"] == pytest.approx(1.5000005)
+
+
+@pytest.mark.parametrize("accepts,offset,should_pass,reason", [
+    (_accepts(values=(0.5,)), (0.2, 0.2, 0.2), True, "out_of_scope"),
+    (_accepts(values=(0.4,)), (0.2, 0.2, 0.2), False, "out_of_scope"),
+    (_accepts(value_range=(0.4, 0.6)), (0.5, 0.5, 0.5), True, "out_of_scope"),
+    (_accepts(value_range=(0.1, 0.4)), (0.5, 0.5, 0.5), False, "out_of_scope"),
+    (_accepts(requires={"offset": (0.2,)}), (0.2, 0.2, 0.2), True,
+     "unsupported_combination"),
+    (_accepts(requires={"offset": (0.2,)}), (0.3, 0.3, 0.3), False,
+     "unsupported_combination"),
+])
+def test_target_contrast_pivot_accepts_guard(
+        accepts, offset, should_pass, reason):
+    config = LOADER.get_cc_target_config("arnold")
+    config = _with_accepts(config, "contrast_pivot", accepts)
+    common = {
+        "offset": CommonParameterValue("offset", offset),
+        "contrast": CommonParameterValue("contrast", 1.5, algorithm="linear"),
+        "contrast_pivot": CommonParameterValue("contrast_pivot", 0.5),
+    }
+    plan = cc_mapping.plan_target_params(config, "cc1", common, "arnold")
+    ops = _ops_by_attr(plan)
+
+    if should_pass:
+        assert plan.issues == ()
+        assert ops["contrast"] == 1.5
+        assert ops["contrastPivot"] == 0.5
+        assert ops["add"] == pytest.approx(offset)
+    else:
+        assert ops == {"add": pytest.approx(offset)}
+        assert [(issue.parameter, issue.reason_code)
+                for issue in plan.issues] == [
+            ("contrast_pivot", reason)]
+        assert "contrast" not in plan.supported_parameters
+        assert "contrast_pivot" not in plan.supported_parameters
+
+
+@pytest.mark.parametrize("dependency", ["contrast", "contrast_pivot"])
+def test_target_guard_failure_blocks_ordinary_dependency(dependency):
+    config = LOADER.get_cc_target_config("arnold")
+    required = {"contrast": (1.5,)} if dependency == "contrast" \
+        else {"contrast_pivot": (0.5,)}
+    config = _with_accepts(
+        config, "gamma", _accepts(requires=required))
+    if dependency == "contrast":
+        config = _with_accepts(
+            config, "contrast", _accepts(values=(1.0,)))
+    else:
+        config = _with_accepts(
+            config, "contrast_pivot", _accepts(values=(0.4,)))
+    common = {
+        "gamma": CommonParameterValue("gamma", 1.5),
+        "contrast": CommonParameterValue("contrast", 1.5, algorithm="linear"),
+        "contrast_pivot": CommonParameterValue("contrast_pivot", 0.5),
+    }
+    plan = cc_mapping.plan_target_params(config, "cc1", common, "arnold")
+
+    assert plan.operations == ()
+    assert {(issue.parameter, issue.reason_code)
+            for issue in plan.issues} == {
+        (dependency, "out_of_scope"),
+        ("gamma", "unsupported_combination"),
+    }
+
+
+def test_target_contrast_dependency_on_blocked_ordinary_parameter():
+    config = LOADER.get_cc_target_config("arnold")
+    config = _with_accepts(
+        config, "gain", _accepts(values=(0.5,)), attribute="multiply")
+    config = _with_accepts(
+        config, "gain", _accepts(values=(0.5,)), attribute="exposure")
+    config = _with_accepts(
+        config, "contrast", _accepts(requires={"gain": (2.0,)}))
+    common = {
+        "contrast": CommonParameterValue("contrast", 1.5, algorithm="linear"),
+        "contrast_pivot": CommonParameterValue("contrast_pivot", 0.5),
+        "gain": CommonParameterValue("gain", (2.0, 2.0, 2.0)),
+    }
+    plan = cc_mapping.plan_target_params(config, "cc1", common, "arnold")
+
+    assert plan.operations == ()
+    assert {(issue.parameter, issue.reason_code)
+            for issue in plan.issues} == {
+        ("gain", "out_of_scope"),
+        ("contrast", "unsupported_combination"),
+    }
+
+
+@pytest.mark.parametrize("dependency_order", ["normal", "reversed"])
+def test_target_ordinary_dependency_uses_blocked_not_raw_value(dependency_order):
+    config = LOADER.get_cc_target_config("arnold")
+    config = _with_accepts(
+        config, "gamma", _accepts(requires={"contrast": (1.5,)}))
+    config = _with_accepts(
+        config, "contrast", _accepts(values=(1.0,)))
+    items = [
+        ("gamma", CommonParameterValue("gamma", 1.5)),
+        ("contrast", CommonParameterValue("contrast", 1.5, algorithm="linear")),
+        ("contrast_pivot", CommonParameterValue("contrast_pivot", 0.5)),
+    ]
+    if dependency_order == "reversed":
+        items.reverse()
+    plan = cc_mapping.plan_target_params(config, "cc1", dict(items), "arnold")
+
+    assert plan.operations == ()
+    assert {(issue.parameter, issue.reason_code)
+            for issue in plan.issues} == {
+        ("contrast", "out_of_scope"),
+        ("gamma", "unsupported_combination"),
+    }
+
+
+def test_target_fixed_pivot_contrast_accepts_and_no_pivot_write():
+    base = replace(
+        LOADER.get_cc_target_config("vray"), target_modes=("standard",))
+    common = {
+        "contrast": CommonParameterValue("contrast", 1.5, algorithm="linear"),
+        "contrast_pivot": CommonParameterValue("contrast_pivot", 0.5),
+    }
+
+    accepted = _with_accepts(
+        base, "contrast", _accepts(values=(1.5,)), mode_id="standard")
+    plan = cc_mapping.plan_target_params(accepted, "cc1", common, "vray")
+    assert plan.issues == ()
+    assert [(op.parameter, op.mapping.attribute, op.raw)
+            for op in plan.operations] == [("contrast", "contrast", 1.5)]
+
+    rejected = _with_accepts(
+        base, "contrast", _accepts(values=(1.0,)), mode_id="standard")
+    plan = cc_mapping.plan_target_params(rejected, "cc1", common, "vray")
+    assert plan.operations == ()
+    assert [(issue.parameter, issue.reason_code)
+            for issue in plan.issues] == [("contrast", "out_of_scope")]
+
+
+def test_target_missing_mapping_blocks_dependent_parameter():
+    config = replace(
+        LOADER.get_cc_target_config("vray"), target_modes=("standard",))
+    config = _with_accepts(
+        config, "saturation", _accepts(requires={"gamma": (1.5,)}),
+        mode_id="standard")
+    common = {
+        "gamma": CommonParameterValue("gamma", 1.5),
+        "saturation": CommonParameterValue(
+            "saturation", 1.5, algorithm="midpoint_scale"),
+    }
+    plan = cc_mapping.plan_target_params(config, "cc1", common, "vray")
+    assert plan.operations == ()
+    assert {(issue.parameter, issue.reason_code)
+            for issue in plan.issues} == {
+        ("gamma", "not_mapped"),
+        ("saturation", "unsupported_combination"),
+    }
+
+
+def test_target_dependency_neutral_is_still_neutral():
+    config = LOADER.get_cc_target_config("arnold")
+    config = _with_accepts(
+        config, "gamma", _accepts(requires={"gain": (1.0,)}))
+    common = {"gamma": CommonParameterValue("gamma", 1.5)}
+    plan = cc_mapping.plan_target_params(config, "cc1", common, "arnold")
+    assert plan.issues == ()
+    assert _ops_by_attr(plan) == {"gamma": 1.5}
+
+
+def test_target_mode_selection_accounts_for_accepts_guards():
+    base = LOADER.get_cc_target_config("arnold")
+    common = {
+        "offset": CommonParameterValue("offset", (0.2, 0.2, 0.2)),
+        "contrast": CommonParameterValue("contrast", 1.5, algorithm="linear"),
+        "contrast_pivot": CommonParameterValue("contrast_pivot", 0.5),
+    }
+    reject_contrast = ("contrast", None, _accepts(values=(1.0,)))
+    reject_offset = ("offset", None, _accepts(values=(0.5,)))
+
+    # The later mode represents more parameters, so it wins over the earlier
+    # mode even though neither covers every required parameter.
+    config = _two_mode_config(
+        base, "reject_contrast", [reject_contrast],
+        "reject_offset", [reject_offset],
+        ["reject_contrast", "reject_offset"])
+    plan = cc_mapping.plan_target_params(config, "cc1", common, "arnold")
+    assert plan.mode.id == "reject_offset"
+    assert _ops_by_attr(plan) == {
+        "contrastPivot": 0.5,
+        "contrast": 1.5,
+    }
+    assert [(issue.parameter, issue.reason_code)
+            for issue in plan.issues] == [("offset", "out_of_scope")]
+
+    # A full-coverage mode wins over a partial earlier mode.
+    config = _two_mode_config(
+        base, "reject_contrast", [reject_contrast],
+        "full", [], ["reject_contrast", "full"])
+    plan = cc_mapping.plan_target_params(config, "cc1", common, "arnold")
+    assert plan.mode.id == "full"
+    assert plan.issues == ()
+    assert _ops_by_attr(plan) == {
+        "add": (0.2, 0.2, 0.2),
+        "contrastPivot": 0.5,
+        "contrast": 1.5,
+    }
+
+    # Equal coverage keeps the earlier target_modes entry.
+    config = _two_mode_config(
+        base, "first", [reject_contrast],
+        "second", [reject_contrast],
+        ["first", "second"])
+    plan = cc_mapping.plan_target_params(config, "cc1", common, "arnold")
+    assert plan.mode.id == "first"
+    assert _ops_by_attr(plan) == {"add": (0.2, 0.2, 0.2)}
+    assert [(issue.parameter, issue.reason_code)
+            for issue in plan.issues] == [("contrast", "out_of_scope")]

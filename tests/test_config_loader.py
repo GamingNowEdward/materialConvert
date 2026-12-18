@@ -3,7 +3,12 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
+from material_convert.core.config import schema as config_schema
 from material_convert.core.config.loader import ConfigLoader, normalize_keyword
+from material_convert.core.config.validator import ConfigValidator
+from material_convert.core.logger import LogLevel, get_logger, Logger
 
 VALID_RENDERERS = {"arnold", "redshift", "vray"}
 
@@ -333,6 +338,413 @@ def test_display_and_renderer_name():
     assert loader.get_renderer_name("nonexistent") == "unknown"
 
 
+def test_renderer_metadata_from_shipped_registry_and_material_short_name():
+    loader = ConfigLoader()
+    assert loader.get_renderer_short_name("arnold") == "ai"
+    assert loader.get_renderer_short_name("redshift") == "rs"
+    assert loader.get_renderer_short_name("vray") == "vray"
+    assert loader.get_renderer_short_name("maya") == "maya"
+    assert loader.alpha_luminance_enabled("arnold") is True
+    assert loader.alpha_luminance_enabled("redshift") is False
+    assert loader.alpha_luminance_enabled("vray") is True
+    assert loader.alpha_luminance_enabled("maya") is True
+    # Renderer abbreviation and material naming suffix are separate configs.
+    assert loader.get_material_config("aiStandardSurface").short_name == "aiStd"
+
+
+def test_renderer_metadata_defaults_and_custom_short_name(tmp_path, monkeypatch):
+    _write_loader_minimal(tmp_path, {
+        "custom": {"short_name": "cu", "alpha_is_luminance": False},
+        "plain": {},
+        "native_group": {"native": True},
+    })
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+
+    loader = ConfigLoader()
+
+    assert loader.get_renderer_short_name("custom") == "cu"
+    assert loader.get_renderer_short_name("plain") == "plain"
+    assert loader.get_renderer_short_name("native_group") == "native_group"
+    assert loader.alpha_luminance_enabled("custom") is False
+    assert loader.alpha_luminance_enabled("plain") is True
+    assert loader.alpha_luminance_enabled("native_group") is True
+    assert loader.get_all_material_configs() == {}
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("missing", "file is missing"),
+    ("malformed", "invalid JSON"),
+    ("top_level", "top level must be an object"),
+    ("empty", "renderers must be a non-empty object"),
+    ("entry", "renderer entry must be an object"),
+    ("unknown_field", "unknown field 'extra'"),
+    ("field_type", "alpha_is_luminance must be a boolean"),
+])
+def test_broken_registry_logs_error_without_publishing(
+        tmp_path, monkeypatch, case, expected):
+    _write_loader_minimal(tmp_path)
+    _write_material_file(tmp_path, "ValidMat.json", "ValidMat", "arnold")
+    registry = tmp_path / "renderers.json"
+    raw_by_case = {
+        "top_level": [],
+        "empty": {"renderers": {}},
+        "entry": {"renderers": {"arnold": "bad"}},
+        "unknown_field": {"renderers": {"arnold": {"extra": 1}}},
+        "field_type": {"renderers": {"arnold": {"alpha_is_luminance": "yes"}}},
+    }
+    if case == "missing":
+        registry.unlink()
+    elif case == "malformed":
+        registry.write_text("{broken", encoding="utf-8")
+    else:
+        registry.write_text(json.dumps(raw_by_case[case]), encoding="utf-8")
+
+    logger = get_logger()
+    logger.poll(0)
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+    loader = ConfigLoader()
+
+    assert loader.get_all_material_configs() == {}
+    assert loader.get_bump_normal_config("arnold") is None
+    assert loader.get_cc_target_config("arnold") is None
+    errors = [r.message for r in logger.poll(0) if r.level == "ERROR"]
+    assert any("renderers.json" in message and expected in message
+               for message in errors)
+    assert not any("unknown renderer" in message for message in errors)
+
+
+@pytest.mark.parametrize("raw_text,expected_location", [
+    ('{"renderers":{"arnold":{}},"renderers":{"arnold":{}}}',
+     "renderers.json:renderers: duplicate JSON key 'renderers'"),
+    ('{"renderers":{"arnold":{},"arnold":{}}}',
+     "renderers.json:renderers.arnold: duplicate JSON key 'arnold'"),
+    ('{"renderers":{"arnold":{"short_name":"ai","short_name":"ai"}}}',
+     "renderers.json:renderers.arnold.short_name: duplicate JSON key 'short_name'"),
+    ('{"renderers":{"arnold":{"alpha_is_luminance":false,'
+     '"alpha_is_luminance":true}}}',
+     "renderers.json:renderers.arnold.alpha_is_luminance: "
+     "duplicate JSON key 'alpha_is_luminance'"),
+])
+def test_duplicate_registry_keys_log_error_without_publishing(
+        tmp_path, monkeypatch, raw_text, expected_location):
+    _write_loader_minimal(tmp_path, {"arnold": {}})
+    _write_material_file(tmp_path, "ValidMat.json", "ValidMat", "arnold")
+    (tmp_path / "texture_channels.json").write_text(json.dumps({
+        "channels": {"BaseColor": {
+            "aliases": ["basecolor"], "common_attr": "baseColor",
+            "type": "color",
+        }},
+    }), encoding="utf-8")
+    (tmp_path / "renderers.json").write_text(raw_text, encoding="utf-8")
+
+    logger = get_logger()
+    logger.poll(0)
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+    loader = ConfigLoader()
+
+    assert loader.get_all_material_configs() == {}
+    assert loader.get_bump_normal_config("arnold") is None
+    assert loader.get_cc_target_config("arnold") is None
+    assert loader.get_texture_channels()["BaseColor"]["aliases"] == ["basecolor"]
+    errors = [r.message for r in logger.poll(0) if r.level == "ERROR"]
+    assert any(expected_location in message for message in errors), errors
+    assert not any("unknown renderer" in message for message in errors)
+
+
+def test_loader_withholds_materials_with_invalid_renderers(
+        tmp_path, monkeypatch):
+    _write_loader_minimal(tmp_path, {
+        "good": {}, "maya": {"native": True},
+    })
+    _write_material_file(tmp_path, "GoodMat.json", "GoodMat", "good")
+    _write_material_file(tmp_path, "BadUnknown.json", "BadUnknown", "unreal")
+    _write_material_file(tmp_path, "BadNative.json", "BadNative", "maya")
+
+    logger = get_logger()
+    logger.poll(0)
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+    loader = ConfigLoader()
+
+    assert set(loader.get_all_material_configs()) == {"GoodMat"}
+    errors = [r.message for r in logger.poll(0) if r.level == "ERROR"]
+    assert any("BadUnknown.json:material.renderer" in m
+               and "unknown renderer 'unreal'" in m for m in errors)
+    assert any("BadNative.json:material.renderer" in m
+               and "native renderer group 'maya'" in m for m in errors)
+
+
+def test_loader_withholds_invalid_bump_sections(tmp_path, monkeypatch):
+    _write_loader_minimal(tmp_path, {"good": {}, "other": {}})
+    _write_material_file(tmp_path, "GoodMat.json", "GoodMat", "good")
+    section = {"bump": {"node_type": "TestBump", "input": "input",
+                        "output": "out"}}
+    (tmp_path / "bumpNormal.json").write_text(json.dumps({
+        "common": {},
+        "good": section,
+        "ghost": section,
+        "other": section,
+    }), encoding="utf-8")
+
+    logger = get_logger()
+    logger.poll(0)
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+    loader = ConfigLoader()
+
+    assert loader.get_bump_normal_config("good") is not None
+    assert loader.get_bump_normal_config("ghost") is None
+    assert loader.get_bump_normal_config("other") is None
+    errors = [r.message for r in logger.poll(0) if r.level == "ERROR"]
+    assert any("bumpNormal.json:ghost: unknown renderer 'ghost'" in m
+               for m in errors)
+    assert any("bumpNormal.json:other: renderer 'other' has no material config"
+               in m for m in errors)
+
+
+def test_loader_rejects_cc_dir_with_unknown_renderer_atomically(
+        tmp_path, monkeypatch):
+    _write_loader_minimal(tmp_path, {"good": {}})
+    _write_material_file(tmp_path, "GoodMat.json", "GoodMat", "good")
+    _write_cc_config_dir(tmp_path, nodes=[
+        ("GoodCC.json", _cc_node_payload("GoodCC", "good")),
+        ("GhostCC.json", _cc_node_payload("GhostCC", "ghost")),
+    ])
+
+    logger = get_logger()
+    logger.poll(0)
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+    loader = ConfigLoader()
+
+    assert loader.cc_by_node_type == {}
+    assert loader.cc_target_by_renderer == {}
+    errors = [r.message for r in logger.poll(0) if r.level == "ERROR"]
+    assert any("GhostCC.json:renderer: unknown renderer 'ghost'" in m
+               for m in errors)
+
+
+def test_loader_rejects_cc_without_material_config_atomically(
+        tmp_path, monkeypatch):
+    _write_loader_minimal(tmp_path, {"good": {}, "other": {}})
+    _write_material_file(tmp_path, "GoodMat.json", "GoodMat", "good")
+    _write_cc_config_dir(tmp_path, nodes=[
+        ("GoodCC.json", _cc_node_payload("GoodCC", "good")),
+        ("OtherCC.json", _cc_node_payload("OtherCC", "other")),
+    ])
+
+    logger = get_logger()
+    logger.poll(0)
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
+    loader = ConfigLoader()
+
+    assert loader.cc_by_node_type == {}
+    assert loader.cc_target_by_renderer == {}
+    errors = [r.message for r in logger.poll(0) if r.level == "ERROR"]
+    assert any("OtherCC.json:renderer: renderer 'other' has no material config"
+               in m for m in errors)
+
+
+def _write_nova_config(config_dir):
+    config_dir.mkdir()
+    material_dir = config_dir / "material"
+    material_dir.mkdir()
+    (config_dir / "renderers.json").write_text(json.dumps({
+        "renderers": {"nova": {
+            "short_name": "nv", "alpha_is_luminance": False,
+        }},
+    }), encoding="utf-8")
+    (material_dir / "common.json").write_text(json.dumps({
+        "base": {"baseColor": "baseColor"},
+    }), encoding="utf-8")
+    (material_dir / "NovaMaterial.json").write_text(json.dumps({
+        "material": {
+            "node_type": "NovaMaterial",
+            "plugin": "novaRender",
+            "uiPanel_display_name": "Nova Material",
+            "renderer": "nova",
+        },
+        "base": {"baseColor": "baseColor"},
+    }), encoding="utf-8")
+    (config_dir / "bumpNormal.json").write_text(json.dumps({
+        "common": {},
+        "nova": {
+            "bump": {"node_type": "NovaBump", "input": "bumpValue",
+                     "output": "outValue"},
+            "normal": {"node_type": "NovaNormalMap", "input": "input",
+                       "output": "outValue"},
+        },
+    }), encoding="utf-8")
+    cc_dir = config_dir / "colorCorrection"
+    cc_dir.mkdir()
+    (cc_dir / "common.json").write_text(json.dumps({
+        "parameters": {
+            "gain": {"type": "rgb", "neutral": [1.0, 1.0, 1.0],
+                     "combine": "multiply"},
+        },
+    }), encoding="utf-8")
+    (cc_dir / "NovaColorCorrection.json").write_text(json.dumps({
+        "node_type": "NovaColorCorrection",
+        "renderer": "nova",
+        "plugin": "novaRender",
+        "default_target": True,
+        "input": "input",
+        "output": "outColor",
+        "target_modes": ["default"],
+        "modes": [{
+            "id": "default",
+            "when": [],
+            "params": [{
+                "parameter": "gain", "attribute": "gain",
+                "encoding": "identity_rgb",
+            }],
+        }],
+    }), encoding="utf-8")
+    (config_dir / "texture_channels.json").write_text(json.dumps({
+        "extensions": [".png"],
+        "channels": {"BaseColor": {
+            "aliases": ["basecolor"], "common_attr": "baseColor",
+            "type": "color",
+        }},
+    }), encoding="utf-8")
+    (config_dir / "builder_naming.json").write_text(json.dumps({
+        "layered_colors": [[1, 1, 1]],
+        "layered_blend_modes": [0],
+    }), encoding="utf-8")
+    return config_dir
+
+
+def test_virtual_new_renderer_needs_only_json_configuration(
+        tmp_path, monkeypatch):
+    config_dir = _write_nova_config(tmp_path / "config")
+
+    assert config_schema.run_all(str(config_dir)) == []
+
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(config_dir))
+    loader = ConfigLoader()
+
+    material = loader.get_material_config("NovaMaterial")
+    assert material is not None
+    assert material.renderer == "nova"
+    assert loader.get_all_material_configs()["NovaMaterial"] is material
+    assert loader.get_display_name("NovaMaterial") == "Nova Material"
+    assert loader.get_renderer_short_name("nova") == "nv"
+    assert loader.alpha_luminance_enabled("nova") is False
+    assert loader.get_bump_normal_config("nova").bump.node_type == "NovaBump"
+    assert loader.get_cc_target_config("nova").node_type == "NovaColorCorrection"
+
+    class MissingPluginCmds:
+        def pluginInfo(self, plugin, query=True, loaded=True):
+            return False
+
+        def loadPlugin(self, plugin):
+            raise RuntimeError("plugin missing")
+
+    validator = ConfigValidator(
+        loader=loader, cmds_module=MissingPluginCmds(), logger=Logger())
+    _results, summary = validator.validate_all()
+    assert summary["error"] == 0
+    assert summary["warn"] == 0
+    assert summary["skip"] >= 1
+
+    registry_path = config_dir / "renderers.json"
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    del registry["renderers"]["nova"]["short_name"]
+    registry_path.write_text(json.dumps(registry), encoding="utf-8")
+    fallback_loader = ConfigLoader()
+    assert fallback_loader.get_renderer_short_name("nova") == "nova"
+    assert fallback_loader.alpha_luminance_enabled("nova") is False
+
+    material_path = config_dir / "material" / "NovaMaterial.json"
+    payload = json.loads(material_path.read_text(encoding="utf-8"))
+    payload["material"]["renderer"] = "novaa"
+    material_path.write_text(json.dumps(payload), encoding="utf-8")
+    errors = [issue for issue in config_schema.run_all(str(config_dir))
+              if issue.level == "ERROR"]
+    assert any(issue.filename == "NovaMaterial.json"
+               and issue.field_path == "material.renderer"
+               and "unknown renderer 'novaa'" in issue.message
+               for issue in errors)
+
+
+def test_virtual_validator_uses_same_config_directory(tmp_path, monkeypatch):
+    config_dir = _write_nova_config(tmp_path / "config")
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(config_dir))
+    loader = ConfigLoader()
+    loader._CONFIG_DIR = str(config_dir)
+    decoy = tmp_path / "decoy-config"
+    monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(decoy))
+    monkeypatch.setattr(config_schema, "default_config_dir", lambda: str(decoy))
+
+    class LoadedPluginCmds:
+        def pluginInfo(self, plugin, query=True, loaded=True):
+            return True
+
+        def loadPlugin(self, plugin):
+            raise AssertionError("loaded plugin should not need loading")
+
+        def shadingNode(self, node_type, **kwargs):
+            return f"tmp_{node_type}"
+
+        def attributeQuery(self, attr, node=None, exists=False,
+                           attributeType=False, **kwargs):
+            if exists:
+                return True
+            if attributeType:
+                return "float3" if attr == "gain" else "float"
+            return True
+
+        def objExists(self, node):
+            return True
+
+        def delete(self, node):
+            return None
+
+    validator = ConfigValidator(
+        loader=loader, cmds_module=LoadedPluginCmds(), logger=Logger())
+    results, summary = validator.validate_all()
+    assert summary["error"] == 0
+    assert summary["warn"] == 0
+    assert any(r.scope == "bumpNormal/nova.bump"
+               and r.level == LogLevel.OK
+               and "input -> 'bumpValue'" in r.detail
+               for r in results), results
+    assert validator._read_raw("bumpNormal.json")["nova"]["bump"]["node_type"] == "NovaBump"
+
+    (config_dir / "material" / "BrokenMaterial.json").write_text(json.dumps({
+        "material": {
+            "node_type": "BrokenMaterial",
+            "renderer": "nova",
+        },
+    }), encoding="utf-8")
+    results_broken, summary_broken = validator.validate_all()
+    errors = [r for r in results_broken if r.level == LogLevel.ERROR]
+    assert summary_broken["error"] >= 1
+    assert any(r.scope == "config/BrokenMaterial.json"
+               and "material.uiPanel_display_name" in r.detail
+               for r in errors), errors
+
+
+def test_registered_unused_nova_alone_is_valid(tmp_path):
+    config_dir = tmp_path / "unused"
+    material_dir = config_dir / "material"
+    material_dir.mkdir(parents=True)
+    (config_dir / "renderers.json").write_text(json.dumps({
+        "renderers": {"nova": {}},
+    }), encoding="utf-8")
+    (material_dir / "common.json").write_text("{}", encoding="utf-8")
+    (config_dir / "bumpNormal.json").write_text(
+        json.dumps({"common": {}}), encoding="utf-8")
+    cc_dir = config_dir / "colorCorrection"
+    cc_dir.mkdir()
+    (cc_dir / "common.json").write_text(
+        json.dumps({"parameters": {}}), encoding="utf-8")
+    (config_dir / "texture_channels.json").write_text(
+        json.dumps({"channels": {}}), encoding="utf-8")
+    (config_dir / "builder_naming.json").write_text(json.dumps({
+        "layered_colors": [], "layered_blend_modes": [],
+    }), encoding="utf-8")
+
+    assert config_schema.run_all(str(config_dir)) == []
+
+
 def test_builder_naming():
     loader = ConfigLoader()
     naming = loader.get_builder_naming()
@@ -342,10 +754,49 @@ def test_builder_naming():
     assert len(naming["layered_colors"]) == len(naming["layered_blend_modes"])
 
 
-def _write_temp_config(tmp_path):
+def _write_loader_temp_config(tmp_path, renderers=None):
+    (tmp_path / "renderers.json").write_text(json.dumps({
+        "renderers": renderers if renderers is not None else {"mytest": {}},
+    }), encoding="utf-8")
+
+
+def _write_loader_minimal(tmp_path, renderers=None):
     material_dir = tmp_path / "material"
     material_dir.mkdir()
     (material_dir / "common.json").write_text(json.dumps({}), encoding="utf-8")
+    cc_dir = tmp_path / "colorCorrection"
+    cc_dir.mkdir()
+    (cc_dir / "common.json").write_text(
+        json.dumps({"parameters": {}}), encoding="utf-8")
+    (tmp_path / "bumpNormal.json").write_text("{}", encoding="utf-8")
+    _write_loader_temp_config(tmp_path, renderers)
+
+
+def _write_material_file(tmp_path, filename, node_type, renderer):
+    (tmp_path / "material" / filename).write_text(json.dumps({
+        "material": {
+            "node_type": node_type,
+            "uiPanel_display_name": node_type,
+            "renderer": renderer,
+        },
+        "base": {"baseColor": "baseColor"},
+    }), encoding="utf-8")
+    return node_type
+
+
+def _write_temp_config(tmp_path):
+    _write_loader_temp_config(tmp_path)
+    material_dir = tmp_path / "material"
+    material_dir.mkdir()
+    (material_dir / "common.json").write_text(json.dumps({}), encoding="utf-8")
+    (material_dir / "TestMat.json").write_text(json.dumps({
+        "material": {
+            "node_type": "TestMat",
+            "uiPanel_display_name": "Test",
+            "renderer": "mytest",
+        },
+        "base": {"baseColor": "baseColor"},
+    }), encoding="utf-8")
     bn = {
         "common": {
             "bump": {"scale": "scale",
@@ -452,6 +903,14 @@ def test_cc_config_invalid_writable_rejected(tmp_path, monkeypatch):
 
 def test_cc_dual_index_same_renderer_and_non_default_source(tmp_path, monkeypatch):
     _write_temp_config(tmp_path)
+    _write_loader_temp_config(tmp_path, {"mytest": {}, "shared": {}})
+    (tmp_path / "material" / "SharedMat.json").write_text(json.dumps({
+        "material": {
+            "node_type": "SharedMat",
+            "uiPanel_display_name": "Shared",
+            "renderer": "shared",
+        },
+    }), encoding="utf-8")
     _write_cc_config_dir(tmp_path, nodes=[
         ("ZZDefault.json", _cc_node_payload("ZZDefault", "shared", True)),
         ("AACustom.json", _cc_node_payload("AACustom", "shared", False)),
@@ -527,7 +986,7 @@ def test_material_config_section_prerequisites(tmp_path, monkeypatch):
         "material": {
             "node_type": "TestMat",
             "uiPanel_display_name": "Test",
-            "renderer": "arnold",
+            "renderer": "mytest",
             "prerequisites": {"a": {"attribute": "attrA", "value": 1}},
         },
         "base": {
@@ -552,14 +1011,14 @@ def test_material_config_section_prerequisites(tmp_path, monkeypatch):
 def test_material_config_defaults(tmp_path, monkeypatch):
     material_dir = _write_temp_config(tmp_path)
     (material_dir / "Bare.json").write_text(json.dumps({
-        "material": {},
+        "material": {"renderer": "mytest"},
         "base": {"baseColor": ""},
     }), encoding="utf-8")
     monkeypatch.setattr(ConfigLoader, "_CONFIG_DIR", str(tmp_path))
     loader = ConfigLoader()
     cfg = loader.get_material_config("")
     assert cfg.node_type == ""
-    assert cfg.renderer == "unknown"
+    assert cfg.renderer == "mytest"
     assert cfg.uiPanel_display_name == ""
     assert cfg.get_maya_attr("baseColor") == ""
 
@@ -590,9 +1049,17 @@ def test_bn_extra_nodes_redshift_normal():
 
 
 def _write_extra_bn_config(tmp_path, extra_nodes, normal_file_source="outAlpha"):
+    _write_loader_temp_config(tmp_path)
     material_dir = tmp_path / "material"
     material_dir.mkdir()
     (material_dir / "common.json").write_text(json.dumps({}), encoding="utf-8")
+    (material_dir / "TestMat.json").write_text(json.dumps({
+        "material": {
+            "node_type": "TestMat",
+            "uiPanel_display_name": "Test",
+            "renderer": "mytest",
+        },
+    }), encoding="utf-8")
     bn = {
         "common": {
             "bump": {"scale": "scale", "file_source": "outAlpha", "default_scale": 0.1},

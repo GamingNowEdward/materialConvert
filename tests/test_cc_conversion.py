@@ -1,11 +1,12 @@
 """Regression tests for CC mode application, writes/readback, failures and dedup."""
 
 from collections import defaultdict, deque
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from material_convert.core.config.loader import ConfigLoader
+from material_convert.core.config.loader import CCAccepts, ConfigLoader
 from material_convert.core.conversion import cc as cc_module
 from material_convert.core.conversion import cc_mapping
 from material_convert.core.conversion.cc import CCConverter
@@ -417,6 +418,18 @@ def test_cc_input_read_failure_is_critical_and_not_cached(monkeypatch):
     assert not converter._converted
 
 
+def test_cc_target_node_name_uses_configured_renderer_short_name(monkeypatch):
+    converter, utils, _logger = _make(monkeypatch)
+    monkeypatch.setattr(converter.config, "get_renderer_short_name",
+                        lambda renderer: "zz")
+    entry = _cache_redshift(converter, utils)
+
+    outcome = converter.transfer(entry, "mat.baseColor", "arnold")
+
+    assert outcome
+    assert utils.created == ["cc1_zz"]
+
+
 def test_cc_constant_input_write_failure_is_critical_and_not_reused(monkeypatch):
     converter, utils, _logger = _make(monkeypatch)
     utils.populate_redshift()
@@ -692,12 +705,15 @@ def test_redshift_updated_unsupported_values_are_warn_and_keep_wiring(monkeypatc
     assert outcome
     assert any("saturation" in issue and "out_of_scope" in issue
                for issue in outcome.issues)
+    # Saturation was explicitly rejected on the source, so Arnold's Gamma
+    # (which requires saturation 1.0) must not fall back to the neutral value.
+    assert any("gamma" in issue and "unsupported_combination" in issue
+               for issue in outcome.issues)
     writes = [(attr, value) for node, attr, value in utils.write_log
               if node == "newCC"]
     assert writes == [
         ("exposure", 0.0),
         ("multiply", (2.0, 2.0, 2.0)),
-        ("gamma", 1.5),
     ]
     assert ("newCC.outColor", "mat.baseColor") in utils.smart_connects
 
@@ -883,8 +899,10 @@ def test_derived_recovery_without_plain_mapping_is_critical(monkeypatch):
     converter, utils, _logger = _make(monkeypatch)
     entry = _cache_redshift(converter, utils, level=1.25, gamma=1.5)
     target_config = LOADER.get_cc_target_config("vray")
+    source_analysis = entry["source_analysis"]
     plan = cc_mapping.plan_target_params(
-        target_config, "cc1", entry["source_analysis"].parameters, "vray")
+        target_config, "cc1", source_analysis.parameters, "vray",
+        unavailable_parameters=source_analysis.unavailable_parameters)
     mode_without_plain = SimpleNamespace(
         params=tuple(
             mapping for mapping in plan.mode.params
@@ -908,3 +926,163 @@ def test_derived_recovery_without_plain_mapping_is_critical(monkeypatch):
     assert any("recovery_failed" in item
                and "no plain representable 'gain'" in item
                for item in outcome.critical)
+
+
+def _with_guard_values(config, parameter, values):
+    accepts = CCAccepts(values=tuple(values))
+    return replace(config, modes=tuple(
+        replace(mode, params=tuple(
+            replace(mapping, accepts=accepts)
+            if mapping.parameter == parameter else mapping
+            for mapping in mode.params
+        ))
+        for mode in config.modes
+    ))
+
+
+@pytest.mark.parametrize("parameter,values", [
+    ("contrast", (1.0,)),
+    ("contrast_pivot", (0.4,)),
+])
+def test_source_guard_failure_is_warn_issue_and_deduped(
+        monkeypatch, parameter, values):
+    converter, utils, logger = _make(monkeypatch)
+    utils.populate_neutral_arnold()
+    utils.set_value("cc1", "contrast", 1.5)
+    utils.set_value("cc1", "contrastPivot", 0.5)
+    source_config = _with_guard_values(_ARNOLD_CC, parameter, values)
+    cache = {}
+    converter._cache(cache, "baseColor", "cc1", source_config,
+                     {"plug": "cc1.outColor"})
+    converter._cache(cache, "specularColor", "cc1", source_config,
+                     {"plug": "cc1.outColor"})
+
+    first = converter.transfer(cache["baseColor"], "mat.baseColor", "vray")
+    second = converter.transfer(cache["specularColor"],
+                                "mat.specularColor", "vray")
+
+    assert first.ok and second.ok
+    assert first.critical == [] and second.critical == []
+    assert len(first.issues) == 1
+    assert f"parameter '{parameter}' reason=out_of_scope" in first.issues[0]
+    assert any(record.level == LogLevel.WARN
+               and f"parameter '{parameter}' reason=out_of_scope"
+               in record.message
+               for record in logger.poll(0))
+    assert second.issues == []
+    assert ("newCC.outColor", "mat.baseColor") in utils.smart_connects
+    assert ("newCC.outColor", "mat.specularColor") in utils.smart_connects
+    assert not any(attr in ("contrast", "contrastPivot", "adv_contrast")
+                   for _node, attr, _value in utils.write_log)
+
+
+@pytest.mark.parametrize("case,source_reason", [
+    ("neutral", None),
+    ("not_writable", "not_writable"),
+    ("read_failed", "read_failed"),
+    ("driven", "driven"),
+    ("missing", "missing_attribute"),
+])
+def test_converter_redshift_contrast_failure_blocks_arnold_gamma_end_to_end(
+        monkeypatch, case, source_reason):
+    converter, utils, logger = _make(monkeypatch)
+    utils.populate_redshift(level=1.25, gamma=1.5)
+    if case == "not_writable":
+        utils.set_value("cc1", "contrast", 0.2)
+    elif case == "read_failed":
+        utils.read_errors[("cc1", "contrast")] = RuntimeError("contrast locked")
+    elif case == "driven":
+        utils.driven.add(("cc1", "contrast"))
+    elif case == "missing":
+        utils.values.pop(("cc1", "contrast"), None)
+    cache = {}
+    converter._cache(cache, "baseColor", "cc1", _REDSHIFT_CC,
+                     {"plug": "cc1.outColor"})
+    entry = cache["baseColor"]
+    analysis = entry["source_analysis"]
+
+    assert analysis.parameters["gamma"].value == pytest.approx(1.5)
+    assert analysis.parameters["gain"].value == pytest.approx((1.25,) * 3)
+    if source_reason is None:
+        assert "contrast" not in analysis.unavailable_parameters
+    else:
+        assert "contrast" in analysis.unavailable_parameters
+
+    outcome = converter.transfer(entry, "mat.baseColor", "arnold")
+
+    assert outcome
+    assert outcome.critical == []
+    writes = [(attr, value) for node, attr, value in utils.write_log
+              if node == "newCC"]
+    assert ("exposure", 0.0) in writes
+    assert ("multiply", pytest.approx((1.25, 1.25, 1.25))) in [
+        (attr, value) for attr, value in writes]
+    if source_reason is None:
+        assert ("gamma", 1.5) in writes
+        assert outcome.issues == []
+    else:
+        assert all(attr != "gamma" for attr, _value in writes)
+        assert len(outcome.issues) == 2
+        assert any("parameter 'contrast'" in issue
+                   and f"reason={source_reason}" in issue
+                   for issue in outcome.issues)
+        assert any("parameter 'gamma'" in issue
+                   and "reason=unsupported_combination" in issue
+                   for issue in outcome.issues)
+    assert ("newCC.outColor", "mat.baseColor") in utils.smart_connects
+    assert ("file1.outColor", "newCC.input") in utils.smart_connects
+    assert logger is not None
+
+
+@pytest.mark.parametrize("parameter,values", [
+    ("contrast", (1.0,)),
+    ("contrast_pivot", (0.4,)),
+])
+def test_target_guard_failure_is_warn_issue_and_keeps_wiring(
+        monkeypatch, parameter, values):
+    converter, utils, logger = _make(monkeypatch)
+    utils.populate_neutral_arnold()
+    utils.set_value("cc1", "add", (0.2, 0.2, 0.2))
+    utils.set_value("cc1", "contrast", 1.5)
+    utils.set_value("cc1", "contrastPivot", 0.5)
+    target_config = _with_guard_values(
+        LOADER.get_cc_target_config("arnold"), parameter, values)
+
+    class TargetOverride:
+        def __getattr__(self, name):
+            return getattr(LOADER, name)
+
+        def get_cc_target_config(self, renderer):
+            if renderer == "arnold":
+                return target_config
+            return LOADER.get_cc_target_config(renderer)
+
+    converter.config = TargetOverride()
+    cache = {}
+    converter._cache(cache, "baseColor", "cc1", _ARNOLD_CC,
+                     {"plug": "cc1.outColor"})
+    converter._cache(cache, "specularColor", "cc1", _ARNOLD_CC,
+                     {"plug": "cc1.outColor"})
+
+    first = converter.transfer(cache["baseColor"], "mat.baseColor", "arnold")
+    second = converter.transfer(cache["specularColor"],
+                                "mat.specularColor", "arnold")
+
+    assert first.ok and second.ok
+    assert first.critical == [] and second.critical == []
+    assert len(first.issues) == 1
+    assert f"parameter '{parameter}' reason=out_of_scope" in first.issues[0]
+    assert any(record.level == LogLevel.WARN
+               and f"parameter '{parameter}' reason=out_of_scope"
+               in record.message
+               for record in logger.poll(0))
+    assert second.issues == []
+    writes = [
+        (attr, value) for node, attr, value in utils.write_log
+        if node == "newCC"
+    ]
+    assert ("add", (0.2, 0.2, 0.2)) in writes
+    assert not any(attr in ("contrast", "contrastPivot") for attr, _ in writes)
+    assert ("newCC.outColor", "mat.baseColor") in utils.smart_connects
+    assert ("newCC.outColor", "mat.specularColor") in utils.smart_connects
+    assert ("file1.outColor", "newCC.input") in utils.smart_connects

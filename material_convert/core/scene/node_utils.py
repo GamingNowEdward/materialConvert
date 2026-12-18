@@ -2,8 +2,6 @@ import maya.cmds as cmds
 
 from ..logger import get_logger
 
-RENDERER_SHORT = {"arnold": "ai", "redshift": "rs", "vray": "vray"}
-
 # Shared place2dTexture -> file connection definition. Attribute names match on
 # both ends except the UV/filter outputs. The Material Builder and the
 # bump/normal converter both consume this list, so it lives here as the single

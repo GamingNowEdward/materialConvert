@@ -91,8 +91,11 @@ class AttributeConverter:
     _FIX_ALPHA_SKIP = {"opacity", "displacementScale", "displacementTexture"}
 
     def _fix_alpha_luminance(self, target_mat, target_renderer, target_config):
-        if target_renderer == "redshift":
-            self.log.debug("Alpha Is Luminance fix skipped for Redshift target", source=_SOURCE)
+        if not self.config.alpha_luminance_enabled(target_renderer):
+            self.log.debug(
+                f"Alpha Is Luminance fix skipped for target renderer {target_renderer}",
+                source=_SOURCE,
+            )
             return [], []
 
         failed = []

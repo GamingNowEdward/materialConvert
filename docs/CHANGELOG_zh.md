@@ -1,5 +1,30 @@
 # 更新日志
 
+## 2026-12-18
+
+### 新增
+- **集中式渲染器注册表**：新增 `config/renderers.json`，统一声明合法渲染器、节点命名缩写 `short_name`、Alpha Is Luminance 策略 `alpha_is_luminance` 与 Maya 原生分组 `native`。新增纯 Python `core/config/renderer_registry.py`，为 `schema.py` 与 `ConfigLoader` 共用解析、默认值（缩写回退 renderer ID、策略默认 `true`、`native` 默认 `false`）和结构校验。注册表允许已注册但暂未使用的条目；`native` 分组可无材质配置但不能用作 `material.renderer`；非原生 CC/bumpNormal 段必须有对应材质配置。注册表缺失、语法错误、顶层/条目/字段类型错误或未知字段记录 ERROR，不退回内置渲染器名单，不发布依赖配置且不产生级联 unknown renderer 错误；独立 CC 目录校验仍不依赖注册表、材质或 bumpNormal。
+- **虚拟渲染器扩展验证**：在临时测试目录注册 `nova`（`short_name: "nv"`、`alpha_is_luminance: false`）并添加 `NovaMaterial` 材质、可选 CC 与 bumpNormal 配置，验证完整离线校验、`ConfigLoader` 发现、UI 使用的材质数据、自定义缩写与策略、缺失插件整组 SKIP；将材质改为 `novaa` 报 unknown renderer，删除 `short_name` 回退 `nova`，仅注册未使用条目不报错。虚拟渲染器未写入正式配置。
+
+### 修复
+- **`renderers.json` 重复 JSON 键曾静默覆盖**：重复键现在在顶层字段、渲染器 ID 与渲染器条目内部字段均报错，即使重复值完全相同也按错误处理，错误信息包含重复键与字段路径。任意重复键都会拒绝整个注册表，不发布依赖它的材质、CC 和 bumpNormal 配置，独立的非渲染器配置仍正常加载。重复键检查仅适用于 `renderers.json`。
+- **`ConfigValidator` 混用配置目录**：离线结构校验、原始配置读取与 Maya 实体校验统一使用注入 `ConfigLoader` 的配置目录，避免自定义配置目录与正式配置目录混用。
+- **遗漏 `contrast` / `contrast_pivot` 的 `accepts` 守卫**：源侧在解码为通用值后应用 `accepts.range` / `values` / `requires`，目标侧在模式评估与编码前应用同一守卫。中性 `contrast` 保持中性处理，不校验或写入 pivot；非中性的动态 pivot 守卫失败报告 `contrast_pivot` 并阻止 `contrast` 写入，`contrast` 守卫失败同时移除关联 pivot；`fixed_pivot` 使用声明的常量 pivot，不要求也不校验动态 pivot 映射。守卫失败的参数在源侧从通用参数移除，在目标侧不计入可表示集合，从而影响目标模式选择。问题继续通过现有结构化 `CCIssue` 非 critical WARN issue 与去重记录，不阻止目标 CC 创建和可用接线。
+- **`accepts.requires` 依赖参数声明顺序**：依赖检查使用稳定的不可用集合，失败判定不受参数映射声明顺序影响。
+- **目标规划阶段曾把源侧失败参数当作中性值**：源侧解码现在同时给出可用通用参数与不可用参数集合，目标规划从同一源状态独立评估每个候选模式。`accepts.requires` 引用明确失败的参数时报告 `unsupported_combination`，不再回退为中性值；明确为中性值以及源模式未声明但存在契约中性值的参数仍使用中性值，无中性值且参数缺失时不满足依赖。目标参数因所需的源参数不可用而被排除时，会降低目标模式实际可表示参数数量并影响选择结果，其他可表示参数、目标 CC 创建及有效接线保留。源参数问题与目标依赖问题可分别报告。
+- **重复 `gain` / `offset` 部分失败时混淆可用值与依赖可信度**：同一个通用 `gain` 或 `offset` 由多个原生源属性贡献且仅部分失败时，有效贡献仍会合并并保持可写；该参数同时被视为不可用，不能被目标的 `accepts.requires` 作为可靠依赖。
+- **依赖失败后目标模式可表示能力被高估**：因源侧失败或 `requires` 检查失败而移除的参数不再计入可表示数量，目标模式选择按实际支持集合计算。
+
+### 变更
+- **Alpha Is Luminance 与节点命名配置化**：移除 `attribute.py` 中的 Redshift 字符串分支，改为通过注入的 `ConfigLoader.alpha_luminance_enabled()` 查询目标渲染器策略；移除 `node_utils.RENDERER_SHORT` 及 bump/CC/displacement 三处消费方，统一经 `ConfigLoader.get_renderer_short_name()` 查询。对现有合法配置，渲染器注册表重构本身保持渲染器标识、节点命名、Alpha Is Luminance 行为与转换结果；`material.short_name` 仍仅作为转换后材质命名后缀，不与渲染器缩写混用。
+- **渲染器合法性统一校验**：删除 `schema.py` 的 `VALID_RENDERERS`、`VALID_CONFIG_RENDERERS` 及 `maya` 字符串例外；材质/CC/bumpNormal 的渲染器成员和跨配置引用统一由注册表判定，材质使用 `native` 分组报 ERROR。加载器不发布未注册/原生材质、未注册或无对应材质的 bumpNormal 段、未注册或无对应材质的 CC 配置；CC 继续整目录原子拒绝。保留插件在材质级/CC 节点级的归属，不新增渲染器级插件字段。
+- **CC 守卫与依赖行为变化**：渲染器注册表重构本身保持现有合法配置的转换行为；补齐的 CC `accepts` 守卫与失败状态传递则会有意阻止此前错误放行的参数组合。目标参数的 `accepts.requires` 引用明确失败的源参数时不再写入，被守卫拒绝的参数不再当作中性值；其他可表示参数与有效接线继续。正式 JSON 配置未为消除该差异而修改。
+
+### 测试
+- 最终纯 Python 验收：**完整套件 735 项通过**；CC 映射与转换专项 **186 项通过**；正式配置 `schema.run_all()` 无 ERROR/WARN；`scripts/check_no_silent_pass.py`、`git diff --check` 与 `.py` 中文检查通过。运行时业务代码中已无渲染器白名单、`RENDERER_SHORT` 或 `target_renderer == "redshift"` 等专属分支。
+- 跨阶段失败传递修复后最终 Maya 2024 完整回归：**共 119 项，116 项通过，0 项失败，3 项跳过**。3 项置换测试跳过是因为当前没有同时具备真实置换节点且符合测试要求的跨渲染器组合，与此前历史基线一致。环境：Maya 2024、Python 3.10.8、ACES OCIO 配置正常加载，`mtoa`、`redshift4maya`、`vrayformaya`、`lookdevKit` 均已加载。
+- 本次进行了完整离线测试与 Maya 集成测试；本次没有重新执行客户实景转换测试、渲染或色卡验证，历史实景、渲染和颜色校正结果继续作为历史记录，不属于本次新增验证。
+
 ## 2026-12-17
 
 ### 新增

@@ -81,7 +81,7 @@
 - **V-Ray 自发光**按 `illumColor = emissionColor × emissionWeight` 转换。固定权重为 0 时，即使原颜色有贴图也输出黑色。权重为 1 时保留颜色输入。其他常量直接相乘。权重由接线驱动或贴图需要缩放时，在目标侧使用 `multiplyDivide`。转回时保留实际发光效果，仅凭合成后的颜色无法还原原始颜色、独立权重或已关闭的贴图。
 - **V-Ray SSS** 可转换颜色和权重。`VRayMtl` 未映射 `subsurfaceRadius` 和 `subsurfaceScale`，从 V-Ray 转出时这两项使用目标默认值。即使 SSS 关闭，转换日志也会提示这一限制。SSS 权重非零、权重有接线或未映射的半径或缩放参数有接线时，会在转换结果中记为 issue 并警告。转换器不会另外创建 FastSSS 材质。
 - **纹理连接**：通过 `_smart_connect()` 迁移，先尝试直连，失败则依次回退到 `outColor`、`outAlpha`，解决类型不兼容
-- **Alpha Is Luminance** 仅在材质转换成功后执行。有 SG 时，须先完成全部 SG 接线。工具按目标配置的**实际属性名**扫描目标材质所有连接，并**递归追踪上游**（穿越 CC/ramp/layeredTexture/bump 等中间节点），若发现链条中使用 `outAlpha` 输出，自动开启源纹理节点的 `alphaIsLuminance`（Redshift 跳过；opacity 透明度通道豁免，避免误开真实 alpha 贴图）。
+- **Alpha Is Luminance** 仅在材质转换成功后执行。有 SG 时，须先完成全部 SG 接线。是否执行由目标渲染器在 `config/renderers.json` 的 `alpha_is_luminance` 策略控制（缺省 `true`；为 `false` 时在扫描前记 DEBUG 并跳过，不计入 issues；当前配置中 Redshift 为 `false`）。执行时按目标配置的**实际属性名**扫描目标材质所有连接，并**递归追踪上游**（穿越 CC/ramp/layeredTexture/bump 等中间节点），若发现链条中使用 `outAlpha` 输出，自动开启源纹理节点的 `alphaIsLuminance`（opacity 透明度通道豁免，避免误开真实 alpha 贴图）。
   - 自动开启成功时，每个节点记一条 `INFO`。已开启时记 `DEBUG`。这两种情况都不计入 `issues`。开启失败时记 `WARN` 并计入 `issues`，材质转换仍算成功。
   - 修改共享 `file` 节点可能影响其他使用其 `outAlpha` 的材质。
   - Maya 2024 实测，属性关闭时，若属性被锁定或由输入连接驱动，开启会失败。工具不会解锁或断开连接。属性已开启时无需写入。仅锁定节点时，仍能开启未锁定的属性。
@@ -198,7 +198,7 @@
 
 ### 2.5 节点命名
 
-新 bump/normal 节点命名：`{源节点名}_{渲染器缩写}{Bump|Nrm}`
+新 bump/normal 节点命名：`{源节点名}_{渲染器缩写}{Bump|Nrm}`（渲染器缩写来自 `config/renderers.json` 对应条目的 `short_name`，缺失时回退 renderer ID；`material.short_name` 是转换后材质命名后缀，不参与节点命名）。
 
 - `bump_Material` → Redshift bump → `bump_Material_rsBump`
 - `nrm_Material` → Arnold normal → `nrm_Material_aiNrm`
@@ -258,7 +258,7 @@ file → RedshiftColorCorrection → 材质 baseColor
 | Redshift | `RedshiftColorCorrection` | `input` / `outColor` | `default`、`updated` | 只创建 `default` |
 | V-Ray | `VRayColorCorrection` | `texture_map` / `outColor` | `standard`、`advanced_gain`、`advanced_fstops` | `advanced_gain`、`standard` |
 
-上表是仓库当前自带的配置，不是固定白名单。支持的 CC 节点类型来自 `config/colorCorrection/` 目录：在现有受支持渲染器下，新增 CC 节点只需添加 `<node_type>.json`，定义模式、参数映射和默认目标即可，无需修改 Python 代码；若新增**全新渲染器**，目前还需同步调整 `schema.py` 的 `VALID_RENDERERS` 等校验代码并添加对应材质配置（见[CC 节点配置](CONFIG_GUIDE_zh.md#cc-node-config)的范围说明）。完整字段与步骤见[CC 节点配置](CONFIG_GUIDE_zh.md#cc-node-config)。
+上表是仓库当前自带的配置，不是固定白名单。支持的 CC 节点类型来自 `config/colorCorrection/` 目录：新增 CC 节点只需添加 `<node_type>.json`，定义模式、参数映射和默认目标即可，无需修改 Python 代码。新增**渲染器**需先在 `config/renderers.json` 注册并添加材质及可选 CC 配置；在现有 CC 映射能力内同样无需修改 Python（新增 CC 编码或算法仍需扩展 Python 与测试，见[CC 节点配置](CONFIG_GUIDE_zh.md#cc-node-config)的范围说明）。完整字段与步骤见[CC 节点配置](CONFIG_GUIDE_zh.md#cc-node-config)。
 
 源模式识别与目标模式选择是两件事：源模式由节点 `when` 条件精确匹配唯一模式；目标模式另由 `target_modes` 按 3.8 的能力与顺序规则选择，未列入 `target_modes` 的模式仍可作为源模式识别（如 V-Ray `advanced_fstops`）。模式开关决定同一个节点使用哪套参数语义；不会猜测默认模式。
 
@@ -340,6 +340,20 @@ Gamma = 1.5，Level = 1.25
   - `adv_base = 1`
   - `adv_brightness = 1.25 ** 1.5`
 
+**例子 4：源 Contrast 失败导致 Arnold Gamma 被阻止**
+
+Redshift `updated` 源参数：`Level = 1.25`、`Gamma = 1.5`、`Saturation = 1.0`、`Hue = 0.0`。Arnold 当前 `gamma` 映射的 `accepts.requires` 包含 `contrast: [1.0]`。
+
+| 源 Contrast 状态 | 转换后的 Arnold Gamma 行为 |
+|---|---|
+| 原始值 `0.5`（解码为中性通用值 `1.0`） | 写入 Gamma `1.5`。 |
+| 原始值 `0.2`（非中性，当前为 `writable: false`） | 不写入 Gamma。 |
+| 读取失败 | 不写入 Gamma。 |
+| 属性受驱动 | 不写入 Gamma。 |
+| 已声明属性缺失 | 不写入 Gamma。 |
+
+明确失败的 Contrast 无法证明满足所需的通用值 `1.0`，因此目标规划阶段对 Gamma 报告 `unsupported_combination`，不会回退为中性值。有效的 Gain `1.25` 仍保留（`multiply = 1.25`、`exposure = 0`）。源参数失败与目标依赖失败可以分别产生 issue，材质转换及有效接线继续。该依赖来自 Arnold 当前 Gamma 配置，其他目标渲染器按各自的 `accepts.requires` 规则判断。本示例说明参数映射与接线行为，不代表本次新增了渲染验证。
+
 ### 3.6 参数规则与限制
 
 **基本规则**
@@ -347,12 +361,34 @@ Gamma = 1.5，Level = 1.25
 - 源 CC 的模式必须精确匹配唯一模式；模式不明确时不猜测。源开关缺失、受驱动、读取失败、无匹配、歧义或不支持模式记 WARN `issues`，不推导源参数，但仍继续目标模式选择与接线。
 - 参数缺失、被驱动、读取失败、形状非法、非有限值、越界、无法表达或算法族不匹配时，逐项记录 WARN `issues`。
 - 能表达的参数尽量保留；不能表达的非中性参数只报告，不静默丢弃。
-- `accepts` 限定实测支持的值域和跨参数组合；范围外或未验证组合记录 `out_of_scope` / `unsupported_combination`，并保留其他可表示参数及接线。
+- `accepts` 限定实测支持的值域和跨参数组合（`contrast` / `contrast_pivot` 同样适用），基于解码后的通用值执行；源侧与目标侧守卫失败均记非 critical 的 WARN `issues`（`out_of_scope` / `unsupported_combination`），并保留其他可表示参数及接线。映射的 `range` 约束原生属性原始值，`accepts.range` 守卫解码后的通用值，Maya 属性硬范围则是独立的校验/写入限制。`contrast` 为中性值时保持中性处理，不校验或写入 pivot；非中性时动态 pivot 守卫失败会阻止 `contrast` 写入，不留下关联的孤立写入，`contrast` 守卫失败会同时移除关联 pivot。`fixed_pivot` 使用声明的常量 pivot，不要求也不校验动态 pivot 映射。
 - 源侧 `writable: false`（以及 `algorithm: "unknown"` / `"power"` 等不可写映射）的非中性值只报告，不进入通用参数；目标侧从不写入。
 - 未在配置中声明的属性不会自动上报。
 - 同一源 CC 驱动多个材质通道时只创建一个目标 CC 并在所有通道间共享；同一批次内多个材质共享的源 CC 只转换一次并复用。
 - 不插入 CC 补偿/辅助节点；同一目标节点上的 `derived` 输出与主映射一起编码，增益只保留一条路径。带 `derived` 的映射本身以及 `target_only` 映射不在源侧读取。
 - 目标模式配置缺失/无可用目标模式、目标模式开关写入/回读/验证失败、建节点、CC 输入处理或关键接线失败，以及派生参数组合恢复无法确认的 `recovery_failed`，按 3.11 为 critical 并阻止 SG 提交；普通目标参数写入/回读/范围检查失败仅记 WARN `issues`。
+
+<a id="cc-parameter-availability"></a>
+
+**`accepts.requires` 的参数可用性**
+
+源侧解码产生可用的通用参数及不可用参数集合；源侧已经明确失败的参数不会在目标侧重新被视为中性值。依赖检查按以下状态处理：
+
+| 参数状态 | `requires` 依赖判断 |
+|---|---|
+| 明确为中性值 | 使用通用中性值。 |
+| 源模式未声明该参数，且存在契约中性值 | 允许使用中性值回退。 |
+| 无中性值且参数缺失 | 依赖不满足。 |
+| 已声明属性缺失 | 不可用。 |
+| 属性读取失败 | 不可用。 |
+| 属性受驱动 | 不可用。 |
+| 非中性且 `writable: false` | 不可用。 |
+| 被 `accepts` 守卫拒绝 | 不可用。 |
+| 其他明确解码或映射失败 | 不可用。 |
+
+不可用状态会从源侧解码传递到目标参数规划阶段。目标 `accepts.requires` 引用明确失败的源参数时，该依赖不满足并记为非 critical WARN issue `unsupported_combination`；源参数自身失败与目标依赖失败可以分别产生 issue。每个候选目标模式都从同一源状态独立评估，失败状态不会在模式间互相污染。目标参数因自身检查失败或所需的源参数不可用而被排除后，不计入该模式的实际可表示参数数量，并会影响模式选择；其他可表示参数、目标 CC 创建及有效接线仍然保留。
+
+同一个通用 `gain` 或 `offset` 对应多个原生源属性且仅部分贡献失败时，其他有效贡献仍会合并，有效合并结果仍可写入；但该参数同时标记为不可用，目标 `accepts.requires` 引用它时报告 `unsupported_combination`。部分失败既不能丢弃仍然可用的合并贡献，也不能让不完整的合并结果作为可靠依赖被错误放行。
 
 **实测范围限制**
 
@@ -385,7 +421,7 @@ Gamma = 1.5，Level = 1.25
 
 **目标模式选择**
 
-目标模式按 `target_modes` 顺序选择：完整覆盖所有非中性参数的模式优先；否则选择可表示参数最多的模式，平手取靠前。算法族必须相同且非 `unknown`；线性对比度需 pivot 与目标 `fixed_pivot` 匹配或目标可写 `contrast_pivot`。当前不写入近似规则、不插入补偿节点、不重排组合顺序；带 `derived` 的映射本身和 `target_only` 映射在源侧跳过（源侧不读取/不推理，不把 V-Ray Advanced Contrast 等目标专用映射误读为源 Gamma）；同一原生目标 CC 上的 `derived` 输出（`constant` / `power`）在目标编码时与主映射一起编码，`gain` 仍只有一条路径。算法族、`range` 或 `accepts` 不满足的参数记 WARN `issues`，不写入该参数，但保留其他可表示参数及可用接线。
+目标模式按 `target_modes` 顺序选择：完整覆盖所有非中性参数的模式优先；否则选择可表示参数最多的模式，平手取靠前。算法族必须相同且非 `unknown`；线性对比度需 pivot 与目标 `fixed_pivot` 匹配或目标可写 `contrast_pivot`。当前不写入近似规则、不插入补偿节点、不重排组合顺序；带 `derived` 的映射本身和 `target_only` 映射在源侧跳过（源侧不读取/不推理，不把 V-Ray Advanced Contrast 等目标专用映射误读为源 Gamma）；同一原生目标 CC 上的 `derived` 输出（`constant` / `power`）在目标编码时与主映射一起编码，`gain` 仍只有一条路径。算法族、`range` 或 `accepts` 不满足的参数记 WARN `issues`，不写入该参数，但保留其他可表示参数及可用接线；失败参数不计入该模式的可表示集合，依赖参数的 `requires` 校验将其视为不可用，而不是原始值或中性值。每个候选目标模式都从同一源不可用集合独立评估，模式之间不会互相污染失败状态；最终的可表示参数数量决定目标模式选择。
 
 **写入顺序**
 
@@ -447,7 +483,7 @@ Gamma = 1.5，Level = 1.25
 
 ### 3.10 节点命名
 
-新 CC 节点命名：`{源CC名}_{渲染器缩写}`
+新 CC 节点命名：`{源CC名}_{渲染器缩写}`（缩写规则同 2.5 节）
 
 - `cc_test_color` → Redshift → `cc_test_color_rs`
 - `CC_sofa_sss` → Arnold → `CC_sofa_sss_ai`
@@ -514,7 +550,7 @@ CC 配置的唯一来源是 `config/colorCorrection/`：
 
 ### 4.5 节点命名
 
-新置换节点命名：`{源材质名}_{渲染器缩写}Disp`
+新置换节点命名：`{源材质名}_{渲染器缩写}Disp`（缩写规则同 2.5 节）
 
 - `M_sofa` → Redshift → `M_sofa_rsDisp`
 - `M_sofa` → Arnold/V-Ray → `M_sofa_aiDisp` / `M_sofa_vrayDisp`

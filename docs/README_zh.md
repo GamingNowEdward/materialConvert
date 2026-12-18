@@ -153,7 +153,7 @@ concrete-45_s050-g025.jpg   -> 需要同时处理 s050 和 g025
 
 - 全局结构化日志查看器，支持按级别、来源和文本过滤
 - 打开日志不会改变 Maya 中的选择。要定位某个问题涉及的节点，右键点击对应日志，选择 **Select Node**。
-- 面板顶部提供 Config Validation，可在 Maya 中校验全部 JSON 配置的拼写（材质 / `bumpNormal.json` / `colorCorrection/`）
+- 面板顶部提供 Config Validation，可在 Maya 中校验全部 JSON 配置的拼写（材质 / `bumpNormal.json` / `colorCorrection/`），并校验渲染器注册表 `renderers.json` 与跨配置引用
 - 创建临时节点校验 `node_type` 与每个映射属性（含 prerequisites、invert 与 displacement），结束后自动清理
 - 未安装插件的渲染器尽可能自动加载，加载失败则整组跳过（绝不误报为拼写错误）
 
@@ -167,7 +167,7 @@ concrete-45_s050-g025.jpg   -> 需要同时处理 s050 和 g025
 ### 核心设计原则
 - **配置驱动**：所有渲染器映射定义在 JSON 文件中，Python 代码中零硬编码属性名
 - **CC 节点类型配置驱动**：颜色校正节点识别直接读取 `config/colorCorrection/` 定义的节点类型；在现有受支持渲染器下，新增已配置的 CC 节点类型无需维护 Python 类型列表
-- **配置驱动扩展**：在现有受支持渲染器（`arnold` / `redshift` / `vray`）下新增材质类型 = 在 `config/material/` 添加 JSON，无需修改业务代码。新增全新渲染器目前仍需同步更新 `material_convert/core/config/schema.py` 的 `VALID_RENDERERS` 白名单等校验代码；新增 CC 节点配置与新增完整渲染器支持是两个概念。配置驱动仍是架构目标
+- **配置驱动扩展**：`config/renderers.json` 是合法渲染器、节点命名缩写（`short_name`）、Alpha Is Luminance 策略（`alpha_is_luminance`）和 Maya 原生分组（`native`）的单一来源。新增材质类型 = 在 `config/material/` 添加 JSON；在现有通用转换能力内（属性/CC/bump 映射、Maya `file` + `p2d` 纹理链、已实现的 Builder 通道策略）新增渲染器 = 注册条目并添加材质及可选 bumpNormal/CC/displacement JSON，无需修改 Python 业务代码。新增 Builder 通道策略、CC 编解码/算法或渲染器自带纹理节点仍需扩展 Python 与测试。
 - **模块化转换器**：4 个独立模块分别处理属性传递、凹凸/法线、颜色校正、置换
 - **按域分层的 core**：`material_convert.core` 拆分为 `config`、`scene`、`texture`、`conversion`、`builder`、`colorspace` 子包；单向依赖、内部相对导入与可离线导入的纯模块由 `tests/test_core_architecture.py` 守护
 - **统一导入**：PySide 版本探测集中在 `material_convert/ui/__init__.py`
@@ -190,6 +190,7 @@ materialConvert/
 │   │   ├── RedshiftOpenPBRMaterial.json
 │   │   ├── RedshiftStandardMaterial.json
 │   │   └── VRayMtl.json
+│   ├── renderers.json                    # 渲染器注册表、节点命名缩写与 Alpha Is Luminance 策略
 │   ├── builder_naming.json               # Material Builder 命名约定
 │   ├── bumpNormal.json                   # 凹凸/法线节点映射（input/output 统一 schema）
 │   ├── colorCorrection/                  # 颜色校正节点映射
@@ -230,6 +231,7 @@ materialConvert/
 │   │   │   ├── __init__.py
 │   │   │   ├── cc_encoding.py            # schema 与 loader 共用的 CC 编码类型表
 │   │   │   ├── loader.py                 # JSON 配置解析
+│   │   │   ├── renderer_registry.py      # 共享渲染器注册表解析与默认值（纯 Python）
 │   │   │   ├── schema.py                 # 离线 JSON 结构校验（纯 Python）
 │   │   │   └── validator.py              # JSON 配置校验（Log 标签页）
 │   │   ├── conversion/                   # 材质转换域

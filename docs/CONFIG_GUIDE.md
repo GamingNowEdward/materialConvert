@@ -4,7 +4,7 @@
 
 ## Overview
 
-The tool's **attribute mapping is config-driven**: all renderer attribute mappings are defined in JSON files under `config/`, with no hardcoded attribute names in Python business code (conversion behavior itself is implemented in code). Config-driven mappings are the architecture goal: under the currently supported renderers (`arnold` / `redshift` / `vray`), adding a material type means adding JSON under `config/material/` without changing business code. **Current limitation:** adding a brand-new renderer still requires updating the validation code such as `VALID_RENDERERS` in `material_convert/core/config/schema.py` (`bumpNormal.json` validation also allows `maya`). Adding a CC node configuration is a separate concept from adding full renderer support.
+The tool's **attribute mappings are config-driven**: all renderer attribute mappings are defined in JSON files under `config/`, with no hardcoded renderer names, attribute names, or renderer-specific branches in Python business code (conversion algorithms themselves are implemented in code). `config/renderers.json` declares valid renderers, node naming abbreviations, the Alpha Is Luminance policy, and native Maya groups. Within the existing generic conversion capabilities (existing attribute/CC/bump mappings, the Maya `file` + `p2d` texture chain, and implemented Builder channel strategies), adding a material type only requires adding JSON under `config/material/`, and adding a renderer only requires its registry entry plus material and optional bumpNormal/CC/displacement configuration—no Python changes. New Builder channel strategies, CC codecs/algorithms, or renderer-specific texture nodes still require code and tests.
 
 **Data flow:**
 
@@ -12,15 +12,62 @@ The tool's **attribute mapping is config-driven**: all renderer attribute mappin
 Source material attributes → [Source JSON config] → Universal format → [Target JSON config] → Target material attributes
 ```
 
-### The Three Files Involved
+### Core Configuration Files
 
-| File | Required | Purpose | Behavior When Missing |
+| File | Required | Purpose | Behavior When Missing/Invalid |
 |---|---|---|---|
-| `config/material/<NodeType>.json` | **Required** | Material node metadata + attribute mapping + displacement config | The tool does not recognize the material at all |
-| `config/bumpNormal.json` | Strongly recommended | Bump/normal node mappings (source by node type, target by `renderer`) | Bump/normal conversion is skipped |
-| `config/colorCorrection/` | Strongly recommended | Color correction (CC) node mapping (source by node type, target by `renderer`) | The loader logs ERROR and does not load the whole directory; no CC node is recognized, and upstream plugs pass through as ordinary connections to the target material attribute; see [conversion spec](CONVERSION_SPEC.md#cc-missing-config) |
+| `config/renderers.json` | **Required** | Renderer registry: valid IDs, node naming abbreviation, Alpha Is Luminance policy, native Maya grouping | The loader logs ERROR and publishes no material/bumpNormal/CC configuration that depends on the registry; no built-in fallback list and no cascade of `unknown renderer` errors; independent non-renderer configs still load |
+| `config/material/<NodeType>.json` | **Required** | Material node metadata + attribute mappings + displacement config | The tool does not recognize the material at all; an unregistered or native-group `renderer` is an ERROR in both the loader and validation |
+| `config/bumpNormal.json` | Strongly recommended | Bump/normal node mappings (source by node type, target by `renderer`) | Bump/normal conversion is skipped; an unregistered renderer or a non-native section without a matching material config is an ERROR |
+| `config/colorCorrection/` | Strongly recommended | Color correction (CC) node mappings (source by node type, target by `renderer`) | The loader logs ERROR and does not load the whole directory; no CC node is recognized, and upstream plugs pass through as ordinary connections to the target material attribute; see [conversion spec](CONVERSION_SPEC.md#cc-missing-config) |
 
-> The `renderer` key is the link between the three configs: the value declared in the material JSON (e.g. `"vray"`) is used to look up the matching configuration in `bumpNormal.json` and `colorCorrection/`.
+> The `renderer` key links the configs: the value declared in a material JSON must be a registered renderer ID from `renderers.json` and is used to look up matching sections in `bumpNormal.json` and `colorCorrection/`.
+
+### Renderer Registry `config/renderers.json`
+
+```json
+{
+  "renderers": {
+    "arnold": {
+      "short_name": "ai"
+    },
+    "redshift": {
+      "short_name": "rs",
+      "alpha_is_luminance": false
+    },
+    "vray": {},
+    "maya": {
+      "native": true
+    }
+  }
+}
+```
+
+| Field | Type | Required | Default | Purpose |
+|---|---|---|---|---|
+| `renderers` | object | Yes | none | Renderer registry; the only allowed top-level field and must be a non-empty object |
+| `renderers.<id>` | object | Yes | none | Entry keyed by renderer ID; an empty object `{}` is allowed |
+| `short_name` | string | No | renderer ID | Renderer-level node naming abbreviation, see below |
+| `alpha_is_luminance` | boolean | No | `true` | Whether to auto-enable Alpha Is Luminance after a successful conversion |
+| `native` | boolean | No | `false` | Whether this is a native Maya node group without its own material config |
+
+Rules:
+
+- Unknown fields are ERROR; boolean fields require a real JSON `boolean` (strings and numbers are rejected); when declared, `short_name` must be a non-empty string; `common` is reserved by existing configs and cannot be used as a renderer ID.
+- A registered renderer with no references yet is **allowed** and reports no ERROR/WARN, so a renderer can be registered before its material and node configs are added.
+- Material/CC/bumpNormal references to unregistered renderers are ERROR. A `native: true` group may omit material configs but cannot be used as `material.renderer`. Non-native CC/bumpNormal sections require a material config for the same `renderer`; one renderer may have multiple materials and multiple CC nodes (one unique `default_target` per renderer) or omit CC/bumpNormal/displacement configs entirely (existing degradation behavior applies).
+- `short_name` is the **renderer-level node abbreviation**: bump/normal `{source}_{short}{Bump|Nrm}`, CC `{sourceCC}_{short}`, displacement `{sourceMaterial}_{short}Disp`; when missing it falls back to the renderer ID. `material.short_name` in a material JSON is a **material-level converted-material naming suffix**; the two are independent. In the shipped config Arnold is `ai`, Redshift is `rs`, V-Ray defaults to `vray`, and the Maya native group defaults to `maya`.
+- `alpha_is_luminance` controls whether the target renderer auto-enables `alphaIsLuminance` on an upstream texture after conversion and all SG wiring succeed (the opacity exemption, recursive tracing, and failure-as-`issues` behavior are unchanged). When `false`, scanning is skipped before it starts with a DEBUG log and no issue; default `true`, and the shipped config sets Redshift explicitly to `false`, with Arnold/V-Ray using the default `true`.
+- `plugin` stays out of the registry: material plugins remain in `material.plugin`, CC plugins remain in each CC file's `plugin`. A native group can include both `bump2d` (no plugin) and `colorCorrect` (requires `lookdevKit`).
+- Duplicate JSON keys are forbidden in `renderers.json`: top-level fields, renderer IDs and renderer-entry fields are all checked. A repeated key is an ERROR even when both values are identical; the error names the duplicate key and field path. Any duplicate key rejects the entire registry: no material, CC or bumpNormal config depending on it is published, while independent non-renderer configs still load. This duplicate-key check applies only to `renderers.json`, not to every JSON file.
+- The same whole-registry rejection applies to a missing registry file, JSON syntax error, invalid top-level structure, empty `renderers`, invalid entry/field types, unknown fields or duplicate keys; fix the registry and restart the tool.
+
+**Steps to add a renderer within the existing generic capabilities:**
+
+1. Add a renderer entry to `config/renderers.json` (may be just `{}`; set `short_name` / `alpha_is_luminance` as needed).
+2. Add a material JSON under `config/material/` with `material.renderer` set to that ID, including attribute mappings, `plugin`, and optional `displacement`.
+3. Optionally add a matching `renderer` section in `config/bumpNormal.json` and/or `<node_type>.json` in `config/colorCorrection/` (using the same `renderer` ID).
+4. Run full Config Validation and tests. Existing channel strategies, CC codecs/algorithms, and the Maya `file` + `p2d` texture chain are fully JSON-configurable; a new Builder ordinary-attribute strategy, new CC algorithm/codec, or renderer-provided texture node still requires Python changes.
 
 ---
 
@@ -77,9 +124,9 @@ Create a new JSON file under `config/material/`. **The file name is not used for
 | Field | Required | Description |
 |---|---|---|
 | `node_type` | ✅ | Maya node type name, **must exactly match the real type (case-sensitive)**. It is also the primary key of the whole config system: conversion target selection, material identification, and the Builder dropdown all rely on it |
-| `renderer` | ✅ | Renderer lookup key. Currently supported values are `"arnold"`, `"redshift"`, and `"vray"` (enforced by `VALID_RENDERERS` in `schema.py`; a custom value is an ERROR). Looks up sections in `bumpNormal.json` / `colorCorrection/` and drives per-renderer logic such as Alpha Is Luminance. Adding a brand-new renderer currently requires updating the validation whitelist and related code first; adding a CC node configuration is not the same as adding a renderer |
+| `renderer` | ✅ | Renderer lookup key: must be registered in `config/renderers.json` and must not be a `native: true` group; unregistered or native groups are ERROR. Used to look up sections in `bumpNormal.json` / `colorCorrection/` and to resolve the renderer-level `short_name` and `alpha_is_luminance` policy |
 | `uiPanel_display_name` | ✅ | Display name in UI dropdowns (falls back to `node_type` if absent) |
-| `short_name` | Recommended | Naming suffix for converted materials: `{source_material}_{short_name}` (defaults to `"converted"`). Existing conventions: `aiStd` / `aiPBR` / `rsStd` / `rsPBR` / `rsStdMat` / `vray` |
+| `short_name` | Recommended | **Material-level** naming suffix for converted materials: `{source_material}_{short_name}` (defaults to `"converted"`). Distinct from the renderer-level node abbreviation in `renderers.json`. Existing conventions: `aiStd` / `aiPBR` / `rsStd` / `rsPBR` / `rsStdMat` / `vray` |
 | `plugin` | Recommended | Renderer plugin module name (e.g. `mtoa` / `redshift4maya` / `vrayformaya`). Used only by Debug validation: checks plugin load state; if not installed, the whole renderer group is SKIPped instead of misreported as spelling errors |
 | `prerequisites` | Optional | Material-level prerequisites, see below |
 | `builder_prerequisites` | Optional | **Builder-only** per-channel prerequisite switches (e.g. V-Ray's `translucencyMode` = 6 for the new SSS), shaped `{common_attr: {attribute, value}}`; the Convert path is unaffected |
@@ -378,7 +425,7 @@ Redshift section (shared type — bump and normal are the same node type, differ
 2. **Create one file per node type.** Save `<node_type>.json` in [colorCorrection](../config/colorCorrection/). Match `renderer` to the material JSON. Materials sharing a CC type use the same file.
 3. **Choose the direction.** Sources are identified by node type. Conversion targets and Builder use the single `default_target: true` node per renderer. Set this to `false` for an additional source type. Keep modes of the same node in one file with mutually exclusive `when` conditions. List only writable modes in `target_modes`, in preference order.
 
-**Scope.** Under the currently supported renderers, adding or extending a CC node requires only adding or editing `<node_type>.json` in [colorCorrection](../config/colorCorrection/) with no Python changes. Adding a brand-new renderer still requires updating validation code such as the renderer whitelist in `schema.py` (see the scope note above). A new CC node configuration and full renderer support are different steps.
+**Scope.** Under a registered renderer, adding or extending a CC node requires only adding or editing `<node_type>.json` in [colorCorrection](../config/colorCorrection/) with no Python changes. A new renderer registers in `renderers.json` and adds its material config first; existing CC mapping capabilities still need no Python changes. A new CC codec or algorithm still requires extending Python and tests. A new CC node configuration and full renderer support are different steps.
 
 This fictional `ExampleColorCorrect.json` assumes a scalar multiplier named `level` with neutral value 1. A value of 2 decodes to RGB `gain` (2, 2, 2). Replace the example names with real ones. See [Arnold](../config/colorCorrection/aiColorCorrect.json) and [V-Ray with multiple modes](../config/colorCorrection/VRayColorCorrection.json).
 
@@ -414,7 +461,7 @@ Each mapping's `encoding` determines the native Maya attribute type and the comm
 | Field | Required | Description |
 |---|---|---|
 | `node_type` | Yes | Non-empty Maya node type name (case-sensitive), must equal filename `<node_type>.json`; must be unique across the directory. |
-| `renderer` | Yes | Non-empty string matching the material JSON's `renderer`; full Config Validation checks that a material config exists for it (except `maya`). Material `renderer` values are currently limited by the `schema.py` whitelist; see the scope note above. |
+| `renderer` | Yes | Non-empty string that must be registered in `renderers.json` and match the material JSON's `renderer`; full Config Validation verifies registration and that a non-native renderer has a matching material config (`native: true` groups are exempt). |
 | `plugin` | Yes | Non-empty plugin module name; Config Validation checks plugin load state and skips the whole group if loading fails. |
 | `default_target` | Yes | Boolean; exactly one `true` per `renderer`, used as conversion target and Builder default; other source-only nodes set `false`. A `true` node requires at least one `target_modes` entry. |
 | `input` / `output` | Yes | Non-empty CC input plug name / output plug name. |
@@ -462,11 +509,11 @@ The current built-in parameters are the seven common parameters in [common.json]
 
 | Field | Description |
 |---|---|
-| `range` | Same two-element format and numeric checks as `range`; out-of-range values report `out_of_scope`. |
+| `range` | Same two-element format and numeric checks as the mapping's native `range`, evaluated against the decoded common value; out-of-range values report `out_of_scope`. This support guard is separate from the native raw `range` and Maya attribute hard bounds. |
 | `values` | Non-empty array of finite numbers; values outside the allowed list (float32 tolerance) report `out_of_scope`. |
 | `requires` | `{parameter: [allowed_value, ...]}` object; parameter names must be declared in `common.json`, allowed values are non-empty arrays of finite numbers; unmet combinations report `unsupported_combination`. |
 
-When `accepts` fails on the source side, the parameter reports WARN and is removed from common parameters; when target planning fails it reports WARN and does not write that parameter. Other representable parameters and usable wiring continue. The current implementation applies `accepts` checks to regular parameter mappings; the dedicated `contrast` / `contrast_pivot` evaluation branch does not apply `accepts`, so use `range` to constrain its native range.
+When `accepts` fails on the source side, the parameter reports WARN and is removed from common parameters; when target planning fails, it reports WARN and does not write that parameter, and the failure affects that mode's representable-parameter count and mode selection. Other representable parameters and usable wiring continue. The same three guards apply to `contrast` and `contrast_pivot`, checked against decoded common values. A neutral `contrast` keeps neutral handling, does not validate or write its pivot, and produces no spurious pivot warning; for non-neutral contrast, a dynamic `contrast_pivot` guard failure reports the `contrast_pivot` issue and blocks the contrast write, while a `contrast` guard failure also removes its associated `contrast_pivot` so no orphan pivot is written. A `fixed_pivot` mapping uses a declared constant pivot and does not require or validate a dynamic pivot mapping. Target guard failures report the actual failing parameter (`contrast` or `contrast_pivot`) without duplicate reports of the coupled parameter. When `accepts.requires` references an explicitly failed source parameter it reports `unsupported_combination` rather than treating that failed parameter as neutral; explicitly neutral parameters and parameters undeclared by the source mode that have a contract neutral value still participate through that neutral value, while missing parameters without a neutral value do not satisfy the dependency. When a repeated `gain` or `offset` has several native source attributes and only some contributions fail, its valid merged contribution remains writable, but the parameter is unavailable as a `requires` dependency. Results do not depend on mapping declaration order. See [parameter availability](CONVERSION_SPEC.md#cc-parameter-availability) for the full state rules.
 
 `derived[]` (non-empty array of objects; `encoding` is required and is `constant` or `power`). `attribute` is required for both encodings: a non-empty string naming the native attribute on the target CC node, and it must be unique within the same `derived` array; `range` is optional and, when declared, is range-checked (and checked against Maya hard bounds).
 
@@ -489,13 +536,13 @@ When `accepts` fails on the source side, the parameter reports WARN and is remov
 
 **Select the mapping.** Reuse the seven parameters in [common.json](../config/colorCorrection/common.json). Use gray and color samples to distinguish multiplication, addition and exposure stops before choosing `gain` or `offset`. Existing algorithms only require a new JSON file. For a known but unverified parameter, use `writable: false` to report non-neutral values in `issues`. Undeclared attributes are not detected. For new math, extend the generic codec, validation and tests before enabling writes. Keep renderer-specific branches out of Python.
 
-**Standalone check (CC directory only).** Run this command at the repository root. No errors and exit code 0 indicate `config/colorCorrection/` is structurally valid. It calls `validate_color_correction_files`, which checks the CC directory, `common.json`, node fields, encoding/common-type matching, algorithms, ranges, `accepts`, `derived`, `target_modes` and one unique `default_target` per renderer; it does not check the material `renderer` whitelist, CC/material renderer cross-references, `bumpNormal.json` or live Maya attributes/hard ranges. One invalid file prevents the whole CC directory from loading (`ConfigLoader` logs ERROR and clears CC configs; see [conversion spec](CONVERSION_SPEC.md#cc-missing-config)).
+**Standalone check (CC directory only).** Run this command at the repository root. No errors and exit code 0 indicate `config/colorCorrection/` is structurally valid. It calls `validate_color_correction_files`, which checks the CC directory, `common.json`, node fields, encoding/common-type matching, algorithms, ranges, `accepts`, `derived`, `target_modes` and one unique `default_target` per renderer; it does not check `renderers.json` membership, CC/material renderer cross-references, `bumpNormal.json` or live Maya attributes/hard ranges. One invalid file prevents the whole CC directory from loading (`ConfigLoader` logs ERROR and clears CC configs; see [conversion spec](CONVERSION_SPEC.md#cc-missing-config)).
 
 ```shell
 python -B -c "from material_convert.core.config.schema import validate_color_correction_files as check; errors = check(); print(*errors, sep='\n'); raise SystemExit(bool(errors))"
 ```
 
-**Full validation.** Restart the tool and run **Log → Config Validation** in Maya. It first runs full offline validation (material configs + `bumpNormal.json` + CC configs + cross-config references, including a material config for the CC `renderer`), then creates temporary nodes to check plugins, `node_type`, attribute spelling/types/enums/hard ranges. A plugin SKIP needs a retest with the plugin installed. Exercise the new source and the renderer’s default target separately. Check mode and parameter readback, SG wiring and the Builder full chain. Compare bypass, neutral and non-neutral linear EXRs with identical ACEScg inputs against [section 3 of the conversion spec](CONVERSION_SPEC.md#cc). Record experimental results in the spec.
+**Full validation.** Restart the tool and run **Log → Config Validation** in Maya. It first runs full offline validation (`renderers.json` registry and renderer membership/cross-references, material configs, `bumpNormal.json`, CC configs, including requiring a material config for non-native CC/bumpNormal sections), then creates temporary nodes to check plugins, `node_type`, attribute spelling/types/enums/hard ranges. A plugin SKIP needs a retest with the plugin installed. Exercise the new source and the renderer’s default target separately. Check mode and parameter readback, SG wiring and the Builder full chain. Compare bypass, neutral and non-neutral linear EXRs with identical ACEScg inputs against [section 3 of the conversion spec](CONVERSION_SPEC.md#cc). Record experimental results in the spec.
 
 ## Verification Workflow
 
@@ -550,13 +597,13 @@ Attribute keywords used by the Colorspace tab's automatic matching (Channel Driv
 
 ### Naming Suffix Conventions
 
-Internally, code uses a fixed abbreviation map for naming new nodes:
+Node naming abbreviations come from each renderer's `short_name` in `config/renderers.json` (falling back to the renderer ID when missing):
 
 ```
-arnold → ai    redshift → rs    vray → vray
+arnold → ai    redshift → rs    vray → vray (default)    maya → maya (default)
 ```
 
-E.g. bump nodes `{source}_{short}{Bump|Nrm}`, CC nodes `{sourceCC}_{short}`, displacement nodes `{sourceMaterial}_{short}Disp`. Driven by the `renderer` key; no configuration needed.
+For example, bump/normal nodes `{source}_{short}{Bump|Nrm}`, CC nodes `{sourceCC}_{short}`, displacement nodes `{sourceMaterial}_{short}Disp`. These are driven by the `renderer` registry entry with no Python changes; `material.short_name` only sets the converted material node's name suffix and does not affect these node names.
 
 ### Other Rules
 
@@ -567,16 +614,17 @@ E.g. bump nodes `{source}_{short}{Bump|Nrm}`, CC nodes `{sourceCC}_{short}`, dis
 
 ## Checklist
 
-Complete list for adding a material type (currently for the supported renderers; a brand-new renderer first requires handling the `schema.py` whitelist and related validation limits):
+Complete list for adding or extending material types and renderers (JSON-only within the existing generic capabilities; new Builder channel strategies, CC codecs/algorithms, or renderer-provided texture nodes still require Python and tests):
 
 - [ ] Verified the real Maya node type name via `cmds.shadingNode` (case-sensitive)
-- [ ] `config/material/<NodeType>.json`: `material` block contains `node_type` / `renderer` (current whitelist: arnold/redshift/vray) / `uiPanel_display_name`
+- [ ] `config/renderers.json` registers the renderer (add an entry for a new renderer; optional `short_name` / `alpha_is_luminance`; registered-but-unused entries are allowed)
+- [ ] `config/material/<NodeType>.json`: `material` block contains `node_type` / `renderer` (registered, not a `native` group) / `uiPanel_display_name`
 - [ ] Attribute section keys match the universal attribute table exactly; unsupported entries use `""` or omit the section
 - [ ] Attributes needing toggles/defaults have prerequisites configured (material-level or attribute-level)
 - [ ] Source attributes stored as glossiness (inverse of roughness) are declared in `material.invert` (with the toggle condition)
 - [ ] `displacement` block filled correctly per sentinel semantics (or confirmed unsupported)
 - [ ] `bumpNormal.json` has a same-named `renderer` section (bump + normal), with the correct mode among the three
-- [ ] CC filenames match node types and each renderer has one default target; adding a CC node configuration itself needs no Python changes (except for a brand-new renderer).
+- [ ] CC filenames match node types and each renderer has one default target; under a registered renderer, adding CC config needs no Python changes (a new renderer also only needs registry and JSON; new CC algorithms still do).
 - [ ] Test source and target modes separately, confirm unsupported non-neutral values appear in `issues`, and record the maximum linear EXR channel error (≤ 0.05).
 - [ ] Ran Log-tab Config Validation: no ERROR/WARN (whole-group SKIP due to missing plugins is normal)
 - [ ] `python -m pytest tests/ -v` passes
@@ -590,9 +638,9 @@ Complete list for adding a material type (currently for the supported renderers;
 | Symptom | Root Cause |
 |---|---|
 | Conversion does nothing | `material.node_type` mismatches the real Maya type name (case-sensitive) |
-| New material missing from dropdowns | JSON parse failure (check ConfigLoader ERROR logs); or file not under `config/material/` |
+| New material missing from dropdowns | JSON parse failure (check ConfigLoader ERROR logs); file not under `config/material/`; `renderer` is unregistered, misspelled, or uses a `native` group; or `renderers.json` itself is missing/invalid |
 | Some attributes arrive empty | Value is `""` (treated as unsupported); or key mismatches the universal attribute table |
-| Bump/normal not converted | Missing renderer section in `bumpNormal.json`, or its key differs from the material JSON's `renderer` value |
+| Bump/normal not converted | Missing renderer section in `bumpNormal.json`, its key differs from the material JSON's `renderer` value, or the non-native section has no matching material config (loader/validation reports ERROR) |
 | CC chain not converted or target plug unwired | The whole `colorCorrection/` directory is missing or invalid (whole directory not published; upstream plugs pass through as ordinary connections); the source CC is unrecognized (type not in loaded config); or the source CC is recognized but the target renderer has no CC config (connected raw input is direct-connected; constant-only input is critical; an indirect chain reports `unsupported` and stays unwired; see [conversion spec](CONVERSION_SPEC.md#cc-missing-config)) |
 | Validation reports attribute not existing | Mapped Maya attribute name misspelled; whole-group SKIP means the plugin isn't installed (normally ignored) |
 | Hue conversion results off | `period` / `center` / `range` mismatch the renderer's actual scale or hard bounds |

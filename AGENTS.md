@@ -22,8 +22,7 @@
 
 ### 渲染器配置驱动
 
-- **未经用户明确同意，禁止在 Python 业务代码中硬编码渲染器名称、类型名或专属分支。** 渲染器差异通过 JSON 配置声明。
-- 配置驱动是架构目标，所有渲染器映射在 `config/*.json` 中。受支持渲染器（`arnold` / `redshift` / `vray`）下新增材质类型只需在 `config/material/` 添加 JSON，无需改代码；**当前限制**：`core/config/schema.py` 的 `VALID_RENDERERS` 仍只接受这三个渲染器（`bumpNormal.json` 校验另有 `maya`），新增全新渲染器仍需调整该校验白名单等代码。新增 CC 节点配置与新增完整渲染器支持是两个概念。
+- **未经用户明确同意，禁止在 Python 业务代码中硬编码渲染器名称、类型名或专属分支。** 渲染器标识与渲染器级策略统一由 `config/renderers.json` 声明：合法标识、节点命名缩写 `short_name`、Alpha Is Luminance 策略 `alpha_is_luminance` 与 Maya 原生分组 `native`。`core/config/renderer_registry.py` 提供 schema 与 loader 共用的解析、默认值和校验；材质/CC 节点级 `plugin` 不进入注册表。注册表允许暂未被引用的条目；材质、CC、bumpNormal 引用未注册渲染器报 ERROR，原生分组可无材质且不能作为 `material.renderer`，非原生 CC/bumpNormal 段须有对应材质配置。在现有通用转换能力内新增渲染器只需注册条目并添加现有结构 JSON，无需改 Python；新增 Builder 通道策略、CC 编解码/算法或渲染器自带纹理节点等通用能力仍需改代码。新增材质类型只需在 `config/material/` 添加 JSON。
 
 ### Maya API 与节点铁律
 
@@ -33,12 +32,7 @@
 - **旧节点永不删除**：转换后的材质/凹凸/CC/置换节点保留在场景中，仅从 shadingEngine 断开连接；不添加删除逻辑。
 - 属性传递循环跳过 `normal_bump`、`displacementScale`、`displacementTexture`；永远不要从跳过列表移除。
 - 置换配置 `node_type: "displacementShader"` 是**哨兵值**（把纹理直接连到 `SG.displacementShader`），不是真正的节点类型名；真正需要创建节点的类型（如 `RedshiftDisplacement`）才触发节点创建。Debug 校验会实际创建 `displacementShader` 节点校验属性。
-- `renderer_map` 命名约定（仅在需要缩写时使用）：
-
-```python
-renderer_map = {"arnold": "ai", "redshift": "rs", "vray": "vray"}
-renderer_short = renderer_map.get(target_renderer, target_renderer)  # 回退为原名
-```
+- 节点命名缩写由 `config/renderers.json` 的 `short_name` 声明，缺省回退 renderer ID；消费方通过 `ConfigLoader.get_renderer_short_name(renderer)` 查询，禁止维护 Python 缩写表。材质 JSON 的 `material.short_name` 是转换后材质命名后缀，与渲染器节点缩写无关。
 
 ## 架构与模块边界
 
@@ -81,7 +75,7 @@ from . import QtWidgets, shiboken    # main_window.py
 
 ### 转换模块
 
-- `attribute.py`：属性收集与传递 + 黑色颜色自动归零 + Alpha Is Luminance 自动开启（按目标配置实际属性名扫描、递归上游追踪、opacity 豁免、Redshift 跳过）+ 源属性反转（`material.invert` 声明的通道按 `1 - x` 反转；贴图/CC 连接在目标插槽前串入 Maya `reverse` 节点，源链不动）。
+- `attribute.py`：属性收集与传递 + 黑色颜色自动归零 + Alpha Is Luminance 自动开启（按目标配置实际属性名扫描、递归上游追踪、opacity 豁免；是否执行取目标渲染器在 `renderers.json` 的 `alpha_is_luminance`，缺省 `true`，Redshift 显式 `false` 跳过）+ 源属性反转（`material.invert` 声明的通道按 `1 - x` 反转；贴图/CC 连接在目标插槽前串入 Maya `reverse` 节点，源链不动）。
 - `bump.py`：凹凸/法线节点检测与转换（独立节点 / 共享类型 / 材质内嵌）。
 - `displacement.py`：置换节点转换（Redshift ↔ 原生 `displacementShader`）；逐 shadingEngine 转换；一次性枚举源材质全部 SG 传入，源置换相同的 SG 复用同一目标节点。
 - `cc.py` + `cc_mapping.py` + `cc_parameters.py`（后两者为纯 Python，可离线单测）：
@@ -105,7 +99,7 @@ from . import QtWidgets, shiboken    # main_window.py
 - `core/builder/material_builder.py`：`MaterialBuilder.build(node_type, ...)` 从纹理路径组装材质网络（不含 `use_nrm`/`use_disp`：normal/bump 模式由 `channel_options` 推导、缺省 normal，置换由 `input_paths` 是否含 `displacementTexture` 决定）。`build()` 包裹 `undoInfo` open/close（实际在 `_build()`），单次构建一步撤销；`BatchBuilder` 外层 chunk 与之嵌套合并。`core/builder/context.py` 负责命名/建节点并持有 `config`。
 - **Builder 复用 Convert 配置体系**：`config/material/*.json` 的 `node_type`/`plugin`/属性映射 + `bumpNormal.json` + `config/colorCorrection/`（经 `cc_target_by_renderer` 取默认目标的 `node_type`/`input`/`output`），另加 `config/builder_naming.json`（命名约定 + `ramp_stops` 完整链 ramp 黑→白停靠点）。
 - 完整链 ramp 配置失败（无效/缺失 `ramp_stops`、停靠点写入失败）记入 `last_build_issues`（非关键 issue，构建结果 `with_issues`），绝不静默报成功。
-- `material.builder_prerequisites` 声明 Builder 专用**逐通道**前置开关，由 `core/scene/prerequisites.py:apply_prerequisite_dict()` 消费。V-Ray `translucencyMode = 6` 启用新版 SSS；`sssOn` 是 Legacy SSS 开关（UI 默认隐藏，置 1 会隐藏/忽略 `translucencyAmount`），**不是**通用 SSS 总开关。禁止在 Python 中硬编码渲染器属性名；`material.output`（缺省 `outColor`）声明材质输出属性；无独立渲染器规格文件，新增材质自动出现在 Builder 下拉框。
+- `material.builder_prerequisites` 声明 Builder 专用**逐通道**前置开关，由 `core/scene/prerequisites.py:apply_prerequisite_dict()` 消费。V-Ray `translucencyMode = 6` 启用新版 SSS；`sssOn` 是 Legacy SSS 开关（UI 默认隐藏，置 1 会隐藏/忽略 `translucencyAmount`），**不是**通用 SSS 总开关。禁止在 Python 中硬编码渲染器属性名；`material.output`（缺省 `outColor`）声明材质输出属性；渲染器级注册信息由 `config/renderers.json` 管理，新增材质仍自动出现在 Builder 下拉框。
 - 手动/批量数据、内部建链一律使用通用属性名（如 `baseColor`、`specularRoughness`）；颜色通道权重属性由 `color_weight_pairs` 推导，禁止在 `MaterialBuilder` 维护重复字典。
 - **Builder 可扩展边界**：Convert 可由属性 JSON 扩展，但 Builder 只支持已实现通道策略（`color`、`float`、`roughness`、`normal_bump`、`displacement`）。颜色通道经 `_build_color_chain(common_attr, name_key, ...)` 参数化构建；标量通道（roughness/metallic/opacity）经 `_build_scalar_chain(...)` 构建，`use_full_chain` 为**必填**参数且**只作用于 `specularRoughness`**：`metallic`/`opacity` 显式传 `False` 恒直连、不插 ramp。新增“普通属性”仍需在 `MaterialBuilder` 添加或扩展 Python 建链函数，不能仅靠 JSON 配置。
 
@@ -124,14 +118,14 @@ from . import QtWidgets, shiboken    # main_window.py
 
 ### ConfigLoader 与配置校验
 
-- `core/config/loader.py` 读取 JSON 并提供查询方法；`MainWindow` 创建唯一实例并注入 `BuilderContext` / `ConverterTab` / `ColorspaceTab` / `NodeToolsTab`，其余组件经 `ctx.config` 共享。按文件名排序加载；重复 `node_type` 保留首个并记 ERROR；校验失败整目录拒绝，不发布半成品。
-- `core/config/schema.py`：纯 Python 离线结构校验（必需/未知字段与类型、`material.renderer` 取值、重复 `node_type`、各段/`prerequisites`/`invert`/`extra_nodes` 结构、`normal_space` 值域、CC 公共参数/模式唯一性/编码与算法组合/编码类型推导/范围/`writable`/`target_modes`/唯一默认目标、跨配置引用、`builder_naming` 数组长度），返回带 `filename`/`field_path` 的 `ConfigIssue`。
+- `core/config/loader.py` 读取 JSON 并提供查询方法；先加载 `renderers.json` 注册表。注册表缺失/损坏记录 ERROR 且不发布材质、bumpNormal、CC 配置，非渲染器配置仍加载；未注册或原生 renderer 的材质、未注册/无对应材质/未注册 renderer 的 bumpNormal 段与 CC 不发布（CC 仍整目录原子拒绝）。`MainWindow` 创建唯一实例并注入 `BuilderContext` / `ConverterTab` / `ColorspaceTab` / `NodeToolsTab`，其余组件经 `ctx.config` 共享。按文件名排序加载；重复 `node_type` 保留首个并记 ERROR；校验失败整目录拒绝，不发布半成品。
+- `core/config/schema.py`：纯 Python 离线结构校验（`renderers.json` 注册表与渲染器成员/跨引用、必需/未知字段与类型、重复 `node_type`、各段/`prerequisites`/`invert`/`extra_nodes` 结构、`normal_space` 值域、CC 公共参数/模式唯一性/编码与算法组合/编码类型推导/范围/`writable`/`target_modes`/唯一默认目标、`builder_naming` 数组长度），返回带 `filename`/`field_path` 的 `ConfigIssue`。注册表根错误不产生级联 unknown renderer；独立 CC 目录校验不依赖注册表或材质配置。
 - `core/config/validator.py`：`validate_all()` 先跑离线校验，再用临时节点校验 Maya 实体（`node_type` 与属性拼写/类型/枚举/硬范围），结束清理。插件加载检测用 `pluginInfo(loaded)` + `loadPlugin`；加载失败（未安装/不兼容）时整组标记 SKIP 并跳过，绝不产生 ERROR/WARN；SKIP 计入 summary 的 skip 数，不计入失败数。
 - `ui/tabs/log_tab.py`：Log 标签页顶部 Config Validation 控件 + 全局 `LogViewer`，共用同一日志表。
 
 ### 材质 JSON 与 bumpNormal
 
-- 材质 JSON 的 `material` 块必须含 `node_type`、`uiPanel_display_name`（UI 下拉框名称）、`renderer`（`"arnold"` / `"redshift"` / `"vray"`，转换逻辑识别归属）和属性映射。受支持渲染器下新增材质类型只需在 `config/material/` 添加 JSON，无需改 Python；新增全新渲染器需先按上述硬性规则调整校验白名单等代码；源属性以 glossiness（roughness 反值）存储时另配 `material.invert` 条件反转（见 `docs/CONFIG_GUIDE_zh.md`），仍无需改 Python。
+- 材质 JSON 的 `material` 块必须含 `node_type`、`uiPanel_display_name`（UI 下拉框名称）、`renderer`（须在 `config/renderers.json` 注册且不能是 `native` 分组；转换逻辑识别归属）、`plugin`（可选，保留在材质级）和属性映射。新增材质类型只需在 `config/material/` 添加 JSON；新增渲染器先注册条目并按 [CONFIG_GUIDE](docs/CONFIG_GUIDE_zh.md) 添加材质及其他可选配置；源属性以 glossiness（roughness 反值）存储时另配 `material.invert` 条件反转。
 
 - `bumpNormal.json` 的字段表、模式值、`normal_space`、`common` 兜底规则、`normal.extra_nodes`（内嵌路径 `path`，继承 `file_source` 且不在 extra 重复声明，复用 `place2dTexture`/命名规则）详见 `docs/CONFIG_GUIDE_zh.md`。**新增字段必须接入消费代码**，禁止添加无消费方的键。`extra_nodes` 中 `path` 为空按跳过（不计失败）；关键物化失败（建 `file`、写 `fileTextureName`、任一 `place2dTexture → file` 连接失败）记 ERROR 并让整个材质转换失败，新建节点保留在场景。
 - 已知扩展点（未实施）：`MaterialBuilder.make_tex` 固定创建 Maya `file` + p2d；未来若需渲染器自带 tex node，bump/normal 段需增加可选 `texture_node`（默认 `"file"`）/`texture_path_attr`（`"fileTextureName"`）/`texture_use_p2d`（`true`）/`texture_out`（`"outColor"`）；`alphaIsLuminance` 与 p2d 连接仅对 `file` 生效。实施后移除本节。
@@ -202,6 +196,8 @@ from . import QtWidgets, shiboken    # main_window.py
 | 转换后共享 CC 的源材质、未选中材质或中间节点被改写 | 跨渲染器原地替换会重定向源 CC 的全部下游信号插槽并断开旧链接；中间节点与旧 CC 保留，不复制节点、不插入补偿节点。操作改写原网络，先保存场景；同渲染器复用原链不改写 |
 | CC 未验证/近似映射被写入目标 | 未标 `writable: false` 或缺 `accepts` 守卫；仅已确认映射可写（Redshift default 仅 Level、updated 额外受保护 S∈[0,1] 与实测 Gamma/Level 组合、Maya 全部检测专用、V-Ray advanced_gain 的 gain/offset 与受保护 Gamma 组合）；源侧非中性值报告不传播；S>1、负参数、非中性对比度、未验证模式/组合记 WARN 并保留可表示参数 |
 | CC 模式切换/节点创建/关键接线失败后 SG 仍改接 | 目标模式配置/切换/验证、节点创建、CC 输入或关键接线失败为 critical 并中止材质提交；该材质已改写的 CC 边会回滚，回滚失败记入 `rollback_failures` 与 `reason`；普通参数写入/回读失败仅 WARN `issues` 并保留可用接线；派生参数组恢复无法确认为 critical `recovery_failed` |
+| 新增渲染器报 `unknown renderer` 或 `native renderer group` | `renderer` 未在 `config/renderers.json` 注册、拼写错误，或把 `native` 分组（如 `maya`）用作 `material.renderer`；注册表损坏时先修复其结构错误 |
+| Alpha Is Luminance 未按预期开启或跳过 | 检查目标渲染器在 `config/renderers.json` 的 `alpha_is_luminance`（缺省 `true`；现有 Redshift 配置为 `false`），不是代码分支 |
 | 转换失败后场景一半新一半旧 | 提交已事务化：SG 接线快照不可读时改接前中止（`reason` + `sg_failures`，计入 `unwired`，场景零改动）；快照完整时任一 SG 接线失败只回滚实际改写过的 SG（`restored`/`sg_failures`/`wired_before_rollback`；锁定插槽无法恢复记 ERROR） |
 | 批处理中重复点击产生两次构建 | `OperationGuard` 拒绝重入并禁用提交控件；Maya 场景命令仍在主线程 |
 | Redshift hue=0 转 Arnold 得到 -1 | 各渲染器 hue 周期/中性点语义不同 — 新 CC 配置以 `hue_degrees` 的 `period`/`center` 声明（Arnold `period=1, center=0`，其余 `period=360`，Maya `center=0`；旧 `hue_range`/`hue_center` 已移除） |

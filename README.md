@@ -154,7 +154,7 @@ Single letters (`d`/`b`/`s`/`g`…) have no built-in table because their meaning
 
 - Global structured log viewer with level, source, and text filters
 - Opening the log leaves the Maya selection unchanged. To select the nodes involved in a particular finding, right-click its log entry and choose **Select Node**.
-- Config Validation controls for checking all JSON config spelling against actual Maya node types (materials / `bumpNormal.json` / `colorCorrection/`)
+- **Config Validation** controls for checking all JSON config spelling against actual Maya node types (materials / `bumpNormal.json` / `colorCorrection/`) plus full registry and cross-reference validation (`renderers.json`)
 - Creates temporary nodes to check `node_type` and every mapped attribute (incl. prerequisites, invert and displacement), then cleans up
 - Renderers without an installed plugin are auto-loaded when possible, otherwise skipped entirely (never misreported as spelling errors)
 
@@ -168,7 +168,7 @@ Source material → [Source JSON config] → Universal format → [Target JSON c
 ### Key Design Principles
 - **Config-driven**: All renderer mappings defined in JSON files, zero hardcoded attribute names in Python code
 - **Config-driven CC types**: Color-correction node detection reads the node types defined in `config/colorCorrection/`; under a currently supported renderer, adding a configured CC node type requires no Python type-list update
-- **Config-driven extension**: Under the currently supported renderers (`arnold` / `redshift` / `vray`), adding a material type is adding `config/material/<NodeType>.json` with no business-code changes. Adding a brand-new renderer currently still requires updating the `VALID_RENDERERS` whitelist in `material_convert/core/config/schema.py` and related validation; adding a CC node configuration is separate from adding full renderer support. Config-driven mappings remain the architecture goal
+- **Config-driven extension**: `config/renderers.json` is the single source for valid renderer IDs, node naming abbreviations (`short_name`), the Alpha Is Luminance policy (`alpha_is_luminance`) and Maya native groups (`native`). Adding a material type means adding `config/material/<NodeType>.json`; adding a renderer within the existing generic conversion capabilities (attribute/CC/bump mappings, Maya `file` + `p2d` texture chain, implemented Builder channel strategies) means registering it and adding material plus optional bumpNormal/CC/displacement JSON—no Python changes. New Builder channel strategies, CC codecs/algorithms, or renderer-provided texture nodes still require extending Python code and tests.
 - **Modular converters**: 4 independent modules handle attribute transfer, bump/normal, color correction, and displacement
 - **Domain-layered core**: `material_convert.core` is split into `config`, `scene`, `texture`, `conversion`, `builder`, and `colorspace` subpackages; one-way dependencies, relative internal imports and offline-safe pure modules are enforced by `tests/test_core_architecture.py`
 - **Unified imports**: PySide version detection centralized in `material_convert/ui/__init__.py`
@@ -191,6 +191,7 @@ materialConvert/
 │   │   ├── RedshiftOpenPBRMaterial.json
 │   │   ├── RedshiftStandardMaterial.json
 │   │   └── VRayMtl.json
+│   ├── renderers.json                    # Renderer registry, abbreviations and Alpha Is Luminance policy
 │   ├── builder_naming.json               # Material Builder naming conventions
 │   ├── bumpNormal.json                   # Bump/normal node mappings
 │   ├── colorCorrection/                  # Color correction node mappings
@@ -231,6 +232,7 @@ materialConvert/
 │   │   │   ├── __init__.py
 │   │   │   ├── cc_encoding.py            # CC encoding table shared by schema and loader
 │   │   │   ├── loader.py                 # JSON config parser
+│   │   │   ├── renderer_registry.py      # Shared renderer registry parser/defaults (pure Python)
 │   │   │   ├── schema.py                 # Offline JSON structure validation (pure Python)
 │   │   │   └── validator.py              # JSON config validation (Log tab)
 │   │   ├── conversion/                   # Material conversion domain

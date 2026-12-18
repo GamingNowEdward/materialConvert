@@ -8,6 +8,7 @@ must stay distinguishable from "source data could not be read".
 import types
 
 from material_convert.core.conversion import displacement as displacement_module
+from material_convert.core.config.loader import ConfigLoader
 from material_convert.core.conversion.displacement import DisplacementConverter
 from material_convert.core.logger import LogLevel, Logger
 
@@ -38,6 +39,7 @@ class FakeCmds:
         self.connect_errors = {}
         self.setattr_errors = {}
         self.outputs_exist = True
+        self.requested_names = []
 
     def listConnections(self, plug, **kwargs):
         value = self.conns.get(plug, [])
@@ -71,6 +73,7 @@ class FakeCmds:
             raise self.shading_node_error
         name = "disp%d" % (len(self.created) + 1)
         self.created.append(name)
+        self.requested_names.append(kwargs.get("name"))
         return name
 
     def connectAttr(self, src, dst, force=True):
@@ -101,7 +104,7 @@ def _converter(monkeypatch, cmds=None, utils=None, log=None):
     fake = cmds or FakeCmds()
     monkeypatch.setattr(displacement_module, "cmds", fake)
     log = log or Logger()
-    conv = DisplacementConverter(None, utils or FakeUtils(), logger=log)
+    conv = DisplacementConverter(ConfigLoader(), utils or FakeUtils(), logger=log)
     return conv, fake, log
 
 
@@ -123,6 +126,20 @@ def test_prepare_plans_without_committing_to_sg(monkeypatch):
     assert fake.connect_calls == []  # nothing committed yet
     assert conv.utils.connected == [("tex1.outAlpha", "disp1.displacement")]
     assert fake.attrs["disp1.scale"] == 0.5
+    assert fake.requested_names == ["mat_rsDisp"]
+
+
+def test_displacement_node_name_uses_configured_renderer_short_name(monkeypatch):
+    conv, fake, _log = _converter(monkeypatch)
+    fake.conns["mat.displacement"] = ["tex1.outAlpha"]
+    fake.exists = {"disp1.out"}
+    monkeypatch.setattr(conv.config, "get_renderer_short_name",
+                        lambda renderer: "zz")
+
+    plan = _prepare(conv)
+
+    assert plan.ok
+    assert fake.requested_names == ["mat_zzDisp"]
 
 
 def test_apply_commits_to_each_sg(monkeypatch):

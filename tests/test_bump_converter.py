@@ -93,6 +93,19 @@ def test_object_space_survives_redshift_to_maya(monkeypatch):
     assert ("bn1_mayaNrm.bumpInterp", 2) in fake.set_calls
 
 
+def test_bump_node_name_uses_configured_renderer_short_name(monkeypatch):
+    converter, fake, _utils = _make(monkeypatch, input_type=2)
+    fake.node_types["target"] = "bump2d_target"
+    monkeypatch.setattr(converter.config, "get_renderer_short_name",
+                        lambda renderer: "zz")
+
+    outcome = converter.convert("src_mat", "target", "redshift", "maya")
+
+    assert outcome
+    assert ("bn1_zzNrm.bumpInterp", 2) in fake.set_calls
+    assert ("bump2d", "bn1_zzNrm") in fake.created
+
+
 def test_tangent_space_writes_tangent_value(monkeypatch):
     converter, fake, _utils = _make(monkeypatch, input_type=1)
 

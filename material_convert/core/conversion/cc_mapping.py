@@ -48,6 +48,7 @@ class SourceAnalysis:
     parameters: dict = field(default_factory=dict)
     issues: tuple = ()
     omitted_neutral: tuple = ()
+    unavailable_parameters: frozenset = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True)
@@ -738,6 +739,7 @@ def evaluate_source(cc_config, source_node, switch_readings,
                 merged = _combine_values(
                     parameter, merged, value, combine, spec)
         except CCValueError as exc:  # noqa: silent-fallback converted to structured CC issue/error
+            failed_parameters.add(parameter)
             issues.append(make_issue(
                 source_node, parameter, exc.reason_code,
                 detail=f"failed to combine duplicate mappings: {exc}",
@@ -781,6 +783,7 @@ def evaluate_source(cc_config, source_node, switch_readings,
                      ReadState.DRIVEN):
             issues.append(_observation_issue(
                 source_node, mapping, observation))
+            failed_parameters.update((PARAM_CONTRAST, PARAM_CONTRAST_PIVOT))
         elif state == ReadState.OK_NEUTRAL:
             omitted.append(
                 (PARAM_CONTRAST, mapping.attribute, observation.raw))
@@ -791,6 +794,7 @@ def evaluate_source(cc_config, source_node, switch_readings,
                 attempted=observation.value,
                 attribute=mapping.attribute,
             ))
+            failed_parameters.update((PARAM_CONTRAST, PARAM_CONTRAST_PIVOT))
         else:
             unavailable = mapping_unavailable_reason(mapping)
             if unavailable is not None:
@@ -800,10 +804,13 @@ def evaluate_source(cc_config, source_node, switch_readings,
                     raw=observation.raw, attempted=observation.value,
                     attribute=mapping.attribute,
                 ))
+                failed_parameters.update((PARAM_CONTRAST, PARAM_CONTRAST_PIVOT))
             else:
                 pivot_value = None
                 pivot_raw = None
                 pivot_attribute = None
+                pivot_mapping = None
+                pivot_observation = None
                 pivot_ok = True
                 if mapping.fixed_pivot is not None:
                     if pivot_mappings:
@@ -882,7 +889,9 @@ def evaluate_source(cc_config, source_node, switch_readings,
                     ))
                     pivot_ok = False
 
-                if pivot_ok:
+                contrast_value = None
+                contrast_ok = pivot_ok
+                if contrast_ok:
                     try:
                         contrast_value = normalize_common_value(
                             PARAM_CONTRAST, observation.value, contrast_spec)
@@ -893,54 +902,77 @@ def evaluate_source(cc_config, source_node, switch_readings,
                             attempted=observation.value,
                             attribute=mapping.attribute,
                         ))
-                    else:
-                        result_parameters[PARAM_CONTRAST] = \
+                        contrast_ok = False
+                if contrast_ok:
+                    result_parameters[PARAM_CONTRAST] = \
+                        CommonParameterValue(
+                            name=PARAM_CONTRAST,
+                            value=contrast_value,
+                            algorithm=getattr(mapping, "algorithm", None),
+                            source_attribute=mapping.attribute,
+                            source_raw=observation.raw,
+                        )
+                    result_meta[PARAM_CONTRAST] = (
+                        [mapping], observation, contrast_value)
+                    if pivot_value is not None:
+                        result_parameters[PARAM_CONTRAST_PIVOT] = \
                             CommonParameterValue(
-                                name=PARAM_CONTRAST,
-                                value=contrast_value,
-                                algorithm=getattr(mapping, "algorithm", None),
-                                source_attribute=mapping.attribute,
-                                source_raw=observation.raw,
+                                name=PARAM_CONTRAST_PIVOT,
+                                value=pivot_value,
+                                algorithm=None,
+                                source_attribute=pivot_attribute or "",
+                                source_raw=pivot_raw,
                             )
-                        if pivot_value is not None:
-                            result_parameters[PARAM_CONTRAST_PIVOT] = \
-                                CommonParameterValue(
-                                    name=PARAM_CONTRAST_PIVOT,
-                                    value=pivot_value,
-                                    algorithm=None,
-                                    source_attribute=pivot_attribute or "",
-                                    source_raw=pivot_raw,
-                                )
+                        if (pivot_mapping is not None
+                                and pivot_observation is not None):
+                            result_meta[PARAM_CONTRAST_PIVOT] = (
+                                [pivot_mapping], pivot_observation, pivot_value)
+                else:
+                    failed_parameters.update((PARAM_CONTRAST, PARAM_CONTRAST_PIVOT))
 
     blocked = set(failed_parameters)
-    for parameter in list(result_meta):
-        if parameter not in result_parameters:
-            continue
-        mappings_for_param, observation, merged = result_meta[parameter]
-        failure = None
-        for mapping in mappings_for_param:
-            failure = _check_accepts(
-                mapping, merged, result_parameters, specs, blocked)
-            if failure is not None:
-                attribute = mapping.attribute
-                break
-        if failure is None:
-            continue
-        reason, detail = failure
-        mapping = mappings_for_param[0]
-        result_parameters.pop(parameter, None)
-        blocked.add(parameter)
-        issues.append(make_issue(
-            source_node, parameter, reason, detail=detail,
-            raw=observation.raw, attempted=merged,
-            attribute=attribute,
-        ))
+    while True:
+        changed = False
+        for parameter in list(result_meta):
+            if parameter not in result_parameters:
+                continue
+            mappings_for_param, observation, merged = result_meta[parameter]
+            failure = None
+            attribute = mappings_for_param[0].attribute
+            for mapping in mappings_for_param:
+                failure = _check_accepts(
+                    mapping, merged, result_parameters, specs, blocked)
+                if failure is not None:
+                    attribute = mapping.attribute
+                    break
+            if failure is None:
+                continue
+            reason, detail = failure
+            if parameter == PARAM_CONTRAST:
+                affected = (PARAM_CONTRAST, PARAM_CONTRAST_PIVOT)
+            elif parameter == PARAM_CONTRAST_PIVOT:
+                affected = (PARAM_CONTRAST_PIVOT, PARAM_CONTRAST)
+            else:
+                affected = (parameter,)
+            for name in affected:
+                result_parameters.pop(name, None)
+                blocked.add(name)
+            issues.append(make_issue(
+                source_node, parameter, reason, detail=detail,
+                raw=observation.raw, attempted=merged,
+                attribute=attribute,
+            ))
+            changed = True
+            break
+        if not changed:
+            break
 
     return SourceAnalysis(
         mode=mode,
         parameters=result_parameters,
         issues=tuple(issues),
         omitted_neutral=tuple(omitted),
+        unavailable_parameters=frozenset(blocked),
     )
 
 
@@ -1019,7 +1051,7 @@ def _encode_derived(derived, common_parameter, parameters, specs):
 
 
 def _encode_parameter_candidates(parameter, common_parameter, mappings, spec,
-                                 parameters=None, specs=None):
+                                 parameters=None, specs=None, blocked=()):
     parameters = parameters if parameters is not None else {}
     specs = specs if specs is not None else {}
     errors = []
@@ -1033,7 +1065,7 @@ def _encode_parameter_candidates(parameter, common_parameter, mappings, spec,
             errors.append((unavailable[0], unavailable[1], None))
             continue
         guard_failure = _check_accepts(
-            mapping, common_parameter.value, parameters, specs)
+            mapping, common_parameter.value, parameters, specs, blocked)
         if guard_failure is not None:
             errors.append((
                 guard_failure[0], guard_failure[1], common_parameter.value))
@@ -1081,8 +1113,11 @@ def _encode_parameter_candidates(parameter, common_parameter, mappings, spec,
     return None, None, [], [], errors, ()
 
 
+_ACCEPTS_GUARD_REASONS = frozenset({"out_of_scope", "unsupported_combination"})
+
+
 def _evaluate_mode(cc_config, source_node, common_parameters, mode,
-                   target_renderer):
+                   target_renderer, unavailable_parameters=()):
     specs = getattr(cc_config, "parameters", None) or {}
     by_parameter = {}
     for mapping in mode.params:
@@ -1092,6 +1127,8 @@ def _evaluate_mode(cc_config, source_node, common_parameters, mode,
         name for name in common_parameters
         if name != PARAM_CONTRAST_PIVOT or PARAM_CONTRAST in common_parameters
     }
+    blocked = set(unavailable_parameters)
+    failed_here = set()
     selections = {}
     supported = set()
     issues = []
@@ -1103,153 +1140,210 @@ def _evaluate_mode(cc_config, source_node, common_parameters, mode,
             target_renderer=target_renderer, attribute=attribute,
         ))
 
-    for parameter, common in common_parameters.items():
-        if parameter in (PARAM_CONTRAST, PARAM_CONTRAST_PIVOT):
+    while True:
+        pass_selections = {}
+        pass_supported = set()
+        pass_extras = []
+        pass_failed = False
+
+        for parameter, common in common_parameters.items():
+            if parameter in (PARAM_CONTRAST, PARAM_CONTRAST_PIVOT):
+                continue
+            if parameter in failed_here:
+                continue
+            spec = specs.get(parameter)
+            mappings = by_parameter.get(parameter, [])
+            if not mappings:
+                failed_here.add(parameter)
+                blocked.add(parameter)
+                add_issue(parameter, "not_mapped",
+                          f"parameter '{parameter}' is not mapped in target "
+                          f"mode '{mode.id}'", common.value, None, "")
+                pass_failed = True
+                continue
+            (selected, raw, resets, extra, errors,
+             derived_values) = _encode_parameter_candidates(
+                parameter, common, mappings, spec,
+                common_parameters, specs, blocked)
+            if selected is None:
+                reason = errors[0][0] if errors else "not_mapped"
+                detail = "; ".join(item[1] for item in errors) or \
+                    f"no mapping for '{parameter}' in mode '{mode.id}'"
+                attempted = next(
+                    (item[2] for item in errors if item[2] is not None), None)
+                failed_here.add(parameter)
+                blocked.add(parameter)
+                add_issue(parameter, reason, detail, common.value, attempted,
+                          mappings[0].attribute)
+                pass_failed = True
+                continue
+            pass_selections[parameter] = _ParameterSelection(
+                mapping=selected, raw=raw, resets=tuple(resets),
+                derived=derived_values)
+            pass_supported.add(parameter)
+            for attribute, _reason, detail, attempted in extra:
+                pass_extras.append((parameter, attribute, detail, attempted))
+
+        if (PARAM_CONTRAST in common_parameters
+                and PARAM_CONTRAST not in failed_here):
+            contrast = common_parameters[PARAM_CONTRAST]
+            contrast_spec = specs.get(PARAM_CONTRAST)
+            mappings = by_parameter.get(PARAM_CONTRAST, [])
+            pivot_common = common_parameters.get(PARAM_CONTRAST_PIVOT)
+            if not mappings:
+                failed_here.update((PARAM_CONTRAST, PARAM_CONTRAST_PIVOT))
+                blocked.update((PARAM_CONTRAST, PARAM_CONTRAST_PIVOT))
+                add_issue(PARAM_CONTRAST, "not_mapped",
+                          "parameter 'contrast' is not mapped in target mode "
+                          f"'{mode.id}'", contrast.value, None, "")
+                pass_failed = True
+            else:
+                errors = []
+                pivot_guard_failure = None
+                selected_info = None
+                for mapping in mappings:
+                    algorithm_error = _algorithm_error(contrast, mapping)
+                    if algorithm_error is not None:
+                        errors.append((algorithm_error[0], algorithm_error[1],
+                                       None))
+                        continue
+                    unavailable = mapping_unavailable_reason(mapping)
+                    if unavailable is not None:
+                        errors.append((unavailable[0], unavailable[1], None))
+                        continue
+                    pivot_selection = None
+                    fixed_pivot_match = False
+                    if mapping.fixed_pivot is not None:
+                        if pivot_common is None:
+                            errors.append((
+                                "pivot_missing",
+                                "target contrast uses a fixed pivot but the "
+                                "source contrast pivot is missing",
+                                None,
+                            ))
+                            continue
+                        if not values_close(pivot_common.value,
+                                            mapping.fixed_pivot):
+                            errors.append((
+                                "pivot_mismatch",
+                                f"source pivot {pivot_common.value!r} does not "
+                                f"match target fixed pivot "
+                                f"{mapping.fixed_pivot!r}",
+                                mapping.fixed_pivot,
+                            ))
+                            continue
+                        fixed_pivot_match = True
+                    else:
+                        pivot_mappings = by_parameter.get(
+                            PARAM_CONTRAST_PIVOT, [])
+                        if not pivot_mappings:
+                            errors.append((
+                                "pivot_missing",
+                                "target contrast has no fixed pivot and no "
+                                "contrast_pivot mapping",
+                                None,
+                            ))
+                            continue
+                        if pivot_common is None:
+                            errors.append((
+                                "pivot_missing",
+                                "source contrast pivot is required by the "
+                                "target contrast mode",
+                                None,
+                            ))
+                            continue
+                        pivot_spec = specs.get(PARAM_CONTRAST_PIVOT)
+                        (p_mapping, p_raw, p_resets, p_extra, p_errors,
+                         _p_derived) = _encode_parameter_candidates(
+                                PARAM_CONTRAST_PIVOT, pivot_common,
+                                pivot_mappings, pivot_spec,
+                                common_parameters, specs, blocked)
+                        if p_mapping is None:
+                            if (p_errors
+                                    and p_errors[0][0] in _ACCEPTS_GUARD_REASONS):
+                                pivot_guard_failure = (
+                                    pivot_mappings[0].attribute,
+                                    p_errors[0][0], p_errors[0][1],
+                                    p_errors[0][2],
+                                )
+                                continue
+                            reason = p_errors[0][0] if p_errors else "not_mapped"
+                            detail = "; ".join(item[1] for item in p_errors)
+                            attempted = next(
+                                (item[2] for item in p_errors
+                                 if item[2] is not None), None)
+                            errors.append((
+                                reason,
+                                f"contrast pivot cannot be represented: {detail}",
+                                attempted,
+                            ))
+                            continue
+                        pivot_selection = _ParameterSelection(
+                            mapping=p_mapping, raw=p_raw,
+                            resets=tuple(p_resets))
+                    guard_failure = _check_accepts(
+                        mapping, contrast.value, common_parameters, specs,
+                        blocked)
+                    if guard_failure is not None:
+                        errors.append((
+                            guard_failure[0], guard_failure[1],
+                            contrast.value,
+                        ))
+                        continue
+                    try:
+                        raw = encode_value(
+                            contrast.value, mapping, contrast_spec)
+                    except CCEncodeError as exc:  # noqa: silent-fallback converted to structured CC issue/error
+                        errors.append(
+                            (exc.reason_code, str(exc), exc.attempted))
+                        continue
+                    selected_info = (mapping, raw, pivot_selection,
+                                     fixed_pivot_match)
+                    break
+
+                if selected_info is None:
+                    failed_here.update((PARAM_CONTRAST, PARAM_CONTRAST_PIVOT))
+                    blocked.update((PARAM_CONTRAST, PARAM_CONTRAST_PIVOT))
+                    if pivot_guard_failure is not None:
+                        attribute, reason, detail, attempted = \
+                            pivot_guard_failure
+                        pivot_raw_value = (
+                            pivot_common.value
+                            if pivot_common is not None else None)
+                        add_issue(PARAM_CONTRAST_PIVOT, reason, detail,
+                                  pivot_raw_value, attempted, attribute)
+                    else:
+                        reason = errors[0][0] if errors else "not_mapped"
+                        detail = "; ".join(item[1] for item in errors) or \
+                            "contrast is not representable in the target mode"
+                        attempted = next(
+                            (item[2] for item in errors
+                             if item[2] is not None), None)
+                        add_issue(PARAM_CONTRAST, reason, detail,
+                                  contrast.value, attempted,
+                                  mappings[0].attribute)
+                    pass_failed = True
+                else:
+                    mapping, raw, pivot_selection, fixed_pivot_match = \
+                        selected_info
+                    pass_selections[PARAM_CONTRAST] = _ParameterSelection(
+                        mapping=mapping, raw=raw)
+                    pass_supported.add(PARAM_CONTRAST)
+                    if pivot_common is not None:
+                        pass_supported.add(PARAM_CONTRAST_PIVOT)
+                        if pivot_selection is not None:
+                            pass_selections[PARAM_CONTRAST_PIVOT] = \
+                                pivot_selection
+
+        if pass_failed:
             continue
-        spec = specs.get(parameter)
-        mappings = by_parameter.get(parameter, [])
-        if not mappings:
-            add_issue(parameter, "not_mapped",
-                      f"parameter '{parameter}' is not mapped in target "
-                      f"mode '{mode.id}'", common.value, None, "")
-            continue
-        (selected, raw, resets, extra, errors,
-         derived_values) = _encode_parameter_candidates(
-            parameter, common, mappings, spec,
-            common_parameters, specs)
-        if selected is None:
-            reason = errors[0][0] if errors else "not_mapped"
-            detail = "; ".join(item[1] for item in errors) or \
-                f"no mapping for '{parameter}' in mode '{mode.id}'"
-            attempted = next(
-                (item[2] for item in errors if item[2] is not None), None)
-            add_issue(parameter, reason, detail, common.value, attempted,
-                      mappings[0].attribute)
-            continue
-        selections[parameter] = _ParameterSelection(
-            mapping=selected, raw=raw, resets=tuple(resets),
-            derived=derived_values)
-        supported.add(parameter)
-        for attribute, _reason, detail, attempted in extra:
+        selections = pass_selections
+        supported = pass_supported
+        for parameter, attribute, detail, attempted in pass_extras:
             add_issue(
                 parameter, "neutral_encode_failed",
                 f"{attribute}: {detail}", None, attempted, attribute)
-
-    if PARAM_CONTRAST in common_parameters:
-        contrast = common_parameters[PARAM_CONTRAST]
-        contrast_spec = specs.get(PARAM_CONTRAST)
-        mappings = by_parameter.get(PARAM_CONTRAST, [])
-        pivot_common = common_parameters.get(PARAM_CONTRAST_PIVOT)
-        if not mappings:
-            add_issue(PARAM_CONTRAST, "not_mapped",
-                      "parameter 'contrast' is not mapped in target mode "
-                      f"'{mode.id}'", contrast.value, None, "")
-        else:
-            errors = []
-            selected_info = None
-            for mapping in mappings:
-                algorithm_error = _algorithm_error(contrast, mapping)
-                if algorithm_error is not None:
-                    errors.append((algorithm_error[0], algorithm_error[1],
-                                   None))
-                    continue
-                unavailable = mapping_unavailable_reason(mapping)
-                if unavailable is not None:
-                    errors.append((unavailable[0], unavailable[1], None))
-                    continue
-                pivot_selection = None
-                fixed_pivot_match = False
-                if mapping.fixed_pivot is not None:
-                    if pivot_common is None:
-                        errors.append((
-                            "pivot_missing",
-                            "target contrast uses a fixed pivot but the "
-                            "source contrast pivot is missing",
-                            None,
-                        ))
-                        continue
-                    if not values_close(pivot_common.value,
-                                        mapping.fixed_pivot):
-                        errors.append((
-                            "pivot_mismatch",
-                            f"source pivot {pivot_common.value!r} does not "
-                            f"match target fixed pivot "
-                            f"{mapping.fixed_pivot!r}",
-                            mapping.fixed_pivot,
-                        ))
-                        continue
-                    fixed_pivot_match = True
-                else:
-                    pivot_mappings = by_parameter.get(
-                        PARAM_CONTRAST_PIVOT, [])
-                    if not pivot_mappings:
-                        errors.append((
-                            "pivot_missing",
-                            "target contrast has no fixed pivot and no "
-                            "contrast_pivot mapping",
-                            None,
-                        ))
-                        continue
-                    if pivot_common is None:
-                        errors.append((
-                            "pivot_missing",
-                            "source contrast pivot is required by the target "
-                            "contrast mode",
-                            None,
-                        ))
-                        continue
-                    pivot_spec = specs.get(PARAM_CONTRAST_PIVOT)
-                    (p_mapping, p_raw, p_resets, p_extra, p_errors,
-                     _p_derived) = _encode_parameter_candidates(
-                            PARAM_CONTRAST_PIVOT, pivot_common,
-                            pivot_mappings, pivot_spec,
-                            common_parameters, specs)
-                    if p_mapping is None:
-                        reason = p_errors[0][0] if p_errors else "not_mapped"
-                        detail = "; ".join(item[1] for item in p_errors)
-                        attempted = next(
-                            (item[2] for item in p_errors
-                             if item[2] is not None), None)
-                        errors.append((
-                            reason,
-                            f"contrast pivot cannot be represented: {detail}",
-                            attempted,
-                        ))
-                        continue
-                    pivot_selection = _ParameterSelection(
-                        mapping=p_mapping, raw=p_raw,
-                        resets=tuple(p_resets))
-                try:
-                    raw = encode_value(contrast.value, mapping, contrast_spec)
-                except CCEncodeError as exc:  # noqa: silent-fallback converted to structured CC issue/error
-                    errors.append((exc.reason_code, str(exc), exc.attempted))
-                    continue
-                selected_info = (mapping, raw, pivot_selection,
-                                 fixed_pivot_match)
-                break
-
-            if selected_info is None:
-                reason = errors[0][0] if errors else "not_mapped"
-                detail = "; ".join(item[1] for item in errors) or \
-                    "contrast is not representable in the target mode"
-                attempted = next(
-                    (item[2] for item in errors if item[2] is not None), None)
-                add_issue(PARAM_CONTRAST, reason, detail, contrast.value,
-                          attempted, mappings[0].attribute)
-            else:
-                mapping, raw, pivot_selection, fixed_pivot_match = \
-                    selected_info
-                selections[PARAM_CONTRAST] = _ParameterSelection(
-                    mapping=mapping, raw=raw)
-                supported.add(PARAM_CONTRAST)
-                if pivot_common is not None:
-                    supported.add(PARAM_CONTRAST_PIVOT)
-                    if pivot_selection is not None:
-                        selections[PARAM_CONTRAST_PIVOT] = pivot_selection
-                    elif fixed_pivot_match:
-                        # The source pivot already equals the target fixed
-                        # pivot, so no pivot write is required.
-                        pass
+        break
 
     return _ModeEvaluation(
         mode=mode,
@@ -1260,8 +1354,8 @@ def _evaluate_mode(cc_config, source_node, common_parameters, mode,
     )
 
 
-def plan_target_params(cc_config, source_node, parameters,
-                       target_renderer=""):
+def plan_target_params(cc_config, source_node, parameters, target_renderer="",
+                       unavailable_parameters=()):
     """Select the best target mode and build ordered raw write operations."""
     modes = tuple(cc_config.target_mode_configs)
     if not modes:
@@ -1283,9 +1377,10 @@ def plan_target_params(cc_config, source_node, parameters,
         common_parameters[name] = CommonParameterValue(
             name=name, value=normalized)
 
+    unavailable = frozenset(unavailable_parameters or ())
     evaluations = [
         _evaluate_mode(cc_config, source_node, common_parameters, mode,
-                       target_renderer)
+                       target_renderer, unavailable)
         for mode in modes
     ]
     best = evaluations[0]

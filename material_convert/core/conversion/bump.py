@@ -2,7 +2,7 @@ import maya.cmds as cmds
 
 from .bump_reader import BumpReader
 from ..logger import get_logger
-from ..scene.node_utils import RENDERER_SHORT, P2D_CONNECTIONS, find_connected_bn_node
+from ..scene.node_utils import P2D_CONNECTIONS, find_connected_bn_node
 from .results import TransferOutcome
 
 _SOURCE = "BumpConverter"
@@ -653,7 +653,7 @@ class BumpConverter:
     def _convert_to_node(self, bn_info, target_mat, tgt_mapping,
                          target_renderer, is_normal, source_name, input_plug,
                          outcome, source_space):
-        renderer_short = RENDERER_SHORT.get(target_renderer, target_renderer)
+        renderer_short = self.config.get_renderer_short_name(target_renderer)
         bn_suffix = "_" + renderer_short + ("Nrm" if is_normal else "Bump")
         try:
             bn_node = cmds.shadingNode(tgt_mapping.node_type, asUtility=True,

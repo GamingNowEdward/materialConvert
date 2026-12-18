@@ -81,7 +81,7 @@ These universal attributes are **not** processed in the main transfer loop — t
 - **V-Ray emission** uses `illumColor = emissionColor × emissionWeight`. A constant zero weight produces black even with a texture. A weight of one preserves the color input. Other static values are multiplied directly. A driven weight or a texture with a fractional weight uses a target-side `multiplyDivide`. Converting back preserves effective emission, but the original separate factors and any muted texture cannot be recovered from the color alone.
 - **V-Ray SSS** transfers color and weight. The `VRayMtl` mapping omits `subsurfaceRadius` and `subsurfaceScale`, so conversions from V-Ray use the target defaults. Conversion logs this limitation even when scattering is off. An active or driven SSS weight or a connected unmapped radius or scale is reported as an issue on the result. The converter does not create a separate FastSSS material.
 - **Texture connections**: Migrated via `_smart_connect()` — tries direct connection first, falls back to `outColor` then `outAlpha` for type incompatibility
-- **Alpha Is Luminance** runs only after successful conversion, including any required SG rewiring. It scans target material connections using the **actual attribute names** from the target config and **recursively traces upstream** (through intermediate nodes like CC/ramp/layeredTexture/bump); if an `outAlpha` output is found in the chain, automatically enables `alphaIsLuminance` on the source texture node (skipped for Redshift; `opacity` channel is exempt to avoid enabling luminance on genuine alpha maps).
+- **Alpha Is Luminance** runs only after successful conversion, including any required SG rewiring. Whether it runs is controlled by the target renderer's `alpha_is_luminance` policy in `config/renderers.json` (default `true`; `false` logs DEBUG and skips before scanning, without adding an issue; the shipped config sets Redshift to `false`). When enabled, it scans target material connections using the **actual attribute names** from the target config and **recursively traces upstream** (through intermediate nodes like CC/ramp/layeredTexture/bump); if an `outAlpha` output is found in the chain, it automatically enables `alphaIsLuminance` on the source texture node (`opacity` channel is exempt to avoid enabling luminance on genuine alpha maps).
   - Each newly enabled node logs `INFO`. Nodes already enabled log `DEBUG`. Neither adds an issue. A failed write logs `WARN` and adds a non-critical issue. The material conversion still succeeds.
   - Changing a shared `file` node can affect other materials using its `outAlpha`.
   - In Maya 2024 tests, a locked attribute or an incoming connection prevented enabling an attribute set to false. The converter leaves locks and connections intact. An enabled attribute needs no write. Locking only the node still allowed writes to its unlocked attribute.
@@ -203,7 +203,7 @@ Source bump node → [Source config] → Universal format {scale, input_plug, is
 
 ### 2.5 Node Naming
 
-New bump/normal node naming: `{source_node_name}_{renderer_short}{Bump|Nrm}`
+New bump/normal node naming: `{source_node_name}_{renderer_short}{Bump|Nrm}` (the renderer abbreviation comes from `short_name` in `config/renderers.json`, falling back to the renderer ID; `material.short_name` is the converted-material suffix and is not used here).
 
 - `bump_Material` → Redshift bump → `bump_Material_rsBump`
 - `nrm_Material` → Arnold normal → `nrm_Material_aiNrm`
@@ -263,7 +263,7 @@ This is not a plain copy of parameter values: parameter meanings, units, and alg
 | Redshift | `RedshiftColorCorrection` | `input` / `outColor` | `default`, `updated` | creates `default` only |
 | V-Ray | `VRayColorCorrection` | `texture_map` / `outColor` | `standard`, `advanced_gain`, `advanced_fstops` | `advanced_gain`, `standard` |
 
-The table lists the node configurations shipped with this repository; it is not a fixed allow-list. Supported CC node types come from `config/colorCorrection/`: under the currently supported renderers, adding a CC node only requires adding `<node_type>.json` with its modes, parameter mappings, and default-target flag; no Python changes are required. Adding a **brand-new renderer** currently also requires updating validation code such as `VALID_RENDERERS` in `schema.py` and adding its material configuration (see the scope note in [CC node configuration](CONFIG_GUIDE.md#cc-node-config)). See [CC node configuration](CONFIG_GUIDE.md#cc-node-config) for complete fields and steps.
+The table lists the node configurations shipped with this repository; it is not a fixed allow-list. Supported CC node types come from `config/colorCorrection/`: adding a CC node requires only adding `<node_type>.json` with its modes, parameter mappings, and default-target flag; no Python changes are required. Adding a **new renderer** requires registering it in `config/renderers.json` and adding its material and optional CC configs; under the existing CC mapping capabilities no Python changes are needed (a new CC codec or algorithm still requires Python and tests; see the scope note in [CC node configuration](CONFIG_GUIDE.md#cc-node-config)). See [CC node configuration](CONFIG_GUIDE.md#cc-node-config) for complete fields and steps.
 
 Source-mode recognition and target-mode selection are separate: the source mode is matched exactly by the node's `when` conditions, while target mode is selected from `target_modes` by the capability/order rules in 3.8; a mode omitted from `target_modes` can still be recognized as a source mode (for example V-Ray `advanced_fstops`). Mode switches select which parameter semantics apply to a node. The converter never guesses a default.
 
@@ -345,6 +345,20 @@ Gamma = 1.5, Level = 1.25
   - `adv_base = 1`
   - `adv_brightness = 1.25 ** 1.5`
 
+**Example 4: failed source Contrast blocks Arnold Gamma**
+
+Redshift `updated` source values: `Level = 1.25`, `Gamma = 1.5`, `Saturation = 1.0`, `Hue = 0.0`. Arnold's current `gamma` mapping has `accepts.requires` including `contrast: [1.0]`.
+
+| Source Contrast | Arnold Gamma behavior after conversion |
+|---|---|
+| Raw `0.5` (decodes to neutral common `1.0`) | Writes Gamma `1.5`. |
+| Raw `0.2` (non-neutral and currently `writable: false`) | Gamma not written. |
+| Read failure | Gamma not written. |
+| Driven attribute | Gamma not written. |
+| Declared attribute missing | Gamma not written. |
+
+An explicitly failed Contrast cannot prove the required common value `1.0`, so target planning reports `unsupported_combination` for Gamma instead of falling back to a neutral value. The valid Gain `1.25` is preserved (`multiply = 1.25`, `exposure = 0`). Source-parameter failure and target-dependency failure may be reported as separate issues, and material conversion and valid wiring continue. This dependency comes from Arnold's current Gamma configuration; other target renderers follow their own `accepts.requires` rules. This example describes parameter-mapping and wiring behavior, not newly performed rendering validation.
+
 ### 3.6 Parameter Rules and Limits
 
 **Basic rules**
@@ -352,12 +366,34 @@ Gamma = 1.5, Level = 1.25
 - The source CC mode must match exactly one mode; unknown modes are not guessed. Missing, driven, unreadable, unmatched, ambiguous, or unsupported source modes report WARN `issues`, derive no source parameters, and still continue target-mode selection and wiring.
 - Missing, driven, unreadable, malformed, non-finite, out-of-range, unrepresentable, or algorithm-mismatched parameters are reported item by item as WARN `issues`.
 - Representable parameters are kept where possible; non-neutral values that cannot be represented are reported, never silently dropped.
-- `accepts` limits verified values and cross-parameter combinations; out-of-scope or unverified combinations report `out_of_scope` / `unsupported_combination` and keep other representable parameters and wiring.
+- `accepts` limits verified values and cross-parameter combinations (including `contrast` / `contrast_pivot`) and is evaluated on decoded common values; source and target guards report non-critical WARN `issues` (`out_of_scope` / `unsupported_combination`) and keep other representable parameters and wiring. A mapping's native `range` constrains its raw attribute value, `accepts.range` guards the decoded common value, and Maya attribute hard bounds are a separate validation/write limit. A neutral contrast does not validate or write its pivot; for non-neutral contrast a dynamic pivot guard failure blocks the contrast write without orphaned related writes, and a contrast guard failure also removes the associated pivot. `fixed_pivot` uses a declared constant pivot and does not require or validate a dynamic pivot mapping.
 - Non-neutral values on `writable: false` source mappings (and algorithms such as `unknown` / `power`) are reported and do not enter common parameters; the target never writes them.
 - Attributes not declared in the configuration are never auto-reported.
 - One target CC is created for a source CC shared across material channels; a source CC shared by multiple materials in one batch is converted once and reused.
 - No CC compensation/helper nodes are inserted. `derived` outputs on the same target node are encoded with their owner mapping, with one gain path only. Mappings carrying `derived` themselves and `target_only` mappings are skipped on the source side.
 - Target mode configuration/selection failure, target mode switch set/readback/verification failure, node creation, CC input handling, critical wiring failure, and derived-parameter recovery failure (`recovery_failed`) are critical and block the SG commit (see 3.11); ordinary target parameter write/readback/range failures are WARN `issues` only.
+
+<a id="cc-parameter-availability"></a>
+
+**Parameter availability for `accepts.requires`**
+
+Source decoding produces usable common parameters and an unavailable-parameter set. A parameter explicitly failed on the source side is never reinterpreted as neutral during target planning. Dependency checks handle states as follows:
+
+| Parameter state | `requires` dependency check |
+|---|---|
+| Explicitly neutral | Uses the common neutral value. |
+| Undeclared by the source mode, with a contract neutral value | Neutral fallback is allowed. |
+| No neutral value and parameter missing | Dependency is not satisfied. |
+| Declared attribute missing | Unavailable. |
+| Attribute read failure | Unavailable. |
+| Driven attribute | Unavailable. |
+| Non-neutral and `writable: false` | Unavailable. |
+| Rejected by an `accepts` guard | Unavailable. |
+| Other explicit decode or mapping failure | Unavailable. |
+
+The unavailable state is passed from source decoding to target parameter planning. When a target `accepts.requires` references an explicitly failed source parameter, the dependency is not satisfied and reports `unsupported_combination` as a non-critical WARN issue; source-parameter failure and dependent-target failure may be reported as separate issues. Each candidate target mode is evaluated independently from the same source state, so failures do not leak between modes. Target parameters excluded by their own checks or because a required source parameter is unavailable are not counted in the mode's actual representable-parameter count, which can affect mode selection; other representable parameters, target CC creation and usable wiring remain.
+
+When one common `gain` or `offset` maps from several native source attributes and only some contributions fail, the valid contributions are still combined and the merged result remains writable. The parameter is nevertheless marked unavailable: a target `accepts.requires` that references it reports `unsupported_combination`. A partial failure must neither discard valid merged contributions nor let an incomplete merge be accepted as a reliable dependency.
 
 **Measured limits**
 
@@ -390,7 +426,7 @@ Common Hue is a **signed angle** with a fixed 360-degree period. Each Hue mappin
 
 **Target mode selection**
 
-Target modes are selected in `target_modes` order: full coverage of all non-neutral parameters first, otherwise the mode representing the most parameters, keeping the earlier mode on ties. Algorithm families must match and must not be `unknown`; linear contrast requires pivot equality with a target `fixed_pivot` or a writable target `contrast_pivot`. This version writes no approximate rules, inserts no helper/compensation nodes, and performs no combination reordering. Mappings carrying `derived` themselves and `target_only` mappings are skipped on the source side (not read or inferred, so target-only mappings such as V-Ray Advanced Contrast are never misread as source Gamma); `derived` outputs (`constant` / `power`) on the same native target CC are encoded with their owner mapping, and `gain` remains represented once. Parameters failing algorithm-family, `range`, or `accepts` checks report WARN `issues`, are not written, and leave other representable parameters and usable wiring intact.
+Target modes are selected in `target_modes` order: full coverage of all non-neutral parameters first, otherwise the mode representing the most parameters, keeping the earlier mode on ties. Algorithm families must match and must not be `unknown`; linear contrast requires pivot equality with a target `fixed_pivot` or a writable target `contrast_pivot`. This version writes no approximate rules, inserts no helper/compensation nodes, and performs no combination reordering. Mappings carrying `derived` themselves and `target_only` mappings are skipped on the source side (not read or inferred, so target-only mappings such as V-Ray Advanced Contrast are never misread as source Gamma); `derived` outputs (`constant` / `power`) on the same native target CC are encoded with their owner mapping, and `gain` remains represented once. Parameters failing algorithm-family, `range`, or `accepts` checks report WARN `issues`, are not written, and leave other representable parameters and usable wiring intact; failed parameters are excluded from the mode's representable set, and dependent `requires` checks see them as unavailable rather than raw or neutral values. Each candidate target mode is evaluated independently from the same source unavailable set, so failures do not leak between modes; the resulting representable-parameter count drives mode selection.
 
 **Write order**
 
@@ -452,7 +488,7 @@ Cross-renderer conversion replaces every upstream CC node in place, regardless o
 
 ### 3.10 Node Naming
 
-New CC node naming: `{source_CC_name}_{renderer_short}`
+New CC node naming: `{source_CC_name}_{renderer_short}` (renderer abbreviation as in 2.5)
 
 - `cc_test_color` → Redshift → `cc_test_color_rs`
 - `CC_sofa_sss` → Arnold → `CC_sofa_sss_ai`
@@ -519,7 +555,7 @@ Different displacement nodes use different output attribute names. The converter
 
 ### 4.5 Node Naming
 
-New displacement node naming: `{source_material_name}_{renderer_short}Disp`
+New displacement node naming: `{source_material_name}_{renderer_short}Disp` (renderer abbreviation as in 2.5)
 
 - `M_sofa` → Redshift → `M_sofa_rsDisp`
 - `M_sofa` → Arnold/V-Ray → `M_sofa_aiDisp` / `M_sofa_vrayDisp`
