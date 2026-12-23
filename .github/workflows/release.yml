@@ -1,0 +1,132 @@
+name: Release
+run-name: "${{ github.event_name == 'workflow_dispatch' && format('Manual build - {0}', github['ref_name']) || format('Release - {0}', github['ref_name']) }}"
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install Qt system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libegl1 libxkbcommon-x11-0 libdbus-1-3 libglib2.0-0 libxrender1 libxi6
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Run offline tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest tests/ -v --timeout=120
+
+      - name: Guard against silent logging
+        run: python scripts/check_no_silent_pass.py
+
+      - name: Validate tag version and release source
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        run: |
+          args=(--validate-only)
+          if [ -n "$RELEASE_TAG" ]; then
+            args+=(--tag "$RELEASE_TAG")
+          fi
+          python scripts/build_release.py "${args[@]}"
+
+      - name: Build release package
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        run: |
+          args=(--output dist)
+          if [ -n "$RELEASE_TAG" ]; then
+            args+=(--tag "$RELEASE_TAG")
+          fi
+          python scripts/build_release.py "${args[@]}"
+
+      - name: Verify package checksum
+        run: |
+          cd dist
+          sha256sum -c materialConvert_*.zip.sha256
+
+      - name: Extract release notes
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        run: |
+          args=(--release-notes --notes-output release-notes.md)
+          if [ -n "$RELEASE_TAG" ]; then
+            args+=(--tag "$RELEASE_TAG")
+          fi
+          python scripts/build_release.py "${args[@]}"
+
+      - name: Stage release artifacts
+        run: |
+          mkdir -p release-artifacts
+          cp dist/materialConvert_*.zip dist/materialConvert_*.zip.sha256 release-notes.md release-artifacts/
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: materialConvert-release-package
+          path: release-artifacts/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: materialConvert-release-package
+          path: release-artifacts
+
+      - name: Verify artifacts and create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version="$(tr -d '\r\n' < VERSION)"
+          if [ "$version" != "$tag" ]; then
+            echo "VERSION $version does not match tag $tag" >&2
+            exit 1
+          fi
+          zip="release-artifacts/materialConvert_${version}.zip"
+          sha="${zip}.sha256"
+          notes="release-artifacts/release-notes.md"
+          for file in "$zip" "$sha" "$notes"; do
+            if [ ! -f "$file" ]; then
+              echo "release artifact is missing: $file" >&2
+              exit 1
+            fi
+          done
+          (cd release-artifacts && sha256sum -c "materialConvert_${version}.zip.sha256")
+          if ! grep -qF "## ${version}" "$notes"; then
+            echo "release notes do not describe ${version}" >&2
+            exit 1
+          fi
+          gh release create "$tag" "$zip" "$sha" --draft --verify-tag --title "materialConvert $tag" --notes-file "$notes"

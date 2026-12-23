@@ -4,7 +4,7 @@
 
 ## 概述
 
-本工具的**属性映射采用配置驱动**：所有渲染器属性映射定义在 `config/` 目录的 JSON 文件中，Python 业务代码不硬编码渲染器名称、属性名或专属分支（转换算法本身由代码实现）。`config/renderers.json` 统一声明合法渲染器、节点命名缩写、Alpha Is Luminance 策略和 Maya 原生分组。在现有通用转换能力内（既有属性/CC/bump 映射、Maya `file` + `p2d` 纹理链和已实现的 Builder 通道策略），新增材质类型只需添加 `config/material/` JSON；新增渲染器只需注册条目并添加材质及可选的 bumpNormal/CC/displacement 配置，无需修改 Python。新增 Builder 通道策略、CC 编码/算法或渲染器自带纹理节点等通用能力仍需扩展代码与测试。
+本工具的**属性映射采用配置驱动**：所有渲染器属性映射定义在 `config/` 目录的 JSON 文件中，Python 业务代码不硬编码渲染器名称、属性名或专属分支（转换算法本身由代码实现）。`config/renderers.json` 统一声明合法渲染器、节点命名缩写、Alpha Is Luminance 策略和 Maya 原生分组。在现有通用转换能力内（既有属性、CC、bump 映射、Maya `file` + `p2d` 纹理链和已实现的 Builder 通道策略），新增材质类型只需添加 `config/material/` JSON；新增渲染器只需注册条目并添加材质及可选的 bumpNormal、CC、displacement 配置，无需修改 Python。新增 Builder 通道策略、CC 编码/算法或渲染器自带纹理节点等通用能力仍需扩展代码与测试。
 
 **数据流：**
 
@@ -16,7 +16,7 @@
 
 | 文件 | 必要性 | 作用 | 缺失/错误时的行为 |
 |---|---|---|---|
-| `config/renderers.json` | **必选** | 渲染器注册表：合法标识、节点命名缩写、Alpha Is Luminance 策略、Maya 原生分组 | 加载器记录 ERROR，不发布依赖注册表的材质/bumpNormal/CC 配置；不退回内置名单，也不产生大量 unknown renderer 级联错误；独立非渲染器配置仍加载 |
+| `config/renderers.json` | **必选** | 渲染器注册表：合法标识、节点命名缩写、Alpha Is Luminance 策略、Maya 原生分组 | 加载器记录 ERROR，不发布依赖注册表的材质、bumpNormal、CC 配置；不退回内置名单，也不产生大量 unknown renderer 级联错误；独立非渲染器配置仍加载 |
 | `config/material/<NodeType>.json` | **必选** | 材质节点元数据 + 属性映射 + 置换配置 | 工具完全不认识该材质；`renderer` 未注册或为原生分组时加载器与校验均报 ERROR |
 | `config/bumpNormal.json` | 强烈推荐 | 凹凸/法线节点映射（源按节点类型，目标按 `renderer`） | 转换时跳过凹凸/法线处理；未注册 renderer 或非原生段无对应材质配置时报 ERROR |
 | `config/colorCorrection/` | 强烈推荐 | 颜色校正（CC）节点映射（源按节点类型，目标按 `renderer`） | 加载器记录 ERROR 且整目录不加载，所有 CC 节点不被识别，按普通连接把上游插槽转到目标材质属性；详见[转换规格](CONVERSION_SPEC_zh.md#cc-missing-config) |
@@ -422,10 +422,10 @@ Redshift 段（共享类型，bump 与 normal 是同一节点类型，仅 `is_no
 ### 新增或扩展 CC 节点配置
 
 1. **先确认节点。** 在 Maya 加载插件，创建一个 CC，记录插件名、大小写准确的节点类型、颜色输入和输出插槽、模式开关及参数的真实属性名、类型、默认值和硬范围。面板上的名称可能与属性名不同。
-2. **创建节点文件。** 在 [colorCorrection 目录](../config/colorCorrection/) 下按节点类型创建 `<node_type>.json`。`renderer` 要与材质 JSON 一致。同一渲染器的多个材质共用一种 CC 时，只需一份节点文件。
+2. **创建节点文件。** 在 `config/colorCorrection/` 目录下按节点类型创建 `<node_type>.json`。`renderer` 要与材质 JSON 一致。同一渲染器的多个材质共用一种 CC 时，只需一份节点文件。
 3. **指定转换方向。** 源端按节点类型识别，目标端和 Builder 按渲染器查找唯一的 `default_target: true`。给已有渲染器增加另一种源节点时设为 `false`。同一节点的多个模式写入同一个文件，用互斥的 `when` 条件区分。只把允许写入的模式按优先级列入 `target_modes`。
 
-**范围。** 在已注册渲染器下，新增或扩展 CC 节点只需在 [colorCorrection 目录](../config/colorCorrection/) 添加或修改 `<node_type>.json`，无需修改 Python 代码；新增渲染器先按上文注册 `renderers.json` 并添加对应材质配置，现有 CC 映射能力内同样无需改 Python。若需要新的 CC 编码或算法，则仍需扩展 Python 与测试。新增 CC 节点配置与新增完整渲染器支持不同。
+**范围。** 在已注册渲染器下，新增或扩展 CC 节点只需在 `config/colorCorrection/` 目录添加或修改 `<node_type>.json`，无需修改 Python 代码；新增渲染器先按上文注册 `renderers.json` 并添加对应材质配置，现有 CC 映射能力内同样无需改 Python。若需要新的 CC 编码或算法，则仍需扩展 Python 与测试。新增 CC 节点配置与新增完整渲染器支持不同。
 
 下面用虚构的 `ExampleColorCorrect.json` 演示最小配置。假设 `level` 是以 1 为中性值的标量倍率，读到 2 时通用 `gain` 为 (2, 2, 2)。实际接入时替换示例名称。真实节点可对照 [Arnold](../config/colorCorrection/aiColorCorrect.json) 和[多模式 V-Ray](../config/colorCorrection/VRayColorCorrection.json)。
 

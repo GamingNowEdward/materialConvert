@@ -30,6 +30,7 @@ def launch(app):
     runpy.run_path(str(ROOT / "main.py"), run_name="__main__")
     window = app._materialConvertWindow
     assert window is not old and window.isVisible()
+    assert window.windowTitle() == "Material Builder & Converter v1.0.0"
     assert window.tab_widget.count() == 6
     assert old is None or not old.isVisible()
     QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)

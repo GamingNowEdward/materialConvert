@@ -4,28 +4,33 @@ import os
 import sys
 
 _PACKAGE_NAME = "material_convert"
+_ROOT_MARKERS = (
+    (_PACKAGE_NAME, "__init__.py"),
+    (_PACKAGE_NAME, "ui", "main_window.py"),
+    (_PACKAGE_NAME, "core", "config", "__init__.py"),
+    ("config", "renderers.json"),
+    ("config", "material", "common.json"),
+)
 
 
 def _is_project_root(root):
     """Whether *root* contains this project's unique marker files."""
     if not isinstance(root, str) or not root:
         return False
-    return (
-        os.path.isfile(os.path.join(root, _PACKAGE_NAME, "__init__.py"))
-        and os.path.isfile(
-            os.path.join(root, "config", "material", "common.json")
-        )
-    )
+    for parts in _ROOT_MARKERS:
+        if not os.path.isfile(os.path.join(root, *parts)):
+            return False
+    return True
 
 
 def _resolve_root():
     """Resolve the project root for runpy, legacy exec, and normal imports.
 
     ``runpy.run_path(..., run_name="__main__")`` and normal imports provide a
-    trustworthy ``__file__``.  The legacy ``exec(open(...).read())`` snippet
-    omits ``__file__`` and may inherit a stale foreign one from the Script
-    Editor namespace, so candidates must match the project marker files and
-    fall back to the directories already on ``sys.path``.
+    trustworthy ``__file__``.  The legacy ``exec(compile(...))`` snippet may
+    omit ``__file__`` or inherit a stale foreign one from the Script Editor
+    namespace, so candidates must match the project marker files and fall back
+    to the directories already on ``sys.path``.
     """
     candidate = globals().get("__file__")
     if isinstance(candidate, str) and candidate:
@@ -46,6 +51,28 @@ def _package_dir(root):
     return os.path.join(root, _PACKAGE_NAME)
 
 
+def _module_project_root(module):
+    """Return this project's material_convert package directory for *module*.
+
+    Modules from a different extracted installation copy belong to this tool
+    and may be replaced when a newly dropped package is loaded. Unrelated
+    modules that merely share a name, or live outside a valid project root,
+    return None and stay protected against eviction.
+    """
+    path = getattr(module, "__file__", None)
+    if not isinstance(path, str) or not path:
+        return None
+    current = os.path.dirname(os.path.normcase(os.path.realpath(path)))
+    while current and current != os.path.dirname(current):
+        if os.path.normcase(os.path.basename(current)) == os.path.normcase(_PACKAGE_NAME):
+            root = os.path.dirname(current)
+            if _is_project_root(root):
+                return current
+            return None
+        current = os.path.dirname(current)
+    return None
+
+
 def _owned_by_package(module, package_dir):
     """Whether *module* physically lives inside this project's package."""
     path = getattr(module, "__file__", None)
@@ -53,22 +80,25 @@ def _owned_by_package(module, package_dir):
         return False
     module_path = os.path.normcase(os.path.realpath(path))
     package_path = os.path.normcase(os.path.realpath(package_dir))
-    return (
-        module_path == package_path
-        or module_path.startswith(package_path + os.sep)
-    )
+    return module_path == package_path or module_path.startswith(package_path + os.sep)
 
 
 def _foreign_package_modules(package_dir):
-    """List ``material_convert`` namespace entries not owned by this project."""
+    """Return (foreign names, previous material_convert package directories)."""
     foreign = []
+    previous_packages = set()
     for name in list(sys.modules):
         if name != _PACKAGE_NAME and not name.startswith(_PACKAGE_NAME + "."):
             continue
         module = sys.modules.get(name)
-        if module is None or not _owned_by_package(module, package_dir):
-            foreign.append(name)
-    return foreign
+        if module is None or _owned_by_package(module, package_dir):
+            continue
+        old_package = _module_project_root(module)
+        if old_package is not None and old_package != os.path.normcase(os.path.realpath(package_dir)):
+            previous_packages.add(old_package)
+            continue
+        foreign.append(name)
+    return foreign, previous_packages
 
 
 def _close_previous_ui():
@@ -83,13 +113,14 @@ def _close_previous_ui():
         close_previous()
 
 
-def _unload_own_package(package_dir):
-    """Remove only this project's own package and child modules."""
+def _unload_own_package(package_dir, previous_packages=()):
+    """Remove this project's own package modules and previously loaded copies."""
+    package_dirs = [package_dir] + list(previous_packages or ())
     for name in list(sys.modules):
         if name != _PACKAGE_NAME and not name.startswith(_PACKAGE_NAME + "."):
             continue
         module = sys.modules.get(name)
-        if module is not None and _owned_by_package(module, package_dir):
+        if module is not None and any(_owned_by_package(module, directory) for directory in package_dirs):
             sys.modules.pop(name, None)
 
 
@@ -104,7 +135,7 @@ def _load_package(root):
     )
     if spec is None or spec.loader is None:
         raise ImportError(
-            "[materialConvert] could not create import spec for %s" % init_path
+            "[materialConvert] could not create import spec for %s" % (init_path,)
         )
     module = importlib.util.module_from_spec(spec)
     sys.modules[_PACKAGE_NAME] = module
@@ -120,14 +151,14 @@ def _load_package(root):
 def _reload_project_package(root):
     """Reload our package while refusing to touch foreign modules."""
     package_dir = _package_dir(root)
-    foreign = _foreign_package_modules(package_dir)
+    foreign, previous_packages = _foreign_package_modules(package_dir)
     if foreign:
         raise RuntimeError(
             "[materialConvert] refusing unrelated module name collision: %s"
             % ", ".join(sorted(foreign))
         )
     _close_previous_ui()
-    _unload_own_package(package_dir)
+    _unload_own_package(package_dir, previous_packages)
     _load_package(root)
 
 
@@ -138,8 +169,8 @@ if _ROOT:
     _reload_project_package(_ROOT)
     show = importlib.import_module(_PACKAGE_NAME + ".ui.main_window").show
 else:
-    # Not a project module, so the logger is not available yet: stderr is the
-    # only channel that cannot depend on this project being importable.
+    # Not a project module, so the project logger is not available yet: stderr
+    # is the only channel that cannot depend on this project being importable.
     sys.stderr.write(
         "[materialConvert] project root not found; run main.py by absolute "
         "path from a complete installation\n"

@@ -1,5 +1,33 @@
 # 更新日志
 
+[English changelog](CHANGELOG.md)
+
+## v1.0.0 - 2026-12-24
+
+### 新增
+- 独立拖拽安装脚本 `install.py`：英文暗色确认窗口沿用 `material_convert/ui/styles.py`，显示发行包版本和两种实际安装路径，每次不预选任何模式，选择前 **Install** 保持禁用，确认前不写入任何内容。
+- 原地引用与复制安装两种模式。原地引用的 Shelf 按钮启动解压目录中的 `main.py`；复制安装把发行文件复制到 Maya 用户脚本目录下的 `materialConvert/`，删除解压源后仍可运行。切换模式时保留另一份目录。
+- 受管理 Shelf 按钮在当前 Shelf 创建，并通过稳定命令标记跨 Shelf 原位更新；使用新增的独立材质球图标（`icons/materialConvert.svg`、`materialConvert-32.png`、`materialConvert-48.png`），并保存 Shelf 布局以便重启 Maya 后仍有效。
+- 已有复制安装的检测（版本与位置）、覆盖确认、把完整旧目录（含自定义 JSON 配置）备份到同级 `materialConvert_backups/` 下唯一目录并报告备份路径、启用新配置、拒绝未知/链接/同路径/嵌套目标，以及安装失败时恢复文件与 Shelf 按钮并报告回滚失败。
+- `VERSION`（`v1.0.0`）、`material_convert.__version__` 与带版本的主窗口标题（`Material Builder & Converter v1.0.0`），以及安装成功后自动打开主窗口。
+- 白名单发行脚本 `scripts/build_release.py`：生成只含单个顶层 `materialConvert/` 目录的 `materialConvert_v1.0.0.zip`（包含必需的 `LICENSE`，校验双语文档链接/锚点和敏感内容，生成确定性 ZIP 与 `.sha256` 校验文件）；新增 `scripts/verify_release_package.py`，在临时隔离 profile 中用 `mayapy` 验证发行包。
+- 双语[安装、升级与手动卸载指南](INSTALL_zh.md) / [English guide](INSTALL.md)，同步更新中英文 README，并新增安装器与发行包离线测试（`tests/test_installer.py`、`tests/test_release_build.py`）。
+- GitHub Actions 测试工作流仅在 `main` 分支 push 与 Pull Request 时运行，校验发行源码，不再试打包或上传产物；发行工作流在手动运行与 `v*` 标签下只构建一次且默认只读权限，仅 `v*` 标签的独立草稿发布 job 拥有 `contents: write`，并复用已上传的压缩包、校验文件与提取的更新日志。
+- 更新已有受管理 Shelf 按钮时，即使 Maya 只应用了部分属性后才抛错，原地引用与复制安装也会恢复此前的命令、图标和命令类型，并报告回滚失败且不隐藏问题。
+- 保留自动打开主窗口与手动 `runpy` 启动；旧版修改 `sys.path` 再执行 `main.py` 的 Shelf 按钮仍可使用；从另一份包副本重载时只替换本项目此前已加载的模块。
+
+### 变更
+- 删除 `copy_launch.bat` 及其 README/安装说明；改用安装器、手动 `runpy` 命令或已有 Shelf 按钮。
+- `main.py` 通过完整项目标记集定位根目录，支持从另一份解压/安装副本重载，同时继续保护无关模块。
+- UI 样式表补充单选按钮与禁用按钮样式，供安装器窗口和主窗口使用。
+
+### 测试
+- 最终离线验证：`python -m pytest tests/ -q` **778 项通过**；`python scripts/check_no_silent_pass.py` 通过；`.py` 文件中文检查无输出；`git diff --check` 通过。
+- 发行包校验（`python scripts/build_release.py --validate-only --tag v1.0.0`）通过：**97 个成员**、**162 个本地链接**、**7 组双语配对**。本地构建生成 `materialConvert_v1.0.0.zip` 及匹配的 `.sha256` 校验文件；ZIP 检查确认只有一个 `materialConvert/` 顶层目录、固定时间戳、包含必需的 `LICENSE`、新图标与截图，且不含 tests、scripts、工作流、缓存或 `copy_launch.bat`。
+- `scripts/verify_release_package.py` 在 **Maya 2024 与 Maya 2027** 的临时 `MAYA_APP_DIR` profile 中均通过：把压缩包解压到含空格和非 ASCII 字符的临时路径，从解压源加载包与配置，使用内存 Shelf 适配器完成复制安装事务，删除解压源后在新 profile 中加载已安装副本。
+- `mayapy tests/launcher_smoke.py` 在 **Maya 2024 与 Maya 2027** 的临时 profile 中均通过，覆盖六种启动顺序、带版本的窗口标题、忙碌保护和主窗口重载，未修改用户 Maya 设置。手动解压确认压缩包满足安装器完整包检查（`is_installer_root`、`VERSION`、样式表加载、`LICENSE`、无 `copy_launch.bat`）。
+- 未执行项：真实 Maya GUI 中拖拽与 Shelf 保存会话（仅使用内存 Shelf 适配器与自动对话框测试，因此未修改用户设置），以及完整 mayapy 转换集成套件；本次发行对齐未改动转换逻辑。
+
 ## 2026-12-23
 
 ### 文档
@@ -30,8 +58,8 @@
 - **依赖失败后目标模式可表示能力被高估**：因源侧失败或 `requires` 检查失败而移除的参数不再计入可表示数量，目标模式选择按实际支持集合计算。
 
 ### 变更
-- **Alpha Is Luminance 与节点命名配置化**：移除 `attribute.py` 中的 Redshift 字符串分支，改为通过注入的 `ConfigLoader.alpha_luminance_enabled()` 查询目标渲染器策略；移除 `node_utils.RENDERER_SHORT` 及 bump/CC/displacement 三处消费方，统一经 `ConfigLoader.get_renderer_short_name()` 查询。对现有合法配置，渲染器注册表重构本身保持渲染器标识、节点命名、Alpha Is Luminance 行为与转换结果；`material.short_name` 仍仅作为转换后材质命名后缀，不与渲染器缩写混用。
-- **渲染器合法性统一校验**：删除 `schema.py` 的 `VALID_RENDERERS`、`VALID_CONFIG_RENDERERS` 及 `maya` 字符串例外；材质/CC/bumpNormal 的渲染器成员和跨配置引用统一由注册表判定，材质使用 `native` 分组报 ERROR。加载器不发布未注册/原生材质、未注册或无对应材质的 bumpNormal 段、未注册或无对应材质的 CC 配置；CC 继续整目录原子拒绝。保留插件在材质级/CC 节点级的归属，不新增渲染器级插件字段。
+- **Alpha Is Luminance 与节点命名配置化**：移除 `attribute.py` 中的 Redshift 字符串分支，改为通过注入的 `ConfigLoader.alpha_luminance_enabled()` 查询目标渲染器策略；移除 `node_utils.RENDERER_SHORT` 及 bump、CC、displacement 三处消费方，统一经 `ConfigLoader.get_renderer_short_name()` 查询。对现有合法配置，渲染器注册表重构本身保持渲染器标识、节点命名、Alpha Is Luminance 行为与转换结果；`material.short_name` 仍仅作为转换后材质命名后缀，不与渲染器缩写混用。
+- **渲染器合法性统一校验**：删除 `schema.py` 的 `VALID_RENDERERS`、`VALID_CONFIG_RENDERERS` 及 `maya` 字符串例外；材质、CC、bumpNormal 的渲染器成员和跨配置引用统一由注册表判定，材质使用 `native` 分组报 ERROR。加载器不发布未注册/原生材质、未注册或无对应材质的 bumpNormal 段、未注册或无对应材质的 CC 配置；CC 继续整目录原子拒绝。保留插件在材质级/CC 节点级的归属，不新增渲染器级插件字段。
 - **CC 守卫与依赖行为变化**：渲染器注册表重构本身保持现有合法配置的转换行为；补齐的 CC `accepts` 守卫与失败状态传递则会有意阻止此前错误放行的参数组合。目标参数的 `accepts.requires` 引用明确失败的源参数时不再写入，被守卫拒绝的参数不再当作中性值；其他可表示参数与有效接线继续。正式 JSON 配置未为消除该差异而修改。
 
 ### 测试

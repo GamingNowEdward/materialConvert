@@ -2,25 +2,38 @@
 
 [English](../README.md) | **简体中文**
 
+**安装指南：** [安装、升级与手动卸载](INSTALL_zh.md) | [English](INSTALL.md)
+
 **转换规格说明：** [简体中文](CONVERSION_SPEC_zh.md) | [English](CONVERSION_SPEC.md)
 
 **渲染器 JSON 配置指南：** [简体中文](CONFIG_GUIDE_zh.md) | [English](CONFIG_GUIDE.md)
 
 Maya 工具包，支持 Arnold / Redshift / V-Ray 之间的 PBR 材质转换、构建和场景管理。
 
-## 安装
+## 安装与启动
 
-将整个项目文件夹放在任意位置，在 Maya 的 Python Shelf 按钮中填写以下命令，并替换为实际路径。
+下载 `materialConvert_v1.0.0.zip` 及同名 `.sha256` 文件，校验压缩包哈希（例如在 PowerShell 中运行 `Get-FileHash .\materialConvert_v1.0.0.zip -Algorithm SHA256`）后解压。发行包只有一个顶层 `materialConvert/` 文件夹，包含 `install.py`、`main.py`、`material_convert/`、`config/`、`icons/`、`docs/`、`VERSION`、`README.md` 和 `LICENSE`。在 Maya 中把 `materialConvert/install.py` 拖入视口。完整步骤与故障排查见[安装、升级与手动卸载指南](INSTALL_zh.md)。
+
+- **安装窗口：** 英文暗色窗口沿用 `material_convert/ui/styles.py`，显示发行包版本和两种安装方式的实际路径，且不预选任何模式。选择前 **Install** 按钮保持禁用；确认前不会写入文件或 Shelf，取消或关闭窗口不产生改动。
+- **原地引用：** 不复制文件。Shelf 按钮直接启动解压目录中的同级 `main.py`。请保留该目录；如果移动或重命名目录，请从新位置再把 `install.py` 拖入 Maya 以修复按钮。
+- **复制安装：** 把发行文件复制到 Maya 用户脚本目录（`cmds.internalVar(userScriptDir=True)`）下的 `materialConvert/`。Shelf 按钮启动该副本，因此复制安装成功后可以删除解压源目录，工具仍能运行。
+- **Shelf 按钮与图标：** 首次安装会在当前 Shelf 使用随包材质球图标（`icons/materialConvert.svg` 及 32/48 PNG 资源）创建一个按钮。重复安装或在模式间切换会通过稳定命令标记跨所有 Shelf 找到按钮并原位更新，不会创建重复的受管理按钮，也不会改动无关按钮。安装器会保存 Shelf 布局，重启 Maya 后仍然有效。
+- **已有安装、备份与回滚：** 窗口显示检测到的已安装版本和位置。覆盖已有复制安装前会要求确认，确认后把完整旧目录（包括自定义 JSON 配置）移动到同级 `materialConvert_backups/` 下的唯一目录，提示备份路径并启用新发行包配置。切换模式时会保留之前目录（源目录或副本）。未知目录、符号链接、junction、reparse point 以及相同或嵌套路径都会被拒绝且保持原样。安装失败时恢复文件与 Shelf 按钮，并报告回滚失败。
+- **版本与卸载：** 成功后安装器会自动打开 Material Builder & Converter 主窗口，窗口标题包含 `Material Builder & Converter v1.0.0`。本项目没有独立卸载器，请见[手动卸载步骤](INSTALL_zh.md#手动卸载)。
+- **支持版本：** Windows 上的 Maya 2024 及更高版本（Maya 2024+），使用 Maya 自带的 PySide。工具运行时零外部依赖，只使用 `maya.cmds` API；转换或构建材质时需要对应渲染器插件。
+
+不用 Shelf 按钮时的手动启动方式：在 Maya 的脚本编辑器（Python）中粘贴以下命令，并把 `<install-folder>` 替换为包含 `materialConvert` 的绝对目录：
 
 ```python
 import runpy
-runpy.run_path(r"C:\tools\materialConvert\main.py", run_name="__main__")
+runpy.run_path(r"<install-folder>/materialConvert/main.py", run_name="__main__")
 ```
 
-Windows 用户也可双击 `copy_launch.bat` 复制命令。旧版先将项目根目录插入 `sys.path` 再执行 `main.py` 的按钮仍可用。建议换用上述命令，避免旧按钮本身改变其他工具的导入顺序。
-
-**支持版本**: Maya 2024+
-**依赖**: 无（零外部依赖，纯 `maya.cmds` API）
+- 必须使用 `run_name="__main__"` 才会打开窗口。把 `<install-folder>` 替换为包含 `materialConvert` 的目录（使用绝对路径；占位符本身不是有效目录名）。
+- `main.py` 会从自身路径定位项目根目录，按绝对路径加载 `material_convert` 包，不修改也不重排 `sys.path`，不会改动其他工具的模块。
+- 再次运行该命令会关闭旧窗口并重载包；如果当前正在转换、构建或校验，则拒绝重载。只刷新本项目的 `material_convert` 模块。
+- 旧版先将项目根目录插入 `sys.path` 再执行 `main.py` 的 Shelf 按钮仍可用。请使用安装器、上述命令或已有的 Shelf 按钮。
+- **发行包与源码仓库的区别：** 用户发行包包含 `install.py`、`main.py`、`material_convert/`、`config/`、`icons/`、`docs/`、`VERSION`、`README.md` 和 `LICENSE`。`scripts/`、`tests/`、仓库工作流与本地工具等开发验证资产只存在于源码仓库，不包含在用户发行包中；下方验证命令适用于源码检出，而非已安装的发行包。
 
 ## 功能
 
@@ -143,7 +156,7 @@ concrete-45_s050-g025.jpg   -> 需要同时处理 s050 和 g025
 
 ![Node Tools 页](images/nodeTools_tab.webp)
 
-- **Select Nodes**：按类型批量选择（材质/文件/bump/layeredTexture/CC），排除默认材质
+- **Select Nodes**：按类型批量选择（材质、文件、bump、layeredTexture、CC），排除默认材质
 - **Rename Shading Engine**：批量重命名 SG 以匹配材质名称
 - **Create File From P2D**：从选中的 place2dTexture 创建 file 节点，复制 2D 变换属性与 UV/Filter 连接
 
@@ -167,7 +180,7 @@ concrete-45_s050-g025.jpg   -> 需要同时处理 s050 和 g025
 ### 核心设计原则
 - **配置驱动**：所有渲染器映射定义在 JSON 文件中，Python 代码中零硬编码属性名
 - **CC 节点类型配置驱动**：颜色校正节点识别直接读取 `config/colorCorrection/` 定义的节点类型；在现有受支持渲染器下，新增已配置的 CC 节点类型无需维护 Python 类型列表
-- **配置驱动扩展**：`config/renderers.json` 是合法渲染器、节点命名缩写（`short_name`）、Alpha Is Luminance 策略（`alpha_is_luminance`）和 Maya 原生分组（`native`）的单一来源。新增材质类型 = 在 `config/material/` 添加 JSON；在现有通用转换能力内（属性/CC/bump 映射、Maya `file` + `p2d` 纹理链、已实现的 Builder 通道策略）新增渲染器 = 注册条目并添加材质及可选 bumpNormal/CC/displacement JSON，无需修改 Python 业务代码。新增 Builder 通道策略、CC 编解码/算法或渲染器自带纹理节点仍需扩展 Python 与测试。
+- **配置驱动扩展**：`config/renderers.json` 是合法渲染器、节点命名缩写（`short_name`）、Alpha Is Luminance 策略（`alpha_is_luminance`）和 Maya 原生分组（`native`）的单一来源。新增材质类型 = 在 `config/material/` 添加 JSON；在现有通用转换能力内（属性、CC、bump 映射、Maya `file` + `p2d` 纹理链、已实现的 Builder 通道策略）新增渲染器 = 注册条目并添加材质及可选 bumpNormal/CC/displacement JSON，无需修改 Python 业务代码。新增 Builder 通道策略、CC 编解码/算法或渲染器自带纹理节点仍需扩展 Python 与测试。
 - **模块化转换器**：4 个独立模块分别处理属性传递、凹凸/法线、颜色校正、置换
 - **按域分层的 core**：`material_convert.core` 拆分为 `config`、`scene`、`texture`、`conversion`、`builder`、`colorspace` 子包；单向依赖、内部相对导入与可离线导入的纯模块由 `tests/test_core_architecture.py` 守护
 - **统一导入**：PySide 版本探测集中在 `material_convert/ui/__init__.py`
@@ -180,7 +193,8 @@ concrete-45_s050-g025.jpg   -> 需要同时处理 s050 和 g025
 materialConvert/
 ├── .github/
 │   └── workflows/                        # GitHub Actions
-│       └── test.yml                      # 运行测试与日志检查
+│       ├── test.yml                      # pytest、日志守卫与发行源码校验
+│       └── release.yml                   # 手动/标签构建发行包，以及标签触发的 Draft Release
 ├── config/                               # JSON 配置文件
 │   ├── material/                         # 渲染器材质属性映射
 │   │   ├── aiOpenPBRSurface.json
@@ -211,9 +225,15 @@ materialConvert/
 │   ├── CONFIG_GUIDE_zh.md                # 渲染器 JSON 配置编写指南（中文）
 │   ├── CONVERSION_SPEC.md                # 转换规格说明（英文）
 │   ├── CONVERSION_SPEC_zh.md             # 转换规格说明（中文）
+│   ├── INSTALL.md                        # 安装、升级与手动卸载（英文）
+│   ├── INSTALL_zh.md                     # 安装、升级与手动卸载（中文）
 │   ├── README_zh.md                      # 本文件
 │   ├── TEST_REPORT_KB3D.md               # Storefronts 材质转换测试报告（英文）
 │   └── TEST_REPORT_KB3D_zh.md            # Storefronts 材质转换测试报告（中文）
+├── icons/                                # 独立材质球 Shelf 图标
+│   ├── materialConvert.svg
+│   ├── materialConvert-32.png
+│   └── materialConvert-48.png
 ├── material_convert/
 │   ├── core/                             # 核心引擎
 │   │   ├── builder/                      # Builder 域
@@ -277,28 +297,34 @@ materialConvert/
 │   │   ├── styles.py                     # QSS 暗色主题
 │   │   └── widgets.py                    # 目标材质下拉框共用填充
 │   └── __init__.py
-├── scripts/                              # 仓库维护脚本
-│   └── check_no_silent_pass.py           # CI 守卫：core/ui 禁止静默 except/print
+├── scripts/                              # 仓库维护与发行脚本
+│   ├── build_release.py                  # 白名单发行 ZIP 与 SHA256 生成/校验
+│   ├── check_no_silent_pass.py           # CI 守卫：core/ui 禁止静默 except/print
+│   └── verify_release_package.py         # 隔离 mayapy profile 发行包验证
 ├── tests/                                # 测试
 │   ├── mayapy/                           # Maya 集成测试（本地跑，不进 CI）
 │   ├── conftest.py                       # 纯套件的 maya.cmds stub
 │   ├── launcher_smoke.py                 # 窗口隔离与重载检查
 │   ├── README.md                         # 测试说明与覆盖表
 │   ├── support.py                        # mayapy 共享测试基座（standalone + 插件）
+│   ├── test_installer.py                 # 拖拽安装器对话框与事务测试
+│   ├── test_release_build.py             # 发行白名单、SHA256 与工作流测试
 │   └── test_*.py                         # Python 和 Qt 测试
-├── .gitignore                            # 忽略缓存与本地工具目录
+├── .gitignore                            # 忽略缓存、本地工具目录与发行产物
 ├── AGENTS.md                             # AI Agent 开发指南
-├── copy_launch.bat                       # 双击复制启动命令
 ├── LICENSE
+├── VERSION                               # 发行版本（v1.0.0）
+├── install.py                            # 拖拽安装器（原地引用 / 复制安装）
 ├── main.py                               # 入口脚本
 ├── pytest.ini                            # pytest 配置（忽略 tests/mayapy）
 ├── README.md                             # 英文版 README
 └── requirements-dev.txt                  # CI/开发依赖（pytest、PySide6）
-
 ```
 
 ## 文档
 
+- [INSTALL_zh.md](INSTALL_zh.md) — 安装、升级与手动卸载
+- [INSTALL.md](INSTALL.md) — Installation, upgrade and manual uninstall（英文版）
 - [CONVERSION_SPEC.md](CONVERSION_SPEC.md) — 转换规格说明（英文）
 - [CONVERSION_SPEC_zh.md](CONVERSION_SPEC_zh.md) — 转换规格说明（中文）
 - 颜色校正转换验证 — [简体中文](CC_VERIFICATION_zh.md) · [English](CC_VERIFICATION.md)
@@ -312,7 +338,10 @@ materialConvert/
 
 - 纯 Python 测试（无需 Maya）：`python -m pytest tests/ -v`
 - Maya 集成测试（本地，需 Maya）：`mayapy -m unittest discover -s tests/mayapy -t tests -v`（见 `tests/README.md`）
-- CI（`.github/workflows/test.yml`）只跑纯 pytest 与 `scripts/check_no_silent_pass.py`（Python 3.11 + PySide6）；mayapy 套件不进 CI
+- CI（`.github/workflows/test.yml`）在 `main` 分支 push 与 Pull Request 时，于 Ubuntu + Python 3.11 + PySide6 上运行纯 pytest、`scripts/check_no_silent_pass.py` 与发行源码校验；mayapy 套件不进 CI
+- 发行包校验与本地构建：`python scripts/build_release.py --validate-only`，然后 `python scripts/build_release.py --output dist`
+- 在临时 Maya profile 中验证发行包：`python scripts/verify_release_package.py --archive dist/materialConvert_v1.0.0.zip`（可用 `--mayapy` 指定路径）
+- `.github/workflows/release.yml` 在手动运行与 `v*` 标签下只构建一次发行包，默认权限为只读；仅 `v*` 标签的独立发布 job 拥有 `contents: write`，下载并复用已上传的压缩包、校验文件与提取的更新日志来创建草稿 GitHub Release。
 
 ## License
 

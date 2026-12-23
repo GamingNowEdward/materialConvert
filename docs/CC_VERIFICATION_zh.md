@@ -143,5 +143,5 @@
 
 - 转换规格：[简体中文](CONVERSION_SPEC_zh.md) · [English](CONVERSION_SPEC.md)；CC 章节：[简体中文](CONVERSION_SPEC_zh.md#cc) · [English](CONVERSION_SPEC.md#cc)
 - 配置编写指南：[简体中文](CONFIG_GUIDE_zh.md) · [English](CONFIG_GUIDE.md)；CC 节点配置：[简体中文](CONFIG_GUIDE_zh.md#cc-node-config) · [English](CONFIG_GUIDE.md#cc-node-config)
-- 自动化测试与手动检查清单：[tests/README.md](../tests/README.md)
+- 自动化测试与手动检查清单：见源码仓库的 `tests/README.md` 以及[主说明](../README.md#development)的开发章节
 - KitBash3D Storefronts 材质转换测试报告：[简体中文](TEST_REPORT_KB3D_zh.md) · [English](TEST_REPORT_KB3D.md)

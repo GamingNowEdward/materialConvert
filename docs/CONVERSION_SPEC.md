@@ -661,4 +661,4 @@ The conditions, methods, results and applicability of the CC conversion experime
 - <a id="cc-live-verification-current"></a>[Latest live-scene retest (2026-12-19)](CC_VERIFICATION.md#cc-live-verification-current)
 - <a id="cc-results"></a>[Three-way color-chart and synthetic-board results](CC_VERIFICATION.md#cc-results)
 
-After changing mappings, run the [automated tests](../tests/README.md); when a brightness reference is needed, recheck it with the acceptance method in [three-way color-chart results](CC_VERIFICATION.md#cc-results). Configuration fields and node-addition steps are in [CC node configuration](CONFIG_GUIDE.md#cc-node-config).
+After changing mappings, run the automated tests (see the Development section of the [main README](../README.md#development) and `tests/README.md` in the source repository); when a brightness reference is needed, recheck it with the acceptance method in [three-way color-chart results](CC_VERIFICATION.md#cc-results). Configuration fields and node-addition steps are in [CC node configuration](CONFIG_GUIDE.md#cc-node-config).

@@ -184,7 +184,7 @@ from . import QtWidgets, shiboken    # main_window.py
   1. 编辑代码后通过 Shelf 重新运行根目录 `main.py`；模块缓存问题持续时关闭窗口后重跑。
   2. 纯 Python 测试：`python -m pytest tests/ -v`。
   3. Maya 集成测试：`mayapy -m unittest discover -s tests/mayapy -t tests -v`。
-  4. 提交后 GitHub Actions（`.github/workflows/test.yml`）自动跑 `pytest` 与守卫脚本；本地验证命令与 CI 一致。
+  4. 提交后 GitHub Actions（`.github/workflows/test.yml`）在 `main` push 和 PR 上自动跑 `pytest`、守卫脚本与发行源码校验；本地验证命令与 CI 一致。
   5. 本地实景复验：
      - 只读使用本地实景场景（客户端资产，路径/文件名/节点名不写入仓库）。
      - 合成参考脚本仅本地归档（Git 忽略，不写入正式文档）；Arnold 合成参考场景断开默认 `defaultArnoldRenderOptions.imagers` 连接，要求新建空 `--out-dir`。

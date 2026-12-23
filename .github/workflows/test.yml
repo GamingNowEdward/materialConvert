@@ -1,15 +1,21 @@
 name: Tests
+run-name: "Tests - ${{ github.event_name }} - ${{ github['ref_name'] }}"
 
 on:
   push:
+    branches:
+      - main
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   test:
     # Linux only.  PySide2 / Maya 2024 and Windows path behaviour are covered by
     # the local mayapy suite, which cannot run in CI; see tests/README.md.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python
@@ -30,3 +36,5 @@ jobs:
         run: python -m pytest tests/ -v --timeout=120
       - name: Guard against silent logging
         run: python scripts/check_no_silent_pass.py
+      - name: Validate release source
+        run: python scripts/build_release.py --validate-only

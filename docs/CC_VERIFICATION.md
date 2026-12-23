@@ -143,5 +143,5 @@ The synthetic board additionally tested 30 inputs. The table still reports maxim
 
 - Conversion specification: [English](CONVERSION_SPEC.md) · [简体中文](CONVERSION_SPEC_zh.md); CC chapter: [English](CONVERSION_SPEC.md#cc) · [简体中文](CONVERSION_SPEC_zh.md#cc)
 - Configuration authoring guide: [English](CONFIG_GUIDE.md) · [简体中文](CONFIG_GUIDE_zh.md); CC node configuration: [English](CONFIG_GUIDE.md#cc-node-config) · [简体中文](CONFIG_GUIDE_zh.md#cc-node-config)
-- Automated tests and manual checklist: [tests/README.md](../tests/README.md)
+- Automated tests and manual checklist: see `tests/README.md` in the source repository and the Development section of the [main README](../README.md#development)
 - Storefronts conversion test report: [English](TEST_REPORT_KB3D.md) · [简体中文](TEST_REPORT_KB3D_zh.md)

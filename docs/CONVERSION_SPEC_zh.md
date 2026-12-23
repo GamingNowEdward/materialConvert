@@ -651,4 +651,4 @@ CC 转换实验的条件、方法、结果和适用范围见[颜色校正转换�
 - <a id="cc-live-verification-current"></a>[最新实景复验（2026-12-19）](CC_VERIFICATION_zh.md#cc-live-verification-current)
 - <a id="cc-results"></a>[三端色卡与合成板结果](CC_VERIFICATION_zh.md#cc-results)
 
-修改映射后运行[自动化测试](../tests/README.md)；需要复核亮度时按[三端色卡结果](CC_VERIFICATION_zh.md#cc-results)中的验收方法执行。配置字段与新增节点步骤见[CC 节点配置](CONFIG_GUIDE_zh.md#cc-node-config)。
+修改映射后运行自动化测试（见[主说明](../README.md#development)的开发章节与源码仓库中的 `tests/README.md`）；需要复核亮度时按[三端色卡结果](CC_VERIFICATION_zh.md#cc-results)中的验收方法执行。配置字段与新增节点步骤见[CC 节点配置](CONFIG_GUIDE_zh.md#cc-node-config)。

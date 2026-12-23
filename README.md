@@ -2,25 +2,38 @@
 
 **English** | [简体中文](docs/README_zh.md)
 
+**Installation:** [Installation, upgrade and manual uninstall](docs/INSTALL.md) | [简体中文](docs/INSTALL_zh.md)
+
 **Conversion Specification:** [English](docs/CONVERSION_SPEC.md) | [简体中文](docs/CONVERSION_SPEC_zh.md)
 
 **Renderer JSON Config Guide:** [English](docs/CONFIG_GUIDE.md) | [简体中文](docs/CONFIG_GUIDE_zh.md)
 
 Maya toolkit for PBR material conversion, building, and scene management across Arnold / Redshift / V-Ray.
 
-## Installation
+## Installation and launch
 
-Place the entire project folder anywhere. Use the following Python command for a Maya Shelf button, replacing the path with your own.
+Download `materialConvert_v1.0.0.zip` and its `.sha256` sidecar, verify the archive hash (for example `Get-FileHash .\materialConvert_v1.0.0.zip -Algorithm SHA256` in PowerShell) and extract the archive. The release package has one top-level `materialConvert/` folder containing `install.py`, `main.py`, `material_convert/`, `config/`, `icons/`, `docs/`, `VERSION`, `README.md` and `LICENSE`. In Maya, drag `materialConvert/install.py` into the viewport. See the [installation, upgrade and manual uninstall guide](docs/INSTALL.md) for complete steps and troubleshooting.
+
+- **Installer window:** the English dark-themed window follows `material_convert/ui/styles.py`, displays the package version and both actual installation paths, and preselects no mode. The Install button stays disabled until you choose a mode; nothing is written to files or the Shelf before confirmation, and Cancel or closing the window makes no changes.
+- **In-place reference:** no files are copied. The Shelf button launches the sibling `main.py` from the extracted folder. Keep that folder in place; if you move or rename it, drag `install.py` into Maya again to repair the button.
+- **Copy installation:** the release files are copied to `materialConvert/` inside Maya's user script folder (`cmds.internalVar(userScriptDir=True)`). The Shelf button launches the copy, so the extracted source folder can be deleted after installation and the tool still runs.
+- **Shelf button and icon:** the first installation creates one button on the current Shelf using the bundled material-sphere icon (`icons/materialConvert.svg` and the 32/48 PNG resources). Reinstalling or switching modes finds the button by a stable command marker across all shelves and updates it in place, never creating duplicate managed buttons or touching unrelated buttons. The Shelf layout is saved and remains valid after restarting Maya.
+- **Existing installation, backup and rollback:** the dialog displays the detected installed version and location. Replacing an existing copy asks for confirmation, moves the complete old folder including custom JSON configuration to a unique directory under the sibling `materialConvert_backups/` folder, reports the backup path and enables the new package configuration. Switching modes retains the previous folder (source or copy). Unknown folders, symbolic links, junctions, reparse points and same or nested paths are refused without modification. Failed installs restore files and the Shelf button; rollback failures are reported.
+- **Version and uninstaller:** after success the installer opens the Material Builder & Converter main window automatically, whose title shows `Material Builder & Converter v1.0.0`. There is no standalone uninstaller; see the [manual uninstall steps](docs/INSTALL.md#manual-uninstall).
+- **Supported:** Maya 2024+ on Windows using the PySide bundled with Maya. The tool has zero external runtime dependencies and uses `maya.cmds` only. Target renderer plug-ins are required for the materials you convert or build.
+
+Manual launch fallback (without the Shelf button): paste this into the Script Editor (Python) of Maya, replacing `<install-folder>` with the absolute folder that contains `materialConvert`:
 
 ```python
 import runpy
-runpy.run_path(r"C:\tools\materialConvert\main.py", run_name="__main__")
+runpy.run_path(r"<install-folder>/materialConvert/main.py", run_name="__main__")
 ```
 
-On Windows, double-click `copy_launch.bat` to copy the command. Older buttons that insert the project root into `sys.path` and execute `main.py` still work. Switch to the command above to avoid changing the import order for other tools.
-
-**Supported**: Maya 2024+
-**Requires**: none (zero external dependencies, pure `maya.cmds` API)
+- `run_name="__main__"` is required; that is what opens the window. Replace `<install-folder>` with the folder that contains `materialConvert` (use an absolute path; the placeholder itself is not a valid directory name).
+- `main.py` resolves the project root from its own path, loads the `material_convert` package by absolute path and does not add to or reorder `sys.path`. Other tools' modules are not touched.
+- Running the command again closes the previous window and reloads the package. It refuses to reload while a conversion, build or validation is still running. Only this project's `material_convert` modules are refreshed.
+- Older Shelf buttons that insert the project root into `sys.path` and execute `main.py` still work. Use the installer, the command above or an existing Shelf button.
+- **Release package vs. source repository:** the user release package contains `install.py`, `main.py`, `material_convert/`, `config/`, `icons/`, `docs/`, `VERSION`, `README.md` and `LICENSE`. Development and verification assets such as `scripts/`, `tests/`, repository workflows and local tooling exist only in the source repository and are not included in the user release package. The verification commands below apply to a source checkout, not to an installed release.
 
 ## Features
 
@@ -181,7 +194,8 @@ Source material → [Source JSON config] → Universal format → [Target JSON c
 materialConvert/
 ├── .github/
 │   └── workflows/                        # GitHub Actions
-│       └── test.yml                      # Run tests and logging checks
+│       ├── test.yml                      # pytest, logging guard and release source validation
+│       └── release.yml                   # manual/tag package build and tag-triggered draft release
 ├── config/                               # JSON configuration files
 │   ├── material/                         # Renderer material attribute mappings
 │   │   ├── aiOpenPBRSurface.json
@@ -204,17 +218,23 @@ materialConvert/
 │   └── texture_channels.json             # Batch Builder filename-to-channel rules
 ├── docs/                                 # Documentation
 │   ├── images/                           # README preview screenshots (one per tab)
-│   ├── CC_VERIFICATION.md                  # Color correction conversion verification
-│   ├── CC_VERIFICATION_zh.md               # 中文版颜色校正转换验证报告
+│   ├── CC_VERIFICATION.md                # Color correction conversion verification
+│   ├── CC_VERIFICATION_zh.md             # 中文版颜色校正转换验证报告
 │   ├── CHANGELOG.md                      # Changelog
 │   ├── CHANGELOG_zh.md                   # 中文版更新日志
 │   ├── CONFIG_GUIDE.md                   # Renderer JSON config authoring guide
 │   ├── CONFIG_GUIDE_zh.md                # 渲染器 JSON 配置编写指南（中文版）
 │   ├── CONVERSION_SPEC.md                # Full conversion specification
 │   ├── CONVERSION_SPEC_zh.md             # 中文版转换规格说明
+│   ├── INSTALL.md                        # Installation, upgrade and manual uninstall
+│   ├── INSTALL_zh.md                     # 安装、升级与手动卸载（中文版）
 │   ├── README_zh.md                      # 中文版 README
 │   ├── TEST_REPORT_KB3D.md               # Storefronts conversion test report
 │   └── TEST_REPORT_KB3D_zh.md            # Storefronts 材质转换测试报告
+├── icons/                                # Standalone material-sphere Shelf icon
+│   ├── materialConvert.svg
+│   ├── materialConvert-32.png
+│   └── materialConvert-48.png
 ├── material_convert/
 │   ├── core/                             # Core engine
 │   │   ├── builder/                      # Builder domain
@@ -278,28 +298,34 @@ materialConvert/
 │   │   ├── styles.py                     # QSS dark theme
 │   │   └── widgets.py                    # Shared target-combo population helper
 │   └── __init__.py
-├── scripts/                              # Repository maintenance scripts
-│   └── check_no_silent_pass.py           # CI guard: no silent except/print in core/ui
+├── scripts/                              # Repository maintenance and release scripts
+│   ├── build_release.py                  # Whitelist release ZIP + SHA256 builder/validator
+│   ├── check_no_silent_pass.py           # CI guard: no silent except/print in core/ui
+│   └── verify_release_package.py         # Isolated mayapy profile package verification
 ├── tests/                                # Test suites
 │   ├── mayapy/                           # Maya integration tests (local, not in CI)
 │   ├── conftest.py                       # Stubs maya.cmds for the pure suite
 │   ├── launcher_smoke.py                 # Window isolation and reload checks
 │   ├── README.md                         # Test layout and coverage table
 │   ├── support.py                        # Shared mayapy harness (standalone + plugins)
+│   ├── test_installer.py                 # Drag-and-drop installer dialog and transaction tests
+│   ├── test_release_build.py             # Release whitelist, SHA256 and workflow tests
 │   └── test_*.py                         # Python and Qt tests
-├── .gitignore                            # Ignored caches / local tooling dirs
+├── .gitignore                            # Ignored caches / local tooling dirs / release output
 ├── AGENTS.md                             # AI Agent development guide
-├── copy_launch.bat                       # Double-click to copy launch command
 ├── LICENSE
+├── VERSION                               # Release version (v1.0.0)
+├── install.py                            # Drag-and-drop installer (in-place / copy)
 ├── main.py                               # Entry script
 ├── pytest.ini                            # pytest config (ignores tests/mayapy)
 ├── README.md                             # This file (English)
 └── requirements-dev.txt                  # Dev/CI-only deps (pytest, PySide6)
-
 ```
 
 ## Documentation
 
+- [INSTALL.md](docs/INSTALL.md) — Installation, upgrade and manual uninstall
+- [INSTALL_zh.md](docs/INSTALL_zh.md) — 安装、升级与手动卸载（中文版）
 - [CONVERSION_SPEC.md](docs/CONVERSION_SPEC.md) — Full conversion specification
 - [CONVERSION_SPEC_zh.md](docs/CONVERSION_SPEC_zh.md) — 中文版转换规格说明
 - Color correction conversion verification — [English](docs/CC_VERIFICATION.md) · [简体中文](docs/CC_VERIFICATION_zh.md)
@@ -313,7 +339,10 @@ materialConvert/
 
 - Pure-Python tests (no Maya required): `python -m pytest tests/ -v`
 - Maya integration tests (local, requires Maya): `mayapy -m unittest discover -s tests/mayapy -t tests -v` (see `tests/README.md`)
-- CI (`.github/workflows/test.yml`) runs only the pure pytest suite plus `scripts/check_no_silent_pass.py` on Python 3.11 + PySide6; the mayapy suite is not part of CI
+- CI (`.github/workflows/test.yml`) runs the pure pytest suite, `scripts/check_no_silent_pass.py` and release source validation on Ubuntu + Python 3.11 + PySide6 for pushes to `main` and pull requests; the mayapy suite is not part of CI
+- Release package validation and local build: `python scripts/build_release.py --validate-only`, then `python scripts/build_release.py --output dist`
+- Release package verification in throwaway Maya profiles: `python scripts/verify_release_package.py --archive dist/materialConvert_v1.0.0.zip` (optional `--mayapy` path)
+- `.github/workflows/release.yml` builds the package once for manual runs and `v*` tags using read-only default permissions; on `v*` tags a separate job with `contents: write` reuses the uploaded archive, checksum sidecar and extracted release notes to create a draft GitHub release.
 
 ## License
 

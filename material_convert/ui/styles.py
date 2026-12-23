@@ -1,9 +1,17 @@
 FULL_STYLESHEET = """
 QMainWindow, QDialog { background-color: #232323; }
 QLabel { color: #DCDCDC; font-family: 'Segoe UI'; }
-QCheckBox { color: #DCDCDC; }
+QCheckBox, QRadioButton { color: #DCDCDC; }
 QCheckBox::indicator:unchecked { border: 1px solid #555; background-color: #151515; }
 QCheckBox::indicator:checked { border: 1px solid #00AFFF; background-color: #00AFFF; }
+QRadioButton::indicator:unchecked {
+    border: 1px solid #555; border-radius: 6px; background-color: #151515;
+    width: 10px; height: 10px;
+}
+QRadioButton::indicator:checked {
+    border: 1px solid #00AFFF; border-radius: 6px; background-color: #00AFFF;
+    width: 10px; height: 10px;
+}
 QLineEdit {
     background-color: #151515; border: 1px solid #333; border-radius: 4px;
     padding: 8px; color: #00FFAD; font-family: 'Consolas';
@@ -13,6 +21,7 @@ QPushButton {
     background-color: #2E3D4D; color: #8DBAE8; border-radius: 4px; font-weight: bold; font-family: 'Segoe UI';
 }
 QPushButton:hover { background-color: #3E4D5D; color: white; border: 1px solid #00AFFF; }
+QPushButton:disabled { background-color: #30353b; color: #878f99; }
 
 QPushButton#rsBtn { background-color: #4D2E2E; color: #E88D8D; }
 QPushButton#rsBtn:hover { background-color: #5D3E3E; color: white; border: 1px solid #FF4F4F; }
@@ -33,10 +42,13 @@ QPushButton#execModifyBtn:hover { background-color: #3b7c5e; color: white; borde
 
 QPushButton#convertBtn { background-color: #2b5c46; color: #8de8b8; }
 QPushButton#convertBtn:hover { background-color: #3b7c5e; color: white; border: 1px solid #00FFAD; }
+QPushButton#convertBtn:disabled { background-color: #30353b; color: #878f99; }
 QPushButton#refreshBtn { background-color: #3d2b5c; color: #c48de8; }
 QPushButton#refreshBtn:hover { background-color: #4e3b7c; color: white; border: 1px solid #B500FF; }
+QPushButton#refreshBtn:disabled { background-color: #30353b; color: #878f99; }
 QPushButton#closeBtn { background-color: #4C3232; color: #E0A3A3; }
 QPushButton#closeBtn:hover { background-color: #5C3D3D; border: 1px solid #E06C75; }
+QPushButton#closeBtn:disabled { background-color: #30353b; color: #878f99; }
 
 QGroupBox {
     color: #8DBAE8; font-weight: bold; border: 1px solid #333;

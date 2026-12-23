@@ -19,10 +19,14 @@ def project(tmp_path, monkeypatch):
     root = tmp_path / "artist's tools" / "renamed converter"
     package = root / PACKAGE
     (package / "ui").mkdir(parents=True)
+    (package / "core" / "config").mkdir(parents=True)
     (root / "config" / "material").mkdir(parents=True)
     (root / "config" / "material" / "common.json").write_text("{}")
+    (root / "config" / "renderers.json").write_text("{}")
     shutil.copyfile(ROOT / "main.py", root / "main.py")
     (package / "__init__.py").write_text("")
+    (package / "core" / "__init__.py").write_text("")
+    (package / "core" / "config" / "__init__.py").write_text("")
     (package / "ui" / "__init__.py").write_text("")
     (package / "ui" / "main_window.py").write_text(
         "events = []\n"
@@ -110,6 +114,30 @@ def test_foreign_package_collision_is_not_evicted(project, monkeypatch, name):
         launch(project)
     assert sys.modules[name] is foreign
     assert "material_convert.ui.main_window" not in sys.modules
+
+
+def test_reload_from_another_project_copy_closes_previous(project, tmp_path, monkeypatch):
+    second = tmp_path / "installed copy" / "materialConvert"
+    shutil.copytree(project, second)
+    unrelated = ModuleType("mc_unrelated_module_keep")
+    unrelated.__file__ = str(tmp_path / "other" / "logger.py")
+    monkeypatch.setitem(sys.modules, "mc_unrelated_module_keep", unrelated)
+    before = sys.path[:]
+    launch(project)
+    old_ui = sys.modules["material_convert.ui.main_window"]
+    assert old_ui.lazy() == 42
+    old_helper = sys.modules["material_convert.helper"]
+    launch(second)
+    new_ui = sys.modules["material_convert.ui.main_window"]
+    assert new_ui is not old_ui
+    assert old_ui.events == ["show", "close"]
+    assert new_ui.events == ["show"]
+    assert new_ui.lazy() == 42
+    assert sys.modules["material_convert.helper"] is not old_helper
+    assert not str(old_helper.__file__).startswith(str(second))
+    assert str(sys.modules["material_convert.helper"].__file__).startswith(str(second))
+    assert sys.path == before
+    assert sys.modules["mc_unrelated_module_keep"] is unrelated
 
 
 def test_real_window_reloads_in_isolation():

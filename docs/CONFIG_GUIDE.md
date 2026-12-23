@@ -422,10 +422,10 @@ Redshift section (shared type — bump and normal are the same node type, differ
 ### Add or Extend CC Node Configuration
 
 1. **Inspect a real node in Maya.** Load the plugin and record its name, the exact case-sensitive node type, input and output plugs, mode switches, attribute names, types, defaults and hard limits. UI labels may differ from plug names.
-2. **Create one file per node type.** Save `<node_type>.json` in [colorCorrection](../config/colorCorrection/). Match `renderer` to the material JSON. Materials sharing a CC type use the same file.
+2. **Create one file per node type.** Save `<node_type>.json` in the `config/colorCorrection/` directory. Match `renderer` to the material JSON. Materials sharing a CC type use the same file.
 3. **Choose the direction.** Sources are identified by node type. Conversion targets and Builder use the single `default_target: true` node per renderer. Set this to `false` for an additional source type. Keep modes of the same node in one file with mutually exclusive `when` conditions. List only writable modes in `target_modes`, in preference order.
 
-**Scope.** Under a registered renderer, adding or extending a CC node requires only adding or editing `<node_type>.json` in [colorCorrection](../config/colorCorrection/) with no Python changes. A new renderer registers in `renderers.json` and adds its material config first; existing CC mapping capabilities still need no Python changes. A new CC codec or algorithm still requires extending Python and tests. A new CC node configuration and full renderer support are different steps.
+**Scope.** Under a registered renderer, adding or extending a CC node requires only adding or editing `<node_type>.json` in `config/colorCorrection/` with no Python changes. A new renderer registers in `renderers.json` and adds its material config first; existing CC mapping capabilities still need no Python changes. A new CC codec or algorithm still requires extending Python and tests. A new CC node configuration and full renderer support are different steps.
 
 This fictional `ExampleColorCorrect.json` assumes a scalar multiplier named `level` with neutral value 1. A value of 2 decodes to RGB `gain` (2, 2, 2). Replace the example names with real ones. See [Arnold](../config/colorCorrection/aiColorCorrect.json) and [V-Ray with multiple modes](../config/colorCorrection/VRayColorCorrection.json).
 

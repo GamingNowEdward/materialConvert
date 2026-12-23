@@ -1,3 +1,4 @@
+from .. import __version__
 from . import QtWidgets, shiboken
 from ..core.builder.context import BuilderContext
 from ..core.config.loader import ConfigLoader
@@ -22,7 +23,7 @@ def _maya_main_window(logger=None):
 class MainWindow(QtWidgets.QMainWindow):
 
     WINDOW_NAME = "materialConvertWindow"
-    WINDOW_TITLE = "Material Builder & Converter"
+    WINDOW_TITLE = "Material Builder & Converter %s" % __version__
 
     def __init__(self, parent=None):
         if parent is None:

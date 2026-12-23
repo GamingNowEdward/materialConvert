@@ -36,8 +36,10 @@ the dependencies from `requirements-dev.txt`, then runs
 `scripts/check_no_silent_pass.py`. That guard is an **AST structural check**: every
 `except` handler must log, raise, call `report_terminal`, or carry an explicit
 `# noqa: silent-fallback <reason>` marker; `print` / `cmds.warning` are detected
-via AST. PySide2 / Maya 2024 and Windows path behaviour are covered by the local
-mayapy suite only.
+via AST. CI runs for pushes to `main` and pull requests, also validates the
+release source with `scripts/build_release.py --validate-only`, and does not
+package or upload release artifacts. PySide2 / Maya 2024 and Windows path
+behaviour are covered by the local mayapy suite only.
 
 ## Pure suite (no Maya)
 
@@ -83,6 +85,7 @@ With Maya 2024 on Windows:
 | Builder | `test_builder_context.py`, `test_material_builder.py`, `test_batch_builder.py`, `test_batch_builder_editing.py`, `test_batch_builder_tab.py` |
 | Texture & colorspace | `test_texture_candidates.py`, `test_texture_scanner.py`, `test_filename_match.py`, `test_colorspace.py`, `test_colorspace_tab.py` |
 | Node tools, logging, UI & startup | `test_node_utils.py`, `test_prerequisites.py`, `test_logger.py`, `test_log_model.py`, `test_feedback.py`, `test_busy_guard.py`, `test_main_entry.py` |
+| Installer & release | `test_installer.py` (drag-and-drop dialog, Shelf marker/update/save, partial-update rollback, copy/in-place modes, backups/rollback, dropped callback), `test_release_build.py` (whitelist ZIP with LICENSE, SHA256 sidecar, release notes, workflow assertions) |
 
 `test_core_architecture.py` guards the domain-based `core/` layout with AST
 checks (allowed cross-domain dependencies, relative internal imports, no UI
@@ -156,6 +159,23 @@ Run these in Maya after a change that touches UI or scene wiring:
    interrupt with an exception → no re-entry, buttons and progress bar recover.
 7. Four startup scenarios (no `__file__`, foreign `__file__`, leftover `main`
    module, another tool already imported `core`/`ui`) → the correct root loads.
+
+## Release package verification (local, not CI)
+
+Build the strict-whitelist release archive and verify it in throwaway Maya profiles:
+
+```
+python scripts/build_release.py --validate-only
+python scripts/build_release.py --output dist
+python scripts/verify_release_package.py --archive dist/materialConvert_v1.0.0.zip
+```
+
+The verifier extracts the archive into a temporary folder with spaces and non-ASCII
+characters, loads the package and runs a copy-install transaction with an in-memory
+Shelf adapter in an isolated `MAYA_APP_DIR` profile, deletes the extracted source,
+then loads the installed copy in a second fresh profile. Pass `--mayapy` or set
+`MAYAPY` to select a specific `mayapy.exe`; no user profile, scene or renderer
+plug-in is touched.
 
 Run `mayapy tests/launcher_smoke.py` in a fresh process from the repository root
 to exercise the launcher with Maya's Qt binding. It simulates the other tools'
