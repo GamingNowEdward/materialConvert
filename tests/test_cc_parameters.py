@@ -1,4 +1,4 @@
-"""P4 tests for the pure colour-correction parameter contract."""
+"""Tests for the pure colour-correction parameter contract."""
 
 import math
 import pytest

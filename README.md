@@ -204,6 +204,8 @@ materialConvert/
 │   └── texture_channels.json             # Batch Builder filename-to-channel rules
 ├── docs/                                 # Documentation
 │   ├── images/                           # README preview screenshots (one per tab)
+│   ├── CC_VERIFICATION.md                  # Color correction conversion verification
+│   ├── CC_VERIFICATION_zh.md               # 中文版颜色校正转换验证报告
 │   ├── CHANGELOG.md                      # Changelog
 │   ├── CHANGELOG_zh.md                   # 中文版更新日志
 │   ├── CONFIG_GUIDE.md                   # Renderer JSON config authoring guide
@@ -300,6 +302,7 @@ materialConvert/
 
 - [CONVERSION_SPEC.md](docs/CONVERSION_SPEC.md) — Full conversion specification
 - [CONVERSION_SPEC_zh.md](docs/CONVERSION_SPEC_zh.md) — 中文版转换规格说明
+- Color correction conversion verification — [English](docs/CC_VERIFICATION.md) · [简体中文](docs/CC_VERIFICATION_zh.md)
 - [CONFIG_GUIDE.md](docs/CONFIG_GUIDE.md) — Renderer JSON config authoring guide
 - [CONFIG_GUIDE_zh.md](docs/CONFIG_GUIDE_zh.md) — 渲染器 JSON 配置编写指南（中文版）
 - Color correction conversion — [English](docs/CONVERSION_SPEC.md#cc) · [简体中文](docs/CONVERSION_SPEC_zh.md#cc)

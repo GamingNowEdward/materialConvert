@@ -1,9 +1,18 @@
 # Changelog
 
+## 2026-12-23
+
+### Documentation
+- **Standalone bilingual color correction verification report**: moved the long-lived experiment conclusions out of Chapter 7 of the conversion specification into [CC_VERIFICATION.md](CC_VERIFICATION.md) and [CC_VERIFICATION_zh.md](CC_VERIFICATION_zh.md), covering conditions, methods, historical and latest live-scene results, complete color-chart and synthetic-board tables, and applicability limits in both languages. Chapter 7 of the conversion specification now keeps a short overview and compatibility anchors pointing to the new document; relative links in the conversion specification, config guide, tests README, README, AGENTS.md and changelog were updated accordingly.
+- **Temporary work identifiers removed from deliverables**: replaced internal work-stage labels in test docstrings and comments with module-responsibility descriptions, removed temporary tool and local-archive path references and call examples from the verification documentation, and replaced temporary path references in changelog entries with descriptive wording.
+
+### Tests
+- Verification for the documentation cleanup: all relative Markdown links and anchors checked with **0 broken links**; the Chinese-character check on `.py` files produced no output; `scripts/check_no_silent_pass.py` passed; `python -m pytest tests/ -q` passed with **735 tests**. No Maya integration tests were rerun for this documentation-only change.
+
 ## 2026-12-19
 
 ### Tests
-- **Latest live-scene retest after the renderer-registry and CC mapping fixes**: Arnold and V-Ray each converted 203/203 `RedshiftMaterial` nodes with 0 failures, and 49/49 participating CC effective-multiplier checks passed; 4 source CCs serving only excluded `RedshiftStandardMaterial` nodes remained unchanged. Materials with issues dropped from 46 to 1 for Arnold and from 41 to 37 for V-Ray. The remaining 36 V-Ray Saturation hints and one Contrast `not_writable` hint per target are expected degradation. CC in-place replacement, shared reuse, serial chains and constant inputs were verified, as was cross-stage failure propagation from failed source parameters to dependent target Gamma writes. No rendering was performed. See [latest live-scene verification](CONVERSION_SPEC.md#cc-live-verification-current) for environment, scope, boundaries and results. The 2026-12-18 registry and CC changes remain listed below.
+- **Latest live-scene retest after the renderer-registry and CC mapping fixes**: Arnold and V-Ray each converted 203/203 `RedshiftMaterial` nodes with 0 failures, and 49/49 participating CC effective-multiplier checks passed; 4 source CCs serving only excluded `RedshiftStandardMaterial` nodes remained unchanged. Materials with issues dropped from 46 to 1 for Arnold and from 41 to 37 for V-Ray. The remaining 36 V-Ray Saturation hints and one Contrast `not_writable` hint per target are expected degradation. CC in-place replacement, shared reuse, serial chains and constant inputs were verified, as was cross-stage failure propagation from failed source parameters to dependent target Gamma writes. No rendering was performed. See [latest live-scene verification](CC_VERIFICATION.md#cc-live-verification-current) for environment, scope, boundaries and results. The 2026-12-18 registry and CC changes remain listed below.
 
 ## 2026-12-18
 
@@ -44,7 +53,7 @@
 ### Tests
 - In-memory scene checks for Arnold and V-Ray each confirmed 203/203 shading group assignments and 49/49 CC replacements (48 color outputs and one red component). Issues affected 9 and 40 materials respectively, including Alpha Is Luminance changes, one unwritten contrast per target and 36 unwritten saturation values for V-Ray. These 9/40 counts predate the Alpha Is Luminance logging change; no new totals are inferred. No rendering or scene saves.
 - Latest verification: **606 offline tests passed** and **5 targeted Maya 2024 Alpha Is Luminance tests passed**. The earlier full-suite results above (605 offline; 116/119 Maya 2024) remain historical.
-- Merged duplicate downstream wiring tests and moved CC experiments into the Git-ignored local archive `opencode/cc_lab/`. The default suite passed 605 tests. The archive passed 54 tests and 54 subtests separately.
+- Merged duplicate downstream wiring tests and moved CC experiments out of the repository (not part of the shipped deliverables). The default suite passed 605 tests. The experiment tools passed 54 tests and 54 subtests separately.
 - Guard: `python -B scripts/check_no_silent_pass.py` passes.
 - Maya 2024 integration suite passed 116 of 119 tests. Three displacement failure tests were skipped because no cross-renderer pair met their node requirements.
 

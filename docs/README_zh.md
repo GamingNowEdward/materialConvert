@@ -203,6 +203,8 @@ materialConvert/
 │   └── texture_channels.json             # Batch Builder 文件名→通道规则
 ├── docs/                                 # 文档
 │   ├── images/                           # README 预览截图（每页一张）
+│   ├── CC_VERIFICATION.md                # 颜色校正转换验证报告（英文）
+│   ├── CC_VERIFICATION_zh.md             # 颜色校正转换验证报告（中文）
 │   ├── CHANGELOG.md                      # 变更日志
 │   ├── CHANGELOG_zh.md                   # 中文版更新日志
 │   ├── CONFIG_GUIDE.md                   # 渲染器 JSON 配置编写指南（英文）
@@ -299,6 +301,7 @@ materialConvert/
 
 - [CONVERSION_SPEC.md](CONVERSION_SPEC.md) — 转换规格说明（英文）
 - [CONVERSION_SPEC_zh.md](CONVERSION_SPEC_zh.md) — 转换规格说明（中文）
+- 颜色校正转换验证 — [简体中文](CC_VERIFICATION_zh.md) · [English](CC_VERIFICATION.md)
 - [CONFIG_GUIDE.md](CONFIG_GUIDE.md) — 渲染器 JSON 配置编写指南（英文）
 - [CONFIG_GUIDE_zh.md](CONFIG_GUIDE_zh.md) — 渲染器 JSON 配置编写指南（中文）
 - 颜色校正转换说明 — [简体中文](CONVERSION_SPEC_zh.md#cc) · [English](CONVERSION_SPEC.md#cc)

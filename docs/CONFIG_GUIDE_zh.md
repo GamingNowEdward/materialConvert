@@ -542,7 +542,7 @@ Redshift 段（共享类型，bump 与 normal 是同一节点类型，仅 `is_no
 python -B -c "from material_convert.core.config.schema import validate_color_correction_files as check; errors = check(); print(*errors, sep='\n'); raise SystemExit(bool(errors))"
 ```
 
-**完整校验。** 重新启动工具，在 Maya 的 **Log → Config Validation** 核对实际插槽。它先执行完整离线校验（`renderers.json` 注册表与渲染器成员/交叉引用、材质配置、`bumpNormal.json`、CC 配置，包括非原生 CC/bumpNormal 段必须有对应材质配置），再创建临时节点核对插件、`node_type`、属性拼写/类型/枚举/硬范围。插件未加载成功时显示 SKIP，仍需在装好插件的环境复测。分别把新节点用作源和默认目标，检查模式、参数回读、SG 接线和 Builder 的完整链。用相同 ACEScg 输入对比直通、中性和非中性线性 EXR，按[转换规格第 3 节](CONVERSION_SPEC_zh.md#cc)验收，实验结论写入文档。
+**完整校验。** 重新启动工具，在 Maya 的 **Log → Config Validation** 核对实际插槽。它先执行完整离线校验（`renderers.json` 注册表与渲染器成员/交叉引用、材质配置、`bumpNormal.json`、CC 配置，包括非原生 CC/bumpNormal 段必须有对应材质配置），再创建临时节点核对插件、`node_type`、属性拼写/类型/枚举/硬范围。插件未加载成功时显示 SKIP，仍需在装好插件的环境复测。分别把新节点用作源和默认目标，检查模式、参数回读、SG 接线和 Builder 的完整链。用相同 ACEScg 输入对比直通、中性和非中性线性 EXR，按[转换规格第 3 节](CONVERSION_SPEC_zh.md#cc)验收，实验结论写入[颜色校正转换验证报告](CC_VERIFICATION_zh.md)。
 
 ## 验证流程
 

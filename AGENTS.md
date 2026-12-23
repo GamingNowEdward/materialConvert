@@ -5,6 +5,7 @@
 ## 按需查阅
 
 - `docs/CONVERSION_SPEC_zh.md` — 转换规格；CC 细节见 [`#cc`](docs/CONVERSION_SPEC_zh.md#cc)。
+- `docs/CC_VERIFICATION_zh.md` — 颜色校正转换的验证条件、方法、结果与适用范围；入口见 [颜色校正转换验证报告](docs/CC_VERIFICATION_zh.md)。
 - `docs/CONFIG_GUIDE_zh.md` — 材质 / `bumpNormal.json` / `colorCorrection/` 配置与验证；CC 配置见 [`#cc-node-config`](docs/CONFIG_GUIDE_zh.md#cc-node-config)。
 - `docs/README_zh.md` — 用户功能与界面行为；Batch Builder、Custom Channel Names、Colorspace 等 UI 细节以此为准。
 - `tests/README.md` — 测试布局、覆盖与运行方式。
@@ -18,7 +19,14 @@
 - **所有 Python 代码使用英文**：标识符、字符串字面量、注释、docstring、测试函数名与说明、日志/异常/断言消息；`.py` 中禁止中文字符。
 - 中文只允许出现在面向用户中文文档：`docs/*_zh.md`、`CHANGELOG_zh.md`、`AGENTS.md` 以及 `README.md` 的中文链接文字。
 - 提交前自检：`git grep -nP '[\x{4e00}-\x{9fff}]' -- '*.py'` 必须无输出。
-- 正式文档和更新日志用具体的功能、问题或测试名称，避免临时开发阶段代号；保留真实文件名、命令、链接和技术术语。
+
+### 正式交付物与临时工作标识
+
+- 任务优先级（如 `P0`、`P1`、`PX`、`P<n>`）、临时执行阶段（如 `Phase A`、`Stage 1`）、代理分工和内部工作编号只允许出现在 `opencode/` 等明确指定的临时工作目录中。本节可以引用这些标识作为反例。
+- 正式交付物使用具体的功能、问题或测试名称，脱离任务清单、对话和开发顺序也应能读懂。范围包括文件及目录名、源代码及标识符、注释、docstring、UI、日志、异常、配置及数据字段、脚本、测试及夹具、断言消息、README、更新日志和中英文技术文档。
+- 正式代码、脚本和测试不得依赖临时工作目录。正式文档不得引用临时路径、内部报告或本机绝对路径。长期保留的实验结论须整理为独立的双语技术文档，说明条件、方法、结果和适用范围，文档间使用稳定的相对链接。
+- 按语义判断匹配项。保留具有独立技术含义的真实文件名、命令、链接、标准术语、数学记号、第三方 API、外部协议及用户提供的原始数据，不得为消除字面匹配而破坏语义或兼容性。
+- 交付前检查正式目录的路径名及文件内容，包含未跟踪文件。发现遗留标识时按业务含义重命名，同步更新引用、测试及双语文档，核验链接并运行相关回归测试。
 
 ### 渲染器配置驱动
 
@@ -136,7 +144,7 @@ from . import QtWidgets, shiboken    # main_window.py
 - `params` 映射与 `derived` 输出不写 `type`（出现即按未知字段拒绝）；`core/config/cc_encoding.py` 编码类型表由 `schema.py` 与 `loader.py` 共用，区分原生 Maya 与通用参数类型，未登记编码报错不兜底；加载器将推导后的原生 `mapping.type` 交给 `validator.py` 核对 Maya 实际类型/枚举/硬范围；验证等级与实验依据仅写入文档。
 - `ConfigLoader` 发布类型化配置（`CCParameterSpec`/`CCMode`/`CCParamMapping`/`ColorCorrectionConfig`）与双索引：`cc_by_node_type`（含非默认节点，供源识别、`node_utils.is_cc_node()`/`get_all_cc_types()`）和 `cc_target_by_renderer`（每渲染器唯一 `default_target`，供转换与 Builder 选目标）。禁止在 Python 中硬编码 CC 渲染器名、节点类型、属性名或维护 CC 类型列表。
 - **Redshift `updated` 或 Arnold → V-Ray 均有意跳过非中性饱和度映射**。记录 WARN 和 `issues`，继续转换其他可表示参数。不要仅靠换算数值范围放开写入，也不添加补偿节点。Redshift `updated` → Arnold 仍支持 `S ∈ [0, 1]`。
-  - **Redshift `updated` → V-Ray（渲染实测）**。Redshift 以 RGB 最大值为去饱和参考，V-Ray Standard 和 Advanced 均取最大值与最小值的中点。亮度差随像素变化，用固定偏移补偿会抬高灰阶。`Saturation=0.7`、`Level=2` 时，直接写 `S-1` 的色卡最大通道绝对误差约为 `0.1862`，已测单节点联合拟合方案中最低仍约为 `0.1535`，均超过[线性 RGB 验收阈值 0.05](docs/CONVERSION_SPEC_zh.md#cc-results)。
+  - **Redshift `updated` → V-Ray（渲染实测）**。Redshift 以 RGB 最大值为去饱和参考，V-Ray Standard 和 Advanced 均取最大值与最小值的中点。亮度差随像素变化，用固定偏移补偿会抬高灰阶。`Saturation=0.7`、`Level=2` 时，直接写 `S-1` 的色卡最大通道绝对误差约为 `0.1862`，已测单节点联合拟合方案中最低仍约为 `0.1535`，均超过[线性 RGB 验收阈值 0.05](docs/CC_VERIFICATION_zh.md#cc-results)。
   - **Arnold → V-Ray（算法推断与离线验证）**。Arnold 与 Redshift `updated` 的饱和度映射均声明为 `hsv_scale`，据此推断直接换算到 V-Ray 也会产生随像素变化的亮度偏差。离线规划已确认 `Saturation=0.7` 时，`standard` 报 `algorithm_mismatch`，`advanced_gain` 报 `unsupported_algorithm`，两者均跳过写入。此方向未做色卡对照渲染，不能引用上述 Redshift 误差作为 Arnold 实测值。
 
 ### 色彩空间
@@ -179,10 +187,9 @@ from . import QtWidgets, shiboken    # main_window.py
   4. 提交后 GitHub Actions（`.github/workflows/test.yml`）自动跑 `pytest` 与守卫脚本；本地验证命令与 CI 一致。
   5. 本地实景复验：
      - 只读使用本地实景场景（客户端资产，路径/文件名/节点名不写入仓库）。
-     - 合成参考脚本 `opencode/cc_lab/p7_reference_render.py` 仅本地归档（Git 忽略）；Arnold 合成参考场景断开默认 `defaultArnoldRenderOptions.imagers` 连接，要求新建空 `--out-dir`。
-
-     - 一次性诊断脚本 `p7_scene_verify.py` / `p7_scene_preview.py` / `p7_scene_preview_render.py` 保留在仓库外 `tools/`；必须显式 `--scene`/`--out-dir`，verify 另需 `--repo` 或从仓库工作目录运行，保存临时渲染场景时需显式 `--camera`。
-     - 所有报告、日志、EXR、PNG 预览只写入新建唯一临时目录；不保存原场景/引用，不改项目磁盘资产。结果见 `docs/CONVERSION_SPEC_zh.md#cc-live-verification`。
+     - 合成参考脚本仅本地归档（Git 忽略，不写入正式文档）；Arnold 合成参考场景断开默认 `defaultArnoldRenderOptions.imagers` 连接，要求新建空 `--out-dir`。
+     - 一次性诊断脚本保留在 Git 忽略的临时工作目录，必须显式 `--scene`/`--out-dir`，verify 另需 `--repo` 或从仓库工作目录运行，保存临时渲染场景时需显式 `--camera`。
+     - 所有报告、日志、EXR、PNG 预览只写入新建唯一临时目录；不保存原场景/引用，不改项目磁盘资产。结果见 `docs/CC_VERIFICATION_zh.md#cc-live-verification`。
 
 ## 常见陷阱
 

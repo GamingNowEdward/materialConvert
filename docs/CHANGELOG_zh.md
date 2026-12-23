@@ -1,9 +1,18 @@
 # 更新日志
 
+## 2026-12-23
+
+### 文档
+- **新增独立双语颜色校正转换验证报告**：将原转换规格第七章的长期实验结论迁移至 [CC_VERIFICATION_zh.md](CC_VERIFICATION_zh.md) 与 [CC_VERIFICATION.md](CC_VERIFICATION.md)，中英文对等地记录条件、方法、历史与最新实景结果、完整色卡及合成板表格、适用范围与限制。转换规格第 7 章保留简短概述和指向新文档的兼容锚点；转换规格、配置指南、测试指南、README、AGENTS.md 与更新日志中的相对链接同步更新。
+- **正式交付物临时工作标识清理**：测试 docstring 与注释中的内部阶段编号改为模块职责描述；验证文档中的临时工具、本地归档路径引用与调用示例已移除；更新日志条目中的临时路径引用改为业务描述。
+
+### 测试
+- 文档清理核验：Markdown 相对链接与锚点检查 **0 断链**；`.py` 中文检查无输出；`scripts/check_no_silent_pass.py` 通过；`python -m pytest tests/ -q` **735 项通过**。本次仅改文档，未重新运行 Maya 集成测试。
+
 ## 2026-12-19
 
 ### 测试
-- **渲染器注册表与 CC 映射修复后的最新实景复验**：Arnold 与 V-Ray 均完成 203/203 个 `RedshiftMaterial` 转换，转换失败为 0；49/49 个参与转换的 CC 有效倍率验证通过，4 个仅服务排除 `RedshiftStandardMaterial` 的源 CC 保持不变。Arnold 有 issues 的材质由 46 降至 1，V-Ray 由 41 降至 37。剩余问题为 V-Ray 36 个预期的 Saturation 提示，以及两端各 1 个预期的非中性 Contrast `not_writable` 提示。已验证 CC 原地替换、共享复用、串联 CC、常量输入，以及源参数失败到依赖目标 Gamma 写入的跨阶段失败传递。本次未执行渲染；环境、范围、边界与结果见[最新实景复验](CONVERSION_SPEC_zh.md#cc-live-verification-current)。2026-12-18 的注册表与 CC 变更记录保留于下文。
+- **渲染器注册表与 CC 映射修复后的最新实景复验**：Arnold 与 V-Ray 均完成 203/203 个 `RedshiftMaterial` 转换，转换失败为 0；49/49 个参与转换的 CC 有效倍率验证通过，4 个仅服务排除 `RedshiftStandardMaterial` 的源 CC 保持不变。Arnold 有 issues 的材质由 46 降至 1，V-Ray 由 41 降至 37。剩余问题为 V-Ray 36 个预期的 Saturation 提示，以及两端各 1 个预期的非中性 Contrast `not_writable` 提示。已验证 CC 原地替换、共享复用、串联 CC、常量输入，以及源参数失败到依赖目标 Gamma 写入的跨阶段失败传递。本次未执行渲染；环境、范围、边界与结果见[最新实景复验](CC_VERIFICATION_zh.md#cc-live-verification-current)。2026-12-18 的注册表与 CC 变更记录保留于下文。
 
 ## 2026-12-18
 
@@ -44,7 +53,7 @@
 ### 测试
 - 本地项目按两个目标分别做了内存转换。Arnold 和 V-Ray 均完成 203/203 个材质的着色组改接和 49/49 个 CC 的输入输出核对（48 个颜色输出，1 个红色分量输出）。分别有 9 和 40 个材质带提示，包括 Alpha Is Luminance、两个方向各 1 个对比度未写入以及 V-Ray 的 36 个饱和度未写入。上述 9/40 个材质带提示的计数来自此次 Alpha Is Luminance 日志调整之前，不推断新的总数。未渲染，未保存场景。
 - 最新验证：**离线测试 606 项通过**，**Maya 2024 Alpha Is Luminance 专项测试 5 项通过**。之前的完整套件结果（离线 605 项；Maya 2024 116/119 项）仍作为历史保留。
-- 合并重复的下游接线测试，将 CC 实验工具移入 Git 忽略的本地归档 `opencode/cc_lab/`。默认套件通过 605 项测试，归档单独通过 54 项测试和 54 个子测试。
+- 合并重复的下游接线测试，将 CC 实验工具移出仓库（不进正式交付物）。默认套件通过 605 项测试，实验工具单独通过 54 项测试和 54 个子测试。
 - 守卫：`python -B scripts/check_no_silent_pass.py` 通过。
 - Maya 2024 集成套件共 119 项，116 项通过。3 项置换失败测试因缺少符合节点要求的跨渲染器组合而跳过。
 

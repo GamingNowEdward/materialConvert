@@ -117,71 +117,21 @@ imports, no legacy forwarding modules) and a clean subprocess check for offline
 
 CC in-place topology is covered by pure-suite `test_cc_topology.py` and the live CC conversion cases above.
 
-## Live-scene verification lab (local, not CI)
+## Live-scene verification (local, not CI)
 
-The live-scene verification lab used a local read-only live scene (client asset; scene path/file/node names
-and rendered assets are not recorded here or committed). The original scene and
-references were opened read-only and never saved. All logs/JSON/EXR/PNG outputs
-are written into a **new empty temporary directory** supplied with `--out-dir`.
+Live-scene verification is a local, non-CI activity against a read-only client scene
+(scene path, file/node names and rendered assets are never recorded in the repository or committed).
+Its scripts and intermediate outputs stay in Git-ignored temporary working directories and are not
+part of the deliverables. The original scene and references are never saved, and every log, JSON,
+EXR or PNG output goes into a new unique temporary directory.
 
-- `opencode/cc_lab/p7_reference_render.py` (local archive, ignored by Git) — builds tiny 64×64
-  full-frame flat-plane synthetic reference scenes and renders linear float EXR
-  through `Render.exe` for bypass/gain 2/gain 1.25/gain 0.1 cases; records
-  numeric/uniformity errors, license/watermark log lines and PNG previews. Only
-  the synthetic Arnold reference scenes disconnect MtoA's default
-  `defaultArnoldRenderOptions.imagers` connection (the tested minimal
-  correction) so the flat reference is not altered by the default imager;
-  V-Ray synthetic scenes are unchanged. Requires a new/empty `--out-dir`.
-- Scene-only one-off diagnostics are **not** kept in the repo; they are retained
-  under `<local_temp_evidence_root>/tools/` outside the repo (untracked):
-  - `tools/p7_scene_verify.py` — one fresh Maya 2024 mayapy round per target
-    renderer (`arnold`/`aiOpenPBRSurface`, `vray`/`VRayMtl`). Requires explicit
-    `--scene` (absolute path), a new/empty `--out-dir`, `--repo <repo_root>`
-    (or running from the repo working directory) for `material_convert`
-    imports, and `--camera <scene_camera>` when `--save-render-scene` is used.
-    Verifies scene/reference hashes, OCIO, source materials/SGs/CCs, target
-    CCs/effective gains, SG wiring, V-Ray old 37 out-of-range materials, and
-    issue causes. Writes `round_<renderer>.json`, per-material/per-CC/per-SG
-    JSON and `conversion_<renderer>.log`; `--save-render-scene` also writes a
-    temporary converted scene copy inside the same output directory.
-  - `tools/p7_scene_preview.py` — small (320×180) camera preview render of a
-    temporary converted scene copy through `Render.exe`; requires explicit
-    `--scene`, `--renderer`, `--camera` and a new/empty `--out-dir`; parses
-    license logs and records limitations; writes `scene_preview_<renderer>.json`
-    / `.exr` / `.png` and a render log.
-  - `tools/p7_scene_preview_render.py` — helper preview renderer; requires
-    explicit `--scene`, `--renderer`, `--camera` and a new/empty `--out-dir`;
-    writes `preview_<renderer>.exr` / `.png` and result JSON.
-  Previews only check the render output pipeline; the converted scene has only
-  Redshift lights (not converted) and the source scene reports missing external
-  textures, and the actual Arnold/V-Ray previews are unusable for
-  appearance/lighting/pixel acceptance (Arnold magenta silhouette on black,
-  V-Ray near black).
-
-```powershell
-$out = Join-Path $env:TEMP ("material_convert_verify_" + (Get-Date -Format 'yyyyMMdd_HHmmss'))
-$repo = (Get-Location).Path
-$tools = '<retained_temp_root>\tools'
-$scene = '<local_scene>.ma'
-$camera = '<scene_camera>'
-& '<Maya2024>\bin\mayapy.exe' -B "$tools\p7_scene_verify.py" `
-  --repo $repo --scene $scene `
-  --target-renderer arnold --target-node-type aiOpenPBRSurface `
-  --out-dir "$out\arnold" --save-render-scene --camera $camera
-& '<Maya2024>\bin\mayapy.exe' -B `
-  opencode/cc_lab/p7_reference_render.py --out-dir "$out\reference"
-python -B "$tools\p7_scene_preview.py" `
-  --scene "$out\arnold\converted_render_arnold.ma" `
-  --renderer arnold --camera $camera --out-dir "$out\preview_arnold"
-```
-
-The historical local live-scene verification results (run before the new CC mappings; including
-the Arnold synthetic-reference retest and unusable preview limitations) are summarized in
-[`docs/CONVERSION_SPEC.md#cc-live-verification`](../docs/CONVERSION_SPEC.md#cc-live-verification).
-Full color-chart and synthetic-board tables are kept in
-[`docs/CONVERSION_SPEC_zh.md#cc-results`](../docs/CONVERSION_SPEC_zh.md#cc-results), with the English summary in
-[`docs/CONVERSION_SPEC.md#cc-results`](../docs/CONVERSION_SPEC.md#cc-results). The real project scene, reference assets and rendered images
-are never added to the repository.
+The historical results (including the Arnold synthetic-reference retest and the unusable preview
+limitations) are summarized in
+[`docs/CC_VERIFICATION.md#cc-live-verification`](../docs/CC_VERIFICATION.md#cc-live-verification)
+and [`docs/CC_VERIFICATION_zh.md#cc-live-verification`](../docs/CC_VERIFICATION_zh.md#cc-live-verification).
+Full color-chart and synthetic-board tables are in
+[`docs/CC_VERIFICATION_zh.md#cc-results`](../docs/CC_VERIFICATION_zh.md#cc-results) and
+[`docs/CC_VERIFICATION.md#cc-results`](../docs/CC_VERIFICATION.md#cc-results); both languages contain the complete tables.
 
 ## Manual UI checklist (not automatable in CI)
 

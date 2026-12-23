@@ -642,7 +642,7 @@ class CCConversionLive(support.MayaTestCase):
         self.assertGreater(checked, 0)
 
     # ------------------------------------------------------------------ #
-    # P5 target mode / parameter mapping and P6 failure injection
+    # Target mode/parameter mapping and failure injection cases
     # ------------------------------------------------------------------ #
 
     def _material_config(self, renderer):

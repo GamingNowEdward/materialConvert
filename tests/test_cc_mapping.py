@@ -1,4 +1,4 @@
-"""P4 tests for pure decoding, encoding, source evaluation and target planning."""
+"""Tests for pure decoding, encoding, source evaluation and target planning."""
 
 import math
 from dataclasses import replace
@@ -313,7 +313,7 @@ def test_hue_across_real_configs():
 
 
 def test_rounded_reference_combination_values():
-    """Spot-check fixed values from the Phase 2B reference model tables."""
+    """Spot-check fixed values from the reference-model tables."""
     gain_spec = _spec(LOADER, "gain")
     multiply = _mapping(LOADER, "aiColorCorrect", "gain", "multiply")
     exposure = _mapping(LOADER, "aiColorCorrect", "gain", "exposure")
