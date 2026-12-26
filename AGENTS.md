@@ -176,6 +176,34 @@ from . import QtWidgets, shiboken    # main_window.py
 - 高频循环连接（如 p2d → file）循环内用 `BuilderContext.connect(..., quiet=True)` 静默逐条成功 DEBUG，循环后只发一条带 `nodes` 的汇总 DEBUG；`quiet` 只静默成功路径，失败仍写带 `nodes` 的 ERROR。
 - 性能优先：日志只追加环形缓冲；批量转换/构建期间每 5 个材质（且必定包含最后一个）才 `processEvents()` 一次。反馈链防护见 `ui/feedback.py`。
 
+## 渲染 CPU 线程上限（硬性规则）
+
+- **同机渲染线程总上限为 20**。主代理和所有子代理启动任何渲染前（包括探测、标定、预览、批渲染和验收），必须显式限制渲染器的 CPU 工作线程。单任务设为 20；并发时由主代理统一分配各任务的正整数线程数，所有同时运行任务的分配之和不得超过 20。禁止自动使用全部核心。
+- 仅在本次进程、子进程环境或隔离场景副本中设置，禁止修改用户偏好或原场景。启动前核对线程预算与设置，渲染后逐次核实实际线程数。**无法确认限制、缺少所需证据或发现超限时，暂停启动新渲染并向用户反馈。**
+- 以下示例为单任务；并发时将 `20` 换成本任务分配值。Maya 2024 CPU 批渲染的线程参数放在 `-r` 指定的渲染器之后、场景路径之前。使用 `mayapy` 时，在渲染设置节点创建后、渲染前设置并回读相应属性。
+
+### V-Ray 与 Arnold（Maya 2024）
+
+- **V-Ray**：`Render.exe -r vray -threads 20 "scene.ma"`；隔离场景副本中使用 `cmds.setAttr("vraySettings.sys_max_threads", 20)`。`0` 表示自动，禁止使用。CLI 会移除该属性的渲染层覆盖，仅用于隔离副本。属性方式已实渲验证；CLI 已核对 `%ProgramFiles%\Chaos\V-Ray\Maya 2024 for x64\maya_vray\rendererDesc\vrayRenderer.xml:109`（搜索 `n="threads"`）。
+- **Arnold**：`Render.exe -r arnold -ai:threads 20 "scene.ma"`；先执行 `cmds.setAttr("defaultArnoldRenderOptions.threads_autodetect", 0)`，再执行 `cmds.setAttr("defaultArnoldRenderOptions.threads", 20)`。参数定义见 `%ProgramFiles%\Autodesk\Maya2024\bin\rendererDesc\arnoldRenderer.xml:121`（搜索 `n="ai:threads"`）。同时使用 CLI 和场景属性时，已在 22 张 EXR 中核实 `arnold/threads=20`。
+- 两者每次实渲后均须在 PowerShell 中检查输出 EXR 的对应线程字段，确认符合本任务分配值：
+
+```powershell
+oiiotool.exe --info -v "frame.exr" | Select-String 'vrayInfo/threads|arnold/threads'
+```
+
+### Redshift 2027.1.0
+
+启动渲染子进程前，在传给该子进程的环境中设置 `env["REDSHIFT_CPUAFFINITY"] = "20"`。逐次检查日志 `Various systems will use up to 20 threads` 中的数值。已有 24 次 CUDA 渲染确认此 CPU 辅助线程限制；纯 CPU 后端未验证，不能据此认定其线程限制生效。
+
+### RenderMan for Maya 28.0（Maya 2027，Render.exe 批渲染）
+
+批渲染路径不会转发 `rfmRenderThreads` 偏好。参考独立项目 `light-intensity-lab` 的 `light_lab/adapters/renderman.py`（`thread_hook_mel`）和 `light_lab/renderman_runtime.py`（`install_thread_limit`、`parse_thread_evidence`），在本项目独立实现。禁止运行时导入该项目或修改 `sys.path`。
+
+1. 在隔离场景副本中，将调用 Python 安装函数的 MEL 写入 `defaultRenderGlobals` 上所有存在的 `preRenderMel`、`preMel` 属性，逐项回读。两者均不存在或任一回读不符时停止。
+2. 安装函数仅在隔离渲染进程内包装 `rfm2.render.rman_cmd`，重复执行时避免嵌套包装。对 `render` 命令追加 `-numThreads 20`（并发时用分配值）。如已有 `-numThreads` 或 `-t`，逐项核对其值；一致则不重复追加，冲突或无法确认时停止。
+3. 每次渲染日志中必须至少有一条 `Rendering with ... N render threads` 记录，且**所有**记录的 `N` 都不得超过本任务分配值。仅回读 MEL、确认钩子安装或看到命令参数均不足以证明实际线程数。缺少记录或超限时暂停后续渲染并反馈。
+
 ## 测试与开发工作流
 
 - **两半布局**：纯 Python 套件（`tests/*.py`，`tests/conftest.py` 将 `maya.cmds` 打成 dummy stub）由 CI 运行；Maya 集成套件 `tests/mayapy/`（真实节点/连接/插件）本地经 `tests/support.py`（`maya.standalone` 初始化、每例新场景、按可用插件加载渲染器）用 `mayapy -m unittest discover -s tests/mayapy -t tests -v` 运行，不进 CI。`pytest.ini` 的 `addopts = --ignore=tests/mayapy` 保证纯 pytest 只收集前者；详见 `tests/README.md`。
