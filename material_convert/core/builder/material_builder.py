@@ -152,6 +152,8 @@ class MaterialBuilder:
                 if not cmds.pluginInfo(mat_config.plugin, query=True, loaded=True):
                     self.log.info(f"Loading plugin: {mat_config.plugin}", source=_SOURCE)
                     cmds.loadPlugin(mat_config.plugin)
+                    if not cmds.pluginInfo(mat_config.plugin, query=True, loaded=True):
+                        raise RuntimeError(f"Plugin remains unloaded: {mat_config.plugin}")
                     self.log.info(f"Plugin loaded: {mat_config.plugin}", source=_SOURCE)
             except Exception as exc:
                 self.log.error(f"Failed to load plugin {mat_config.plugin}: {exc}", source=_SOURCE)

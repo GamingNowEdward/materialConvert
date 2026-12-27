@@ -120,6 +120,7 @@ def test_apply_material_prereqs_success_keeps_issues_empty(monkeypatch):
 
 def test_build_aborts_when_prerequisites_fail(monkeypatch):
     """A prerequisite failure aborts the material (no more built=True with no issues)."""
+    monkeypatch.setattr("material_convert.core.builder.material_builder.cmds.pluginInfo", lambda *a, **k: True)
     log = Logger()
     ctx = BuilderContext(logger=log)
     builder = MaterialBuilder(ctx, logger=log)

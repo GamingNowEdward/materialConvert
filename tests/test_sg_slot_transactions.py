@@ -209,6 +209,30 @@ def test_commit_uses_target_slot_and_disconnects_only_source_owner(monkeypatch):
                    for _src, dst in scene.disconnect_calls)
 
 
+def test_surface_commit_preserves_all_unplanned_displacement_slots(monkeypatch):
+    slots = {
+        "sourceR": ("sourceSurface", "sourceDisp"),
+        "targetR": ("targetSurface", "targetDisp"),
+    }
+    displacement = {
+        "sg1.displacementShader": "src.outColorR",
+        "sg1.sourceDisp": "src.outColorG",
+        "sg1.targetDisp": "src.outColorB",
+    }
+    scene = _install_scene(monkeypatch, FakeScene(
+        {**displacement, "sg1.sourceSurface": "src.outColor"},
+        existing={"sg1.sourceSurface", "sg1.targetSurface", *displacement},
+    ))
+    result = ConversionResult(material="src", total_sgs=1)
+    _converter(slots=slots)._commit_shading_engines(
+        result, "src", "new", ["sg1"],
+        source_renderer="sourceR", target_renderer="targetR")
+
+    assert result.converted
+    assert scene.disconnect_calls == [("src.outColor", "sg1.sourceSurface")]
+    assert scene.current == {**displacement, "sg1.targetSurface": "new.outColor"}
+
+
 def test_target_specific_slot_falls_back_to_standard_when_absent(monkeypatch):
     slots = {
         "sourceR": STANDARD_SLOTS,
@@ -264,6 +288,7 @@ def test_failed_commit_rolls_back_custom_source_and_target_slots(monkeypatch):
     initial = {
         "sg1.surfaceShader": "src.outColor",
         "sg2.surfaceShader": "src.outColor",
+        "sg1.displacementShader": "src.outColorR",
         "sg1.otherRendererSlot": "other.outColor",
     }
     scene = _install_scene(monkeypatch, FakeScene(
@@ -289,6 +314,8 @@ def test_failed_commit_rolls_back_custom_source_and_target_slots(monkeypatch):
     assert scene.current["sg1.surfaceShader"] == "src.outColor"
     assert "sg1.targetSurface" not in scene.current
     assert scene.current["sg2.surfaceShader"] == "src.outColor"
+    assert scene.current["sg1.displacementShader"] == "src.outColorR"
+    assert ("src.outColorR", "sg1.displacementShader") not in scene.disconnect_calls
     assert scene.current["sg1.otherRendererSlot"] == "other.outColor"
 
 

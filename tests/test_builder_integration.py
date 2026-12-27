@@ -90,6 +90,15 @@ def _make_builder(log=None, config=None):
     return MaterialBuilder(ctx, logger=log), log
 
 
+def test_unloaded_plugin_stops_build_before_node_creation(fake_maya, monkeypatch):
+    builder, _ = _make_builder()
+    monkeypatch.setattr(cmds, "pluginInfo", lambda *args, **kwargs: False)
+    with pytest.raises(RuntimeError, match="remains unloaded"):
+        builder.build("PxrSurface", "hero", {}, use_qss=False, use_full_chain=False)
+    assert fake_maya.loaded_plugins
+    assert not fake_maya.created
+
+
 def test_material_output_attribute_drives_shading_engine(fake_maya, monkeypatch):
     builder, log = _make_builder()
     cfg = builder.config.get_material_config("aiStandardSurface")

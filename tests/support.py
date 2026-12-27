@@ -62,7 +62,8 @@ def ensure_plugins(names=PLUGINS):
         if not loaded:
             try:
                 cmds.loadPlugin(name)
-                loaded = True
+                # Standalone Maya can report a load error without raising.
+                loaded = bool(cmds.pluginInfo(name, query=True, loaded=True))
             except Exception:
                 rel = _PLUGIN_RELATIVE.get(name)
                 if rel:
@@ -70,7 +71,7 @@ def ensure_plugins(names=PLUGINS):
                     if os.path.exists(path):
                         try:
                             cmds.loadPlugin(path)
-                            loaded = True
+                            loaded = bool(cmds.pluginInfo(name, query=True, loaded=True))
                         except Exception:
                             loaded = False
         status[name] = loaded

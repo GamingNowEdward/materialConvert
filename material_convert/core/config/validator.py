@@ -74,7 +74,8 @@ class ConfigValidator:
         if not loaded:
             try:
                 cmds.loadPlugin(plugin)
-                loaded = True
+                if not cmds.pluginInfo(plugin, query=True, loaded=True):
+                    raise RuntimeError("plugin remains unloaded after loadPlugin")
             except Exception as exc:  # noqa: silent-fallback reported via _add(SKIP)
                 self._plugin_cache[plugin] = "skip"
                 self._add(Level.SKIP, scope,

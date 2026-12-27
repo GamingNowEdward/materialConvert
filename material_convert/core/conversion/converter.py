@@ -455,7 +455,9 @@ class MaterialConverter:
             # With a renderer-specific target slot the old source connection
             # lives on a different slot.  Disconnect only connections owned by
             # the converted source material; other renderers' slots are kept.
-            for slot, original in snapshot.get(sg, {}).items():
+            # Displacement edges belong exclusively to the displacement plan.
+            for slot in dict.fromkeys((info["source_surface"], _STANDARD_SURFACE_SLOT)):
+                original = snapshot[sg].get(slot)
                 if slot == target_surface or not original:
                     continue
                 if node_utils.node_name_from_plug(original) != source_mat:

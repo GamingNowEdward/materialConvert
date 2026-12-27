@@ -33,6 +33,7 @@ def make_fake_cmds(plugin_loaded=False, plugin_error=None,
             self.calls.append(("loadPlugin", plugin))
             if self.plugin_error is not None:
                 raise self.plugin_error
+            self.plugin_loaded = True
 
         def shadingNode(self, node_type, **kwargs):
             self.calls.append(("shadingNode", node_type))
@@ -82,6 +83,13 @@ def test_plugin_failure_skips_without_errors():
     # each of the three plugins (mtoa / redshift4maya / vrayformaya) emits at least one SKIP
     assert summary["skip"] >= 3
     assert all(r.level != LogLevel.ERROR and r.level != LogLevel.WARN for r in results)
+
+
+def test_plugin_still_unloaded_after_load_is_skipped():
+    fake = make_fake_cmds()
+    fake.loadPlugin = lambda plugin: None
+    validator = ConfigValidator(cmds_module=fake, logger=Logger())
+    assert validator._check_plugin("mtoa", "scope") == "skip"
 
 
 def test_plugin_loaded_emits_info():
