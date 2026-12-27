@@ -5,6 +5,7 @@
   "default_target": true,
   "input": "input",
   "output": "outColor",
+  "output_roles": {"red": "outColorR", "green": "outColorG", "blue": "outColorB", "alpha": "outAlpha"},
   "target_modes": ["default"],
   "modes": [
     {

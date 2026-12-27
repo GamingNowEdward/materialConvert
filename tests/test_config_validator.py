@@ -45,6 +45,10 @@ def make_fake_cmds(plugin_loaded=False, plugin_error=None,
             if kwargs.get("exists"):
                 return self.attr_exists and attr not in self.missing_attrs
             if kwargs.get("attributeType"):
+                if node == "tmp_PxrColorCorrect" and attr in {
+                        "rgbGain", "gamma", "contrast", "contrastPivot",
+                        "outputMin", "outputMax", "hsv"}:
+                    return "float3"
                 return self.attr_types.get(attr, "float")
             if kwargs.get("listEnum"):
                 return self.attr_enums.get(attr)

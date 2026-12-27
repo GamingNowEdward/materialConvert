@@ -22,7 +22,7 @@ import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_ARCHIVE = REPO_ROOT / "dist" / "materialConvert_v1.0.0.zip"
+DEFAULT_ARCHIVE = REPO_ROOT / "dist" / "materialConvert_v1.1.0.zip"
 PROFILE_PREFIX = "materialConvert-release-profile-"
 MARKER_ENV = "MATERIALCONVERT_RELEASE_PROFILE"
 USER_SCRIPTS_ENV = "MATERIALCONVERT_RELEASE_USER_SCRIPTS"

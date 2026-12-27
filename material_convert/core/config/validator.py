@@ -191,6 +191,11 @@ class ConfigValidator:
                 self._check_attr(node, config.node_type, maya_attr, scope,
                                  f"attr '{common_attr}' -> '{maya_attr}'")
 
+            model = getattr(config, "metallic_model", None)
+            if isinstance(model, dict) and model:
+                for key in ("mode_attr", "model_attr", "energy_attr", "face", "edge", "exponent"):
+                    self._check_attr(node, config.node_type, model[key], scope,
+                                     f"metallic_model.{key} -> '{model[key]}'")
             for prereq_key in sorted(config.prerequisites):
                 attr = config.prerequisites[prereq_key].get("attribute", "")
                 if attr:
@@ -233,6 +238,9 @@ class ConfigValidator:
         else:
             disp_node = None
 
+        for attr in getattr(config, "displacement_vector_inputs", ()):
+            self._check_attr(disp_node, disp_type, attr, disp_scope,
+                             f"vector_inputs -> '{attr}'")
         if disp_in:
             self._check_attr(disp_node, disp_type, disp_in, disp_scope,
                              f"displacementTexture -> '{disp_in}'")
@@ -529,6 +537,10 @@ class ConfigValidator:
             for field, attr in (("input", config.input), ("output", config.output)):
                 if attr:
                     self._cc_attr_exists(node, config.node_type, attr, scope, field)
+            if getattr(config, "input_mask", ""):
+                self._cc_attr_exists(node, config.node_type, config.input_mask, scope, "input_mask")
+            for role, attr in (getattr(config, "output_roles", None) or {}).items():
+                self._cc_attr_exists(node, config.node_type, attr, scope, "output_roles." + role)
 
             for i, mode in enumerate(config.modes):
                 mode_path = f"modes[{i}]"

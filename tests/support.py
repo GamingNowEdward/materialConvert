@@ -32,7 +32,7 @@ except Exception:  # pragma: no cover - executed only outside mayapy
     cmds = None
 
 
-PLUGINS = ("mtoa", "redshift4maya", "vrayformaya", "lookdevKit")
+PLUGINS = ("mtoa", "redshift4maya", "vrayformaya", "lookdevKit", "RenderMan_for_Maya")
 
 # Some plugins are not on MAYA_PLUG_IN_PATH under mayapy standalone but ship next
 # to the Maya install; fall back to the absolute path.

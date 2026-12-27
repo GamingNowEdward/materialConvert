@@ -13,6 +13,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+EXPECTED_BILINGUAL_PAIRS = (
+    ("README.md", "docs/README_zh.md"),
+    ("docs/INSTALL.md", "docs/INSTALL_zh.md"),
+    ("docs/CHANGELOG.md", "docs/CHANGELOG_zh.md"),
+    ("docs/guide/USER_GUIDE.md", "docs/guide/USER_GUIDE_zh.md"),
+    ("docs/guide/COMPATIBILITY.md", "docs/guide/COMPATIBILITY_zh.md"),
+    ("docs/reference/CONFIGURATION.md", "docs/reference/CONFIGURATION_zh.md"),
+    ("docs/reference/CONVERSION.md", "docs/reference/CONVERSION_zh.md"),
+    ("docs/reference/COLOR_CORRECTION.md", "docs/reference/COLOR_CORRECTION_zh.md"),
+    ("docs/development/ARCHITECTURE.md", "docs/development/ARCHITECTURE_zh.md"),
+    ("docs/development/TESTING.md", "docs/development/TESTING_zh.md"),
+    ("docs/verification/MATERIALS.md", "docs/verification/MATERIALS_zh.md"),
+    ("docs/verification/COLOR_CORRECTION.md", "docs/verification/COLOR_CORRECTION_zh.md"),
+)
+
 
 def _load_builder():
     spec = importlib.util.spec_from_file_location(
@@ -48,9 +63,9 @@ class ReleaseBuildTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, str(self.tmp), ignore_errors=True)
 
     def test_validate_real_repository(self):
-        collected = build_release.collect_release(ROOT, tag="v1.0.0")
-        self.assertEqual(collected["version"], "v1.0.0")
-        self.assertEqual(collected["tag"], "v1.0.0")
+        collected = build_release.collect_release(ROOT, tag="v1.1.0")
+        self.assertEqual(collected["version"], "v1.1.0")
+        self.assertEqual(collected["tag"], "v1.1.0")
         members = collected["members"]
         for required in (
             "install.py",
@@ -68,6 +83,9 @@ class ReleaseBuildTests(unittest.TestCase):
             "docs/README_zh.md",
         ):
             self.assertIn(required, members)
+        for english, chinese in EXPECTED_BILINGUAL_PAIRS:
+            self.assertIn(english, members)
+            self.assertIn(chinese, members)
         self.assertTrue(any(path.startswith("material_convert/") and path.endswith(".py") for path in members))
         self.assertTrue(any(path.startswith("config/") and path.endswith(".json") for path in members))
         for path in members:
@@ -81,22 +99,30 @@ class ReleaseBuildTests(unittest.TestCase):
         stats = collected["stats"]
         self.assertGreater(stats["document_links"]["local_links_checked"], 80)
         self.assertEqual(stats["document_links"]["violations"], 0)
-        self.assertGreaterEqual(stats["bilingual_documents"]["pair_count"], 7)
+        self.assertGreaterEqual(
+            stats["bilingual_documents"]["pair_count"],
+            len(EXPECTED_BILINGUAL_PAIRS),
+        )
+        reported_pairs = {
+            (entry["english"], entry["chinese"])
+            for entry in stats["bilingual_documents"]["pairs"]
+        }
+        self.assertTrue(set(EXPECTED_BILINGUAL_PAIRS).issubset(reported_pairs))
         self.assertTrue(any(entry["english"] == "docs/INSTALL.md" for entry in stats["bilingual_documents"]["pairs"]))
         self.assertTrue(any(entry["english"] == "docs/CHANGELOG.md" for entry in stats["bilingual_documents"]["pairs"]))
 
     def test_build_archive_whitelist_root_and_sha256(self):
         output = self.tmp / "dist one"
-        result = build_release.build_release(ROOT, output, tag="v1.0.0")
+        result = build_release.build_release(ROOT, output, tag="v1.1.0")
         archive_path = Path(result["archive_path"])
-        self.assertEqual(archive_path.name, "materialConvert_v1.0.0.zip")
+        self.assertEqual(archive_path.name, "materialConvert_v1.1.0.zip")
         self.assertEqual(archive_path.parent, output)
         self.assertTrue(archive_path.is_file())
         sidecar = Path(result["sidecar_path"])
-        self.assertEqual(sidecar.name, "materialConvert_v1.0.0.zip.sha256")
+        self.assertEqual(sidecar.name, "materialConvert_v1.1.0.zip.sha256")
         digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
         self.assertEqual(digest, result["sha256"])
-        self.assertEqual(sidecar.read_text(encoding="utf-8"), "%s  materialConvert_v1.0.0.zip\n" % digest)
+        self.assertEqual(sidecar.read_text(encoding="utf-8"), "%s  materialConvert_v1.1.0.zip\n" % digest)
         with zipfile.ZipFile(archive_path, "r") as archive:
             self.assertIsNone(archive.testzip())
             names = archive.namelist()
@@ -115,23 +141,26 @@ class ReleaseBuildTests(unittest.TestCase):
             self.assertIn("materialConvert/docs/INSTALL_zh.md", names)
             self.assertIn("materialConvert/docs/images/convert_tab.webp", names)
             self.assertIn("materialConvert/docs/CHANGELOG.md", names)
+            for english, chinese in EXPECTED_BILINGUAL_PAIRS:
+                self.assertIn("materialConvert/" + english, names)
+                self.assertIn("materialConvert/" + chinese, names)
             for forbidden in ("materialConvert/tests", "materialConvert/scripts", "materialConvert/.github", "materialConvert/.git"):
                 for name in names:
                     self.assertFalse(name == forbidden or name.startswith(forbidden + "/"), name)
             readme = archive.read("materialConvert/README.md").decode("utf-8")
             self.assertIn("install.py", readme)
-            self.assertIn("materialConvert_v1.0.0.zip", readme)
+            self.assertIn("materialConvert_v1.1.0.zip", readme)
 
     def test_rebuild_is_deterministic_and_refuses_overwrite_without_force(self):
         output1 = self.tmp / "dist1"
         output2 = self.tmp / "dist2"
-        first = build_release.build_release(ROOT, output1, tag="v1.0.0")
-        second = build_release.build_release(ROOT, output2, tag="v1.0.0")
+        first = build_release.build_release(ROOT, output1, tag="v1.1.0")
+        second = build_release.build_release(ROOT, output2, tag="v1.1.0")
         self.assertEqual(first["sha256"], second["sha256"])
         self.assertEqual(Path(first["archive_path"]).read_bytes(), Path(second["archive_path"]).read_bytes())
         with self.assertRaises(build_release.ReleaseError):
-            build_release.build_release(ROOT, output1, tag="v1.0.0")
-        replaced = build_release.build_release(ROOT, output1, tag="v1.0.0", force=True)
+            build_release.build_release(ROOT, output1, tag="v1.1.0")
+        replaced = build_release.build_release(ROOT, output1, tag="v1.1.0", force=True)
         self.assertEqual(replaced["sha256"], first["sha256"])
         leftovers = [name for name in output1.iterdir() if name.name.startswith(".materialConvert-")]
         self.assertEqual(leftovers, [])
@@ -155,13 +184,14 @@ class ReleaseBuildTests(unittest.TestCase):
 
     def test_release_notes_file_extraction(self):
         notes_path = self.tmp / "release-notes.md"
-        version, notes = build_release.write_release_notes(ROOT, tag="v1.0.0", output_path=notes_path)
-        self.assertEqual(version, "v1.0.0")
+        version, notes = build_release.write_release_notes(ROOT, tag="v1.1.0", output_path=notes_path)
+        self.assertEqual(version, "v1.1.0")
         text = notes_path.read_text(encoding="utf-8")
         self.assertEqual(text, notes)
-        self.assertTrue(text.startswith("## v1.0.0 - 2026-12-24"))
-        self.assertIn("install.py", text)
-        self.assertIn("Maya 2024", text)
+        self.assertTrue(text.startswith("## v1.1.0 - 2026-12-27"))
+        self.assertIn("PxrSurface", text)
+        self.assertIn("Maya 2027", text)
+        self.assertNotIn("## v1.0.0 - 2026-12-24", text)
         with self.assertRaises(build_release.ReleaseError):
             build_release.write_release_notes(ROOT, tag="v9.9.9", output_path=self.tmp / "no.md")
         self.assertFalse((self.tmp / "no.md").exists())
@@ -199,18 +229,18 @@ class ReleaseBuildTests(unittest.TestCase):
     def test_cli_modes(self):
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
-            code = build_release.main(["--root", str(ROOT), "--validate-only", "--tag", "v1.0.0"])
+            code = build_release.main(["--root", str(ROOT), "--validate-only", "--tag", "v1.1.0"])
         self.assertEqual(code, 0)
-        self.assertIn("Validated materialConvert v1.0.0", stdout.getvalue())
+        self.assertIn("Validated materialConvert v1.1.0", stdout.getvalue())
         output = self.tmp / "cli-out"
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
-            code = build_release.main(["--root", str(ROOT), "--output", str(output), "--tag", "v1.0.0"])
+            code = build_release.main(["--root", str(ROOT), "--output", str(output), "--tag", "v1.1.0"])
         self.assertEqual(code, 0)
         self.assertIn("Built:", stdout.getvalue())
         self.assertIn("SHA256:", stdout.getvalue())
-        self.assertTrue((output / "materialConvert_v1.0.0.zip").is_file())
-        self.assertTrue((output / "materialConvert_v1.0.0.zip.sha256").is_file())
+        self.assertTrue((output / "materialConvert_v1.1.0.zip").is_file())
+        self.assertTrue((output / "materialConvert_v1.1.0.zip.sha256").is_file())
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             code = build_release.main(["--root", str(ROOT), "--output", str(output), "--tag", "v2.0.0"])

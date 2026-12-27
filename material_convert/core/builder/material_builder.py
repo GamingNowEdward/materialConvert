@@ -6,6 +6,20 @@ from ..scene.prerequisites import apply_prerequisites, apply_prerequisite_dict
 from ..scene import node_utils
 
 _SOURCE = "MaterialBuilder"
+_STANDARD_SURFACE_SLOT = "surfaceShader"
+_STANDARD_DISPLACEMENT_SLOT = "displacementShader"
+_DEFAULT_METALLIC_VALUE = 0
+
+#: Bound lazily to ``core.scene.metallic.apply_metallic`` (a test or caller may
+#: substitute it through this module attribute as well).
+apply_metallic = None
+
+
+def _resolve_apply_metallic():
+    if apply_metallic is not None:
+        return apply_metallic
+    from ..scene.metallic import apply_metallic as implementation
+    return implementation
 
 
 class MaterialBuilder:
@@ -17,11 +31,82 @@ class MaterialBuilder:
         self.config = config or ctx.config
         self.log = logger or get_logger()
         self.last_build_issues = []
+        self._built_connections = {}
 
     def _resolve_weight_attr(self, common_attr):
         if not common_attr:
             return ""
         return self.config.get_weight_attr_for_common_attr(common_attr)
+
+    def _material_output_attr(self, mat_config):
+        for field in ("material_output", "output"):
+            value = getattr(mat_config, field, None)
+            if isinstance(value, str) and value.strip():
+                return value
+        return "outColor"
+
+    def _resolve_renderer_slots(self, renderer):
+        defaults = (_STANDARD_SURFACE_SLOT, _STANDARD_DISPLACEMENT_SLOT)
+        getter = getattr(self.config, "get_renderer_slots", None)
+        if not callable(getter):
+            return defaults
+        try:
+            slots = getter(renderer)
+        except Exception as exc:
+            self.log.warn(
+                f"Failed to resolve shading engine slots for renderer "
+                f"{renderer}: {exc}; using standard slots",
+                source=_SOURCE,
+            )
+            return defaults
+        if not isinstance(slots, (tuple, list)) or len(slots) != 2:
+            self.log.warn(
+                f"Invalid shading engine slot configuration for renderer "
+                f"{renderer}: {slots!r}; using standard slots",
+                source=_SOURCE,
+            )
+            return defaults
+        surface_slot, displacement_slot = slots
+        if not isinstance(surface_slot, str) or not surface_slot.strip():
+            surface_slot = _STANDARD_SURFACE_SLOT
+        if not isinstance(displacement_slot, str) or not displacement_slot.strip():
+            displacement_slot = _STANDARD_DISPLACEMENT_SLOT
+        return surface_slot, displacement_slot
+
+    def _resolve_slot_attr(self, sg_node, slot, standard, label):
+        if not slot or slot == standard:
+            return standard
+        try:
+            exists = cmds.attributeQuery(slot, node=sg_node, exists=True)
+        except Exception as exc:
+            self.log.warn(
+                f"Failed to query {label.lower()} slot {sg_node}.{slot}: {exc}; "
+                f"falling back to {standard}",
+                source=_SOURCE, nodes=(sg_node,),
+            )
+            return standard
+        if exists:
+            return slot
+        self.log.warn(
+            f"{label} slot {sg_node}.{slot} does not exist; falling back to {standard}",
+            source=_SOURCE, nodes=(sg_node,),
+        )
+        return standard
+
+    def _apply_channel_prereq(self, m_node, mat_config, common_attr):
+        builder_prereqs = mat_config.get_builder_prerequisites()
+        prereq = builder_prereqs.get(common_attr) if builder_prereqs else None
+        if not prereq:
+            return
+        outcome = apply_prerequisite_dict(m_node, prereq, logger=self.log)
+        if not outcome.ok:
+            detail = "; ".join(outcome.failures) or "unknown cause"
+            self.last_build_issues.append(
+                f"{common_attr}: prerequisite failed ({detail})")
+            self.log.warn(
+                f"Failed to apply builder prerequisite for {common_attr} on {m_node}: {detail}",
+                source=_SOURCE, nodes=(m_node,),
+            )
 
     def build(self, node_type, base_name, input_paths, use_qss=True, use_full_chain=True,
               channel_options=None):
@@ -49,6 +134,7 @@ class MaterialBuilder:
         # and a stale list would then report the previous material's issues as
         # this material's failure detail.
         self.last_build_issues = []
+        self._built_connections = {}
         mat_config = self.config.get_material_config(node_type)
         if not mat_config:
             raise RuntimeError(f"Missing material config: {node_type}")
@@ -75,8 +161,18 @@ class MaterialBuilder:
         m_node = self.ctx.create_node(node_type, 'material', base_name, as_type='shader')
         sg_node = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name=f"{m_node}SG")
         self.ctx._current_build_nodes.append(sg_node)
-        self.ctx.connect(m_node, "outColor", sg_node, "surfaceShader")
-        self.log.debug(f"Created shading engine {sg_node}", source=_SOURCE, nodes=(sg_node,))
+        surface_slot, displacement_slot = self._resolve_renderer_slots(renderer)
+        surface_attr = self._resolve_slot_attr(
+            sg_node, surface_slot, _STANDARD_SURFACE_SLOT, "Surface")
+        displacement_attr = self._resolve_slot_attr(
+            sg_node, displacement_slot, _STANDARD_DISPLACEMENT_SLOT, "Displacement")
+        output_attr = self._material_output_attr(mat_config)
+        self.ctx.connect(m_node, output_attr, sg_node, surface_attr)
+        self.log.debug(
+            f"Created shading engine {sg_node} "
+            f"({m_node}.{output_attr} -> {sg_node}.{surface_attr})",
+            source=_SOURCE, nodes=(sg_node,),
+        )
 
         prereq_outcome = self._apply_material_prereqs(m_node, mat_config)
         if not prereq_outcome.ok:
@@ -116,12 +212,41 @@ class MaterialBuilder:
             return f
 
         built_channels = []
+        built_plugs = {}
+        attempted_inputs = set()
 
         for common_attr, name_key in (('baseColor', 'color'), ('subsurfaceColor', 'sss')):
-            if self._build_color_chain(m_node, renderer, base_name, make_tex, mat_config,
-                                       use_full_chain, input_paths, common_attr, name_key):
+            if common_attr in input_paths:
+                attempted_inputs.add(common_attr)
+            connection = self._build_color_chain(
+                m_node, renderer, base_name, make_tex, mat_config,
+                use_full_chain, input_paths, common_attr, name_key,
+            )
+            if connection:
                 built_channels.append(common_attr)
+                resolved = self._built_connections.get(common_attr)
+                if not isinstance(resolved, str) and isinstance(connection, str):
+                    resolved = connection
+                if isinstance(resolved, str):
+                    built_plugs[common_attr] = resolved
 
+        metallic_model = getattr(mat_config, "metallic_model", None)
+        metallic_consumed = set()
+        if metallic_model:
+            if "metallic" in input_paths:
+                attempted_inputs.add("metallic")
+            consumed, metallic_issues = self._build_metallic_model(
+                m_node, base_name, mat_config, make_tex, input_paths,
+                built_plugs.get("baseColor"),
+            )
+            metallic_consumed = consumed
+            self.last_build_issues.extend(metallic_issues)
+            for name in sorted(consumed):
+                if name in input_paths and name not in built_channels:
+                    built_channels.append(name)
+
+        if "specularRoughness" in input_paths:
+            attempted_inputs.add("specularRoughness")
         if self._build_scalar_chain(m_node, base_name, make_tex, mat_config, 'specularRoughness',
                                     'rough', input_paths, use_full_chain,
                                     channel_options.get('specularRoughness', {}).get('invert', False)):
@@ -130,10 +255,17 @@ class MaterialBuilder:
         # opacity are plain channel passthroughs (opacity is even a color
         # attribute on several renderers), so routing them through the ramp would
         # only insert a meaningless remap node: they are connected directly on
-        # purpose, independent of the Full chain toggle.
-        if self._build_scalar_chain(m_node, base_name, make_tex, mat_config, 'metallic', 'metallic',
-                                    input_paths, False):
+        # purpose, independent of the Full chain toggle.  A metallic model owns
+        # the metallic wiring instead, so the direct mapping must never run too.
+        if "metallic" in input_paths:
+            attempted_inputs.add("metallic")
+        if (not metallic_model and "metallic" not in metallic_consumed
+                and self._build_scalar_chain(
+                    m_node, base_name, make_tex, mat_config, 'metallic', 'metallic',
+                    input_paths, False)):
             built_channels.append('metallic')
+        if "opacity" in input_paths:
+            attempted_inputs.add("opacity")
         if self._build_scalar_chain(m_node, base_name, make_tex, mat_config, 'opacity', 'opacity',
                                     input_paths, False):
             built_channels.append('opacity')
@@ -142,18 +274,34 @@ class MaterialBuilder:
                                       ('transmissionColor', 'transmission'),
                                       ('fuzzColor', 'sheen'),
                                       ('specularColor', 'reflection')):
-            if self._build_color_chain(m_node, renderer, base_name, make_tex, mat_config,
-                                       use_full_chain, input_paths, common_attr, name_key):
+            if common_attr in input_paths:
+                attempted_inputs.add(common_attr)
+            if (common_attr not in metallic_consumed
+                    and self._build_color_chain(
+                        m_node, renderer, base_name, make_tex, mat_config,
+                        use_full_chain, input_paths, common_attr, name_key)):
                 built_channels.append(common_attr)
 
+        if "normal_bump" in input_paths:
+            attempted_inputs.add("normal_bump")
         if self._build_bump_normal(m_node, renderer, base_name, make_tex, mat_config,
                                    channel_options, input_paths):
             built_channels.append('normal_bump')
 
         if "displacementTexture" in input_paths:
+            attempted_inputs.add("displacementTexture")
             if self._build_displacement(m_node, sg_node, base_name, make_tex, mat_config,
-                                        use_full_chain):
+                                        use_full_chain, displacement_attr):
                 built_channels.append('displacementTexture')
+
+        for unknown in sorted(set(input_paths) - attempted_inputs):
+            issue = f"{unknown}: unsupported builder channel"
+            self.last_build_issues.append(issue)
+            self.log.warn(
+                f"Input channel '{unknown}' is not supported by the Builder for "
+                f"{node_type}; its texture was not used",
+                source=_SOURCE, nodes=(m_node,),
+            )
 
         qss_nodes = list(self.ctx._current_build_nodes)
         if use_qss and qss_nodes:
@@ -192,6 +340,45 @@ class MaterialBuilder:
             )
         return outcome
 
+    def _build_metallic_model(self, m_node, base_name, mat_config, make_tex,
+                              input_paths, base_connection):
+        self._apply_channel_prereq(m_node, mat_config, "metallic")
+        metallic_value = _DEFAULT_METALLIC_VALUE
+        metallic_connection = None
+        metallic_path = input_paths.get("metallic")
+        if metallic_path:
+            metallic_value = metallic_path
+            tex = make_tex('metallic', 'metallic', is_alpha=False)
+            metallic_connection = f"{tex}.outColorR"
+            self.log.info(
+                f"Built metallic input texture: {metallic_connection}",
+                source=_SOURCE, nodes=(tex, m_node),
+            )
+
+        inputs = {
+            "baseColor": {
+                "value": input_paths.get("baseColor"),
+                "connection": base_connection,
+            },
+            "metallic": {
+                "value": metallic_value,
+                "connection": metallic_connection,
+            },
+        }
+        consumed, issues = _resolve_apply_metallic()(
+            mat_config, m_node, inputs, self.log)
+        consumed_set = set(consumed or ())
+        issue_list = [str(issue) for issue in (issues or ())]
+        if metallic_connection is not None and "metallic" not in consumed_set:
+            issue_list.append(
+                "metallic: input texture not consumed by metallic model")
+            self.log.warn(
+                f"Metallic model did not consume input texture "
+                f"{metallic_connection} on {m_node}",
+                source=_SOURCE, nodes=(m_node,),
+            )
+        return consumed_set, issue_list
+
     def _connect_color_channel(self, m_node, renderer, base_name, name_key, common_attr,
                                attr_name, tex,
                                use_full_chain, cc_config, mat_config):
@@ -201,25 +388,17 @@ class MaterialBuilder:
             self.ctx.connect(tex, "outColor", cc, cc_config.input)
             self.ctx.connect(cc, cc_config.output, lyr, "inputs[1].color")
             self.ctx.connect(lyr, "outColor", m_node, attr_name)
+            connection = f"{lyr}.outColor"
             self.log.debug(f"Built full color chain for {common_attr}: {tex} -> {cc} -> {lyr} -> {m_node}.{attr_name}", source=_SOURCE, nodes=(tex, cc, lyr, m_node))
         else:
             self.ctx.connect(tex, "outColor", m_node, attr_name)
+            connection = f"{tex}.outColor"
             self.log.debug(f"Built direct color chain for {common_attr}: {tex}.outColor -> {m_node}.{attr_name}", source=_SOURCE, nodes=(tex, m_node))
 
         # Per-channel builder prerequisites declared in the material JSON (e.g.
         # V-Ray needs its subsurface switch enabled).  Never hardcode renderer
         # attributes in Python.
-        prereq = mat_config.get_builder_prerequisites().get(common_attr)
-        if prereq:
-            outcome = apply_prerequisite_dict(m_node, prereq, logger=self.log)
-            if not outcome.ok:
-                detail = "; ".join(outcome.failures) or "unknown cause"
-                self.last_build_issues.append(
-                    f"{common_attr}: prerequisite failed ({detail})")
-                self.log.warn(
-                    f"Failed to apply builder prerequisite for {common_attr} on {m_node}: {detail}",
-                    source=_SOURCE, nodes=(m_node,),
-                )
+        self._apply_channel_prereq(m_node, mat_config, common_attr)
 
         weight_common = self._resolve_weight_attr(common_attr)
         if weight_common:
@@ -227,6 +406,7 @@ class MaterialBuilder:
             if weight_attr and cmds.attributeQuery(weight_attr, node=m_node, exists=True):
                 cmds.setAttr(f"{m_node}.{weight_attr}", 1)
                 self.log.debug(f"Enabled {m_node}.{weight_attr} for {common_attr}", source=_SOURCE, nodes=(m_node,))
+        return connection
 
     def _build_color_chain(self, m_node, renderer, base_name, make_tex, mat_config,
                            use_full_chain, input_paths, common_attr, name_key):
@@ -234,14 +414,17 @@ class MaterialBuilder:
             return False
         attr_name = mat_config.get_maya_attr(common_attr)
         if not attr_name:
-            self.log.skip(f"{common_attr}: no target attribute mapping", source=_SOURCE)
+            message = f"{common_attr}: no target attribute mapping"
+            self.log.skip(message, source=_SOURCE)
+            self.last_build_issues.append(message)
             return False
         tex = make_tex(common_attr, name_key)
         cc_config = self.config.get_cc_target_config(renderer)
-        self._connect_color_channel(
+        connection = self._connect_color_channel(
             m_node, renderer, base_name, name_key, common_attr, attr_name, tex,
             use_full_chain, cc_config, mat_config,
         )
+        self._built_connections[common_attr] = connection
         self.log.info(f"Built color channel {common_attr} -> {m_node}.{attr_name}", source=_SOURCE, nodes=(tex, m_node))
         return True
 
@@ -251,7 +434,9 @@ class MaterialBuilder:
             return False
         attr_name = mat_config.get_maya_attr(common_attr)
         if not attr_name:
-            self.log.skip(f"{common_attr}: no target attribute mapping", source=_SOURCE)
+            message = f"{common_attr}: no target attribute mapping"
+            self.log.skip(message, source=_SOURCE)
+            self.last_build_issues.append(message)
             return False
 
         tex = make_tex(common_attr, name_key, is_alpha=True, invert=invert)
@@ -275,6 +460,10 @@ class MaterialBuilder:
             else:
                 self.last_build_issues.append(f"{common_attr}: texture not connected")
                 self.log.warn(f"Failed to connect scalar {common_attr} {tex}.outAlpha -> {m_node}.{attr_name}", source=_SOURCE, nodes=(tex, m_node))
+
+        # Scalar channels also carry builder-only prerequisites in the material
+        # JSON (for example a renderer mode switch gating the scalar).
+        self._apply_channel_prereq(m_node, mat_config, common_attr)
 
         self.log.info(f"Built scalar channel {common_attr} -> {m_node}.{attr_name}", source=_SOURCE, nodes=(tex, m_node))
         return True
@@ -327,25 +516,31 @@ class MaterialBuilder:
 
     def _build_bump_normal(self, m_node, renderer, base_name, make_tex, mat_config,
                            channel_options, input_paths):
+        if 'normal_bump' not in input_paths:
+            return False
         bn_config = self.config.get_bump_normal_config(renderer)
         if not bn_config:
-            self.log.skip(f"No bump/normal config for renderer {renderer}", source=_SOURCE)
+            message = f"normal_bump: no bump/normal config for renderer {renderer}"
+            self.log.skip(message, source=_SOURCE)
+            self.last_build_issues.append(message)
             return False
 
         mode = channel_options.get('normal_bump', {}).get('mode') or 'normal'
         is_normal = mode == 'normal'
         nb_key = 'nrm' if is_normal else 'bump'
+        nb_kind = 'normal' if is_normal else 'bump'
         mapping = bn_config.normal if is_normal else bn_config.bump
         if not mapping:
-            self.log.skip(f"No {'normal' if is_normal else 'bump'} mapping for renderer {renderer}", source=_SOURCE)
+            message = f"normal_bump: no {nb_kind} mapping for renderer {renderer}"
+            self.log.skip(message, source=_SOURCE)
+            self.last_build_issues.append(message)
             return False
 
         target_attr = mat_config.get_maya_attr('normal_bump')
         if not target_attr:
-            self.log.skip("Target material has no normal_bump attribute mapping", source=_SOURCE)
-            return False
-
-        if 'normal_bump' not in input_paths:
+            message = "normal_bump: no target attribute mapping"
+            self.log.skip(message, source=_SOURCE)
+            self.last_build_issues.append(message)
             return False
 
         tex_nb = make_tex('normal_bump', nb_key, is_alpha=not is_normal)
@@ -386,11 +581,14 @@ class MaterialBuilder:
         return True
 
     def _build_displacement(self, m_node, sg_node, base_name, make_tex, mat_config,
-                            use_full_chain):
+                            use_full_chain,
+                            displacement_slot=_STANDARD_DISPLACEMENT_SLOT):
         disp_type = mat_config.displacement_node_type
         disp_in = mat_config.displacement_texture
         if not disp_type or not disp_in:
-            self.log.skip("No displacement configuration for target material", source=_SOURCE)
+            message = "displacementTexture: no displacement configuration"
+            self.log.skip(message, source=_SOURCE)
+            self.last_build_issues.append(message)
             return False
 
         tex_disp = make_tex('displacementTexture', 'disp', is_alpha=True)
@@ -413,6 +611,9 @@ class MaterialBuilder:
                 self.last_build_issues.append("displacementTexture: texture not connected")
                 self.log.warn(f"Failed to connect displacement texture to {d_node}.{disp_in}", source=_SOURCE, nodes=(tex_disp, d_node))
 
-        self.ctx.connect(d_node, mat_config.displacement_output, sg_node, "displacementShader")
-        self.log.info(f"Built displacement: {d_node} -> {sg_node}.displacementShader", source=_SOURCE, nodes=(d_node, sg_node))
+        self.ctx.connect(d_node, mat_config.displacement_output, sg_node, displacement_slot)
+        self.log.info(
+            f"Built displacement: {d_node} -> {sg_node}.{displacement_slot}",
+            source=_SOURCE, nodes=(d_node, sg_node),
+        )
         return True

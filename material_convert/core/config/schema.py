@@ -63,12 +63,21 @@ def _require_string(filename, path, data, field, issues):
 def validate_conversion_rules(filename, raw, common):
     """Check opt-in conversion rules both offline and before loading a material."""
     material = raw.get("material", {})
-    if not isinstance(material, dict) or not {"fold_weight", "limitations"} & material.keys():
+    if not isinstance(material, dict):
         return []
     issues = []
 
     def error(path, message):
         issues.append(ConfigIssue(filename, "material." + path, "ERROR", message))
+
+    displacement = raw.get("displacement")
+    if isinstance(displacement, dict) and "vector_inputs" in displacement:
+        vectors = displacement["vector_inputs"]
+        if (not isinstance(vectors, list)
+                or any(not isinstance(v, str) or not v.isidentifier() for v in vectors)
+                or len(set(vectors)) != len(vectors)):
+            issues.append(ConfigIssue(filename, "displacement.vector_inputs", "ERROR",
+                                      "expected unique vector input attribute names"))
 
     def names(items, path):
         if not isinstance(items, list):
@@ -90,6 +99,37 @@ def validate_conversion_rules(filename, raw, common):
     mapped = {k for section, data in raw.items()
               if section != "material" and isinstance(data, dict)
               for k, v in data.items() if isinstance(v, str) and v.strip()}
+    if "metallic_model" in material:
+        model = material["metallic_model"]
+        plugs = {"mode_attr", "model_attr", "energy_attr", "face", "edge", "exponent"}
+        numbers = {"mode_value", "model_value", "energy_value", "f0", "split",
+                   "dielectric_power", "metal_power", "mixed_power"}
+        if not isinstance(model, dict):
+            error("metallic_model", "expected an object")
+        else:
+            for key in sorted(set(model) - plugs - numbers):
+                error("metallic_model." + key, "unknown field")
+            used = set()
+            for key in sorted(plugs):
+                value = model.get(key)
+                if not isinstance(value, str) or not value.isidentifier() or value in used:
+                    error("metallic_model." + key, "expected a distinct native attribute")
+                else:
+                    used.add(value)
+            for key in sorted(numbers):
+                value = model.get(key)
+                if type(value) not in (int, float) or not math.isfinite(value):
+                    error("metallic_model." + key, "expected a finite number")
+                elif key in ("split", "f0") and not 0 <= value <= 1:
+                    error("metallic_model." + key, "expected a value in [0,1]")
+                elif key.endswith("_power") and value <= 0:
+                    error("metallic_model." + key, "expected a positive exponent")
+                elif key in ("mode_value", "model_value") and type(value) is not int:
+                    error("metallic_model." + key, "expected an integer mode")
+            if model.get("metal_power") == model.get("dielectric_power"):
+                error("metallic_model", "metal and dielectric powers must differ")
+            if not {"baseColor", "baseColorWeight"} <= mapped or "metallic" in mapped:
+                error("metallic_model", "requires baseColor and baseColorWeight without direct metallic")
     pairs = common.get("color_weight_pairs", [])
     if not isinstance(pairs, list):
         pairs = []
@@ -232,6 +272,8 @@ def validate_material_files(config_dir=None, issues=None, registry=None):
 def _validate_material_section(filename, section_name, section_data, issues):
     for key, value in section_data.items():
         path = f"{section_name}.{key}"
+        if section_name == "displacement" and key == "vector_inputs":
+            continue  # Checked by validate_conversion_rules before publication.
         if key == "prerequisites":
             if not isinstance(value, dict):
                 issues.append(ConfigIssue(filename, path, "ERROR",
@@ -266,7 +308,7 @@ def _validate_prerequisite(filename, path, spec, issues):
 CC_PARAMETER_FIELDS = frozenset({"type", "neutral", "combine"})
 CC_NODE_FIELDS = frozenset({
     "node_type", "renderer", "plugin", "default_target",
-    "input", "output", "target_modes", "modes",
+    "input", "input_mask", "output", "output_roles", "target_modes", "modes",
 })
 CC_MODE_FIELDS = frozenset({"id", "when", "unsupported_reason", "params"})
 CC_CONDITION_FIELDS = frozenset({"attribute", "value"})
@@ -598,24 +640,24 @@ def _validate_cc_derived(filename, path, derived, param_info, issues):
         if not isinstance(encoding, str) or encoding not in CC_DERIVED_ENCODINGS:
             issues.append(ConfigIssue(filename, f"{item_path}.encoding", "ERROR",
                                       f"unknown derived encoding {encoding!r}"))
-        elif encoding == "constant":
+        elif encoding in ("constant", "shift_rgb"):
             if "value" not in item:
                 issues.append(ConfigIssue(filename, f"{item_path}.value", "ERROR",
-                                          "constant encoding requires value"))
+                                          f"{encoding} encoding requires value"))
             elif not _finite_number(item["value"]):
                 issues.append(ConfigIssue(filename, f"{item_path}.value", "ERROR",
-                                          "constant value must be a finite number"))
+                                          f"{encoding} value must be a finite number"))
             if "parameter" in item:
                 issues.append(ConfigIssue(filename, f"{item_path}.parameter", "ERROR",
-                                          "constant encoding must not declare parameter"))
-        elif encoding == "power":
+                                          f"{encoding} encoding must not declare parameter"))
+        elif encoding in ("power", "parameter_copy"):
             parameter = item.get("parameter")
-            if parameter not in param_info:
+            if not isinstance(parameter, str) or parameter not in param_info:
                 issues.append(ConfigIssue(filename, f"{item_path}.parameter", "ERROR",
-                                          f"power encoding requires a declared parameter, got {parameter!r}"))
+                                          f"{encoding} encoding requires a declared parameter, got {parameter!r}"))
             if "value" in item:
                 issues.append(ConfigIssue(filename, f"{item_path}.value", "ERROR",
-                                          "power encoding must not declare value"))
+                                          f"{encoding} encoding must not declare value"))
         if "range" in item:
             _validate_cc_range_field(filename, f"{item_path}.range", item["range"], issues)
 
@@ -642,6 +684,17 @@ def _validate_cc_mapping(filename, path, mapping, index, param_info, issues):
     if "derived" in mapping:
         _validate_cc_derived(filename, f"{path}.derived", mapping["derived"],
                              param_info, issues)
+        if isinstance(mapping["derived"], list):
+            for n, rule in enumerate(mapping["derived"]):
+                if not isinstance(rule, dict):
+                    continue
+                linked = rule.get("encoding")
+                if ((linked == "shift_rgb" and (encoding != "uniform_rgb" or parameter != "offset"))
+                        or (linked == "parameter_copy" and (
+                            encoding != "power_contrast_float"
+                            or rule.get("parameter") != "contrast_pivot"))):
+                    issues.append(ConfigIssue(filename, f"{path}.derived[{n}]", "ERROR",
+                                              "incompatible linked parameter encoding"))
 
     if not isinstance(parameter, str) or not parameter.strip():
         issues.append(ConfigIssue(filename, f"{path}.parameter", "ERROR",
@@ -667,12 +720,19 @@ def _validate_cc_mapping(filename, path, mapping, index, param_info, issues):
                            else "a float parameter")
             issues.append(ConfigIssue(filename, f"{path}.encoding", "ERROR",
                                       f"{encoding} requires {requirement}"))
-        if encoding == "hue_degrees" and parameter not in (None, "hue"):
+        if encoding in ("hue_degrees", "hsv_hue_turns") and parameter not in (None, "hue"):
             issues.append(ConfigIssue(filename, f"{path}.encoding", "ERROR",
-                                      "hue_degrees is only valid for hue"))
-        if parameter == "hue" and encoding != "hue_degrees":
+                                      f"{encoding} is only valid for hue"))
+        if encoding == "hsv_saturation" and parameter != "saturation":
             issues.append(ConfigIssue(filename, f"{path}.encoding", "ERROR",
-                                      "hue requires hue_degrees encoding"))
+                                      "hsv_saturation is only valid for saturation"))
+        if encoding in ("power_contrast_rgb", "power_contrast_float") and (
+                parameter != "contrast" or mapping.get("algorithm") != "power"):
+            issues.append(ConfigIssue(filename, f"{path}.encoding", "ERROR",
+                                      "power contrast requires contrast with algorithm power"))
+        if parameter == "hue" and encoding not in ("hue_degrees", "hsv_hue_turns"):
+            issues.append(ConfigIssue(filename, f"{path}.encoding", "ERROR",
+                                      "hue requires hue_degrees or hsv_hue_turns encoding"))
 
     algorithm = mapping.get("algorithm")
     if parameter in CC_ALGORITHMS:
@@ -836,6 +896,20 @@ def _validate_cc_node(filename, raw, param_info, issues,
 
     for field in ("renderer", "plugin", "input", "output"):
         _require_string(filename, "", raw, field, issues)
+    roles = raw.get("output_roles", {})
+    if "input_mask" in raw:
+        _require_string(filename, "", raw, "input_mask", issues)
+    if not isinstance(roles, dict):
+        issues.append(ConfigIssue(filename, "output_roles", "ERROR", "expected an object"))
+    else:
+        _check_unknown_fields(filename, "output_roles", roles, {"red", "green", "blue", "alpha"}, issues)
+        seen = []
+        for role, attr in roles.items():
+            if (not isinstance(attr, str) or not attr.isidentifier()
+                    or attr in seen or attr == raw.get("output")):
+                issues.append(ConfigIssue(filename, f"output_roles.{role}", "ERROR",
+                                          "expected a distinct attribute name"))
+            seen.append(attr)
     renderer = raw.get("renderer")
     if (renderer_definitions is not None and isinstance(renderer, str)
             and renderer.strip() and renderer not in renderer_definitions):

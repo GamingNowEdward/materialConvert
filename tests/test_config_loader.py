@@ -10,7 +10,28 @@ from material_convert.core.config.loader import ConfigLoader, normalize_keyword
 from material_convert.core.config.validator import ConfigValidator
 from material_convert.core.logger import LogLevel, get_logger, Logger
 
-VALID_RENDERERS = {"arnold", "redshift", "vray"}
+VALID_RENDERERS = {"arnold", "redshift", "vray", "renderman"}
+
+
+def test_renderer_slot_and_pattern_defaults():
+    loader = ConfigLoader()
+    assert loader.get_renderer_slots("renderman") == ("rman__surface", "rman__displacement")
+    assert loader.get_renderer_slots("arnold") == ("surfaceShader", "displacementShader")
+    assert "PxrTexture" in loader.incompatible_patterns("arnold")
+    assert "PxrTexture" not in loader.incompatible_patterns("renderman")
+
+
+@pytest.mark.parametrize("key,value", [
+    ("face", "specularEdgeColor"), ("exponent", "node.attr"), ("mode_value", 1.5),
+    ("split", -1), ("f0", float("nan")), ("metal_power", 4.2), ("mixed_power", 0),
+])
+def test_reject_invalid_joint_model(key, value):
+    path = Path(__file__).resolve().parents[1] / "config" / "material"
+    data = json.loads((path / "PxrSurface.json").read_text(encoding="utf8"))
+    common = json.loads((path / "common.json").read_text(encoding="utf8"))
+    data["material"]["metallic_model"][key] = value
+    issues = config_schema.validate_conversion_rules("material.json", data, common)
+    assert any(i.field_path.startswith("material.metallic_model") for i in issues)
 
 
 def test_conversion_rules_import_without_maya():
@@ -61,7 +82,7 @@ def test_material_attr_map_covers_essential_common_attrs():
     for cfg in loader.get_all_material_configs().values():
         for essential in ("baseColor", "specularRoughness", "metallic",
                           "opacity", "normal_bump"):
-            assert cfg.get_maya_attr(essential), (
+            assert cfg.get_maya_attr(essential) or (essential == "metallic" and cfg.metallic_model), (
                 f"{cfg.node_type}: no mapping for {essential}"
             )
 
@@ -157,13 +178,14 @@ def test_cc_configs_and_identify():
     cc_configs = loader.get_all_cc_configs()
     assert set(cc_configs) == {
         "colorCorrect", "aiColorCorrect", "RedshiftColorCorrection",
-        "VRayColorCorrection",
+        "VRayColorCorrection", "PxrColorCorrect",
     }
     expected = {
         "maya": ("colorCorrect", "lookdevKit"),
         "arnold": ("aiColorCorrect", "mtoa"),
         "redshift": ("RedshiftColorCorrection", "redshift4maya"),
         "vray": ("VRayColorCorrection", "vrayformaya"),
+        "renderman": ("PxrColorCorrect", "RenderMan_for_Maya"),
     }
     for renderer, (node_type, plugin) in expected.items():
         target = loader.get_cc_target_config(renderer)
@@ -249,7 +271,9 @@ def test_cc_writable_support_scope():
                 for mapping in vray.get_mode("advanced_gain").params}
     assert advanced["gain"].writable is True
     assert advanced["offset"].writable is True
-    assert advanced["contrast"].writable is False
+    assert advanced["contrast"].writable is True
+    assert advanced["contrast"].encoding == "power_contrast_float"
+    assert advanced["contrast"].derived[0].attribute == "adv_base"
     assert advanced["gamma"].writable is True
     assert advanced["gamma"].target_only is True
     assert advanced["gamma"].accepts.values == (1.5, 2.0)

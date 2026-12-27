@@ -1,3 +1,7 @@
+"""Colour-correction node conversion and in-place CC replacement."""
+
+from collections.abc import Mapping
+
 import maya.cmds as cmds
 
 from ..logger import get_logger
@@ -17,6 +21,13 @@ from .cc_parameters import (
 from .results import TransferOutcome
 
 _SOURCE = "CCConverter"
+
+_OUTPUT_ROLES = ("red", "green", "blue", "alpha")
+_COMPONENT_SUFFIXES = {
+    "red": "R",
+    "green": "G",
+    "blue": "B",
+}
 
 
 class CCConverter:
@@ -68,6 +79,226 @@ class CCConverter:
     def _attr_from_plug(plug):
         parts = (plug or "").split(".", 1)
         return parts[1] if len(parts) == 2 else ""
+
+    @staticmethod
+    def _config_output(cc_config):
+        output = getattr(cc_config, "output", "") if cc_config else ""
+        return output.strip() if isinstance(output, str) else ""
+
+    @staticmethod
+    def _output_roles(cc_config):
+        raw = getattr(cc_config, "output_roles", None) if cc_config else None
+        if not isinstance(raw, Mapping):
+            return {}
+        roles = {}
+        for key, value in raw.items():
+            if not isinstance(key, str) or not isinstance(value, str):
+                continue
+            role = key.strip().lower()
+            attr = value.strip()
+            if role in _OUTPUT_ROLES and attr:
+                roles[role] = attr
+        return roles
+
+    @staticmethod
+    def _has_output_roles_config(cc_config):
+        raw = getattr(cc_config, "output_roles", None) if cc_config else None
+        return isinstance(raw, Mapping) and bool(raw)
+
+    def _legacy_output_role(self, cc_config, source_attr):
+        """Infer a legacy component role from an output naming convention."""
+        output = self._config_output(cc_config)
+        if not output or not source_attr:
+            return None
+        for role, suffix in _COMPONENT_SUFFIXES.items():
+            if source_attr == f"{output}{suffix}":
+                return role
+        alpha_attrs = {f"{output}Alpha"}
+        if output.endswith("Color"):
+            alpha_attrs.add(f"{output[:-len('Color')]}Alpha")
+        if source_attr == "outAlpha":
+            alpha_attrs.add(source_attr)
+        if source_attr in alpha_attrs:
+            return "alpha"
+        return None
+
+    def _source_output_role(self, cc_config, source_attr):
+        if not source_attr:
+            return None
+        output = self._config_output(cc_config)
+        if output and source_attr == output:
+            return "rgb"
+        candidates = [source_attr]
+        if "." in source_attr:
+            tail = source_attr.rsplit(".", 1)[1]
+            if tail and tail != source_attr:
+                candidates.append(tail)
+        roles = self._output_roles(cc_config)
+        for role in _OUTPUT_ROLES:
+            if any(roles.get(role) == candidate
+                   for candidate in candidates):
+                return role
+        for candidate in candidates:
+            role = self._legacy_output_role(cc_config, candidate)
+            if role is not None:
+                return role
+        return None
+
+    def _resolve_output_attribute(self, source_config, target_config,
+                                  source_attr):
+        """Map a source CC output attribute to a target CC attribute.
+
+        Returns ``(target_attr, failure)`` where *failure* is a
+        ``(role, detail)`` tuple when the target configuration has no output
+        for that role.  Configurations without ``output_roles`` retain the
+        legacy same-named output attribute behaviour.
+        """
+        if not source_attr:
+            return None, ("output", "source CC output attribute is empty")
+        if source_config is None:
+            return source_attr, None
+        role = self._source_output_role(source_config, source_attr)
+        if role == "rgb":
+            target_output = self._config_output(target_config)
+            if target_output:
+                return target_output, None
+            node_type = getattr(target_config, "node_type", "") or "target CC"
+            return None, (
+                "output",
+                f"target CC {node_type} has no output attribute configured "
+                f"for the main RGB output {source_attr!r}",
+            )
+        if role in _OUTPUT_ROLES:
+            target_roles = self._output_roles(target_config)
+            mapped = target_roles.get(role)
+            if mapped:
+                return mapped, None
+            if self._has_output_roles_config(target_config):
+                node_type = getattr(target_config, "node_type", "") or "target CC"
+                configured = ", ".join(sorted(target_roles)) or "(none)"
+                return None, (
+                    role,
+                    f"target CC {node_type} has no output configured for role "
+                    f"'{role}' (source attribute {source_attr!r}; configured "
+                    f"output_roles: {configured})",
+                )
+            return source_attr, None
+        return source_attr, None
+
+    def _record_output_role_issue(self, outcome, source_node, failure,
+                                  source_attr, raw_plug, target_renderer,
+                                  target_config):
+        role, detail = failure
+        parameter = role if role in _OUTPUT_ROLES else "output"
+        node_type = getattr(target_config, "node_type", "") or ""
+        self._record_issue(outcome, make_issue(
+            source_node or "CC", parameter, "output_role_missing",
+            detail=(f"{detail} (target renderer '{target_renderer}', "
+                    f"target node type '{node_type}')"),
+            raw=raw_plug or source_attr, attempted=role,
+            target_renderer=target_renderer,
+            attribute=source_attr or "", critical=True,
+        ))
+
+    def _source_config_for_node(self, node, entries):
+        if not node:
+            return None
+        for entry in entries or ():
+            if entry.get("cc_node") == node:
+                config = self._entry_cc_config(entry)
+                if config is not None:
+                    return config
+        base = self._source_entries.get(node)
+        if base is not None:
+            config = self._entry_cc_config(base)
+            if config is not None:
+                return config
+        node_type = self._query_node_type(node)
+        if not node_type:
+            return None
+        return self.config.get_cc_config_by_node_type(node_type)
+
+    def _remap_source_output_plug(self, plug, mapping, target_config, entries,
+                                  target_renderer, outcome):
+        if not plug:
+            return plug
+        holder = self._node_from_plug(plug)
+        replacement = mapping.get(holder)
+        if not replacement:
+            return plug
+        source_attr = self._attr_from_plug(plug)
+        source_config = self._source_config_for_node(holder, entries)
+        target_attr, failure = self._resolve_output_attribute(
+            source_config, target_config, source_attr)
+        if target_attr is None:
+            self._record_output_role_issue(
+                outcome, holder, failure, source_attr, plug,
+                target_renderer, target_config)
+            return None
+        return f"{replacement}.{target_attr}"
+
+    def _validate_output_roles(self, cc_entry, new_entries, all_entries,
+                               snapshots, target_config, target_renderer,
+                               outcome):
+        planned_sources = set(self._converted)
+        for entry in new_entries:
+            node = entry.get("cc_node")
+            if node:
+                planned_sources.add(node)
+        checked = set()
+
+        def check(source_node, source_config, source_attr, raw_plug):
+            if not source_attr:
+                return
+            key = (source_node, source_attr)
+            if key in checked:
+                return
+            checked.add(key)
+            if source_config is None:
+                source_config = self._source_config_for_node(
+                    source_node, all_entries)
+            target_attr, failure = self._resolve_output_attribute(
+                source_config, target_config, source_attr)
+            if target_attr is None:
+                self._record_output_role_issue(
+                    outcome, source_node, failure, source_attr, raw_plug,
+                    target_renderer, target_config)
+
+        for snapshot in snapshots:
+            source_node = snapshot.get("cc_node")
+            source_config = snapshot.get("cc_config")
+            for old_src, _dst in snapshot.get("output_edges", ()):
+                check(source_node, source_config,
+                      self._attr_from_plug(old_src), old_src)
+
+        for entry in new_entries:
+            input_plug = entry.get("input_plug")
+            if not input_plug:
+                continue
+            holder = self._node_from_plug(input_plug)
+            if holder not in planned_sources:
+                continue
+            check(holder,
+                  self._source_config_for_node(holder, all_entries),
+                  self._attr_from_plug(input_plug), input_plug)
+
+        final_plug = (cc_entry.get("attr_connection_plug")
+                      or cc_entry.get("output_plug"))
+        if final_plug:
+            holder = self._node_from_plug(final_plug)
+            if holder in planned_sources:
+                check(holder,
+                      self._source_config_for_node(holder, all_entries),
+                      self._attr_from_plug(final_plug), final_plug)
+        else:
+            for entry in all_entries:
+                node = entry.get("cc_node")
+                if node not in planned_sources:
+                    continue
+                source_attr = entry.get("source_output_attr")
+                if source_attr:
+                    check(node, entry.get("cc_config"),
+                          source_attr, None)
 
     def _remap_plug(self, plug, mapping):
         if not plug:
@@ -395,6 +626,15 @@ class CCConverter:
                             attribute=cc_config.input, critical=True,
                         )
 
+        mask = getattr(cc_config, "input_mask", "")
+        if isinstance(mask, str) and mask and input_issue is None:
+            state, value, detail = self._read_raw_attribute(h_node, mask)
+            if state != "ok" or not values_close(value, 1.0):
+                input_issue = make_issue(
+                    h_node, "input", "unsupported_mask",
+                    detail=f"Cannot preserve {h_node}.{mask}: {state}, {value!r} {detail}",
+                    attribute=mask, critical=True,
+                )
         source_output_attr = None
         if output_plug:
             holder, _, attr = output_plug.partition(".")
@@ -557,16 +797,40 @@ class CCConverter:
             })
         return snapshots
 
-    def _resolve_final_output_plug(self, cc_entry, mapping):
+    def _resolve_final_output_plug(self, cc_entry, mapping, target_config,
+                                   entries, target_renderer, outcome):
         plug = (cc_entry.get("attr_connection_plug")
                 or cc_entry.get("output_plug"))
         if plug:
-            return self._remap_plug(plug, mapping)
+            holder = self._node_from_plug(plug)
+            replacement = mapping.get(holder)
+            if not replacement:
+                return plug
+            source_attr = self._attr_from_plug(plug)
+            source_config = self._source_config_for_node(holder, entries)
+            target_attr, failure = self._resolve_output_attribute(
+                source_config, target_config, source_attr)
+            if target_attr is None:
+                self._record_output_role_issue(
+                    outcome, holder, failure, source_attr, plug,
+                    target_renderer, target_config)
+                return None
+            return f"{replacement}.{target_attr}"
         for entry in self._entry_list(cc_entry):
             src_attr = entry.get("source_output_attr")
             target = mapping.get(entry.get("cc_node"))
-            if src_attr and target:
-                return f"{target}.{src_attr}"
+            if not src_attr or not target:
+                continue
+            source_config = (entry.get("cc_config")
+                             or self._entry_cc_config(entry))
+            target_attr, failure = self._resolve_output_attribute(
+                source_config, target_config, src_attr)
+            if target_attr is None:
+                self._record_output_role_issue(
+                    outcome, entry.get("cc_node"), failure, src_attr, None,
+                    target_renderer, target_config)
+                return None
+            return f"{target}.{target_attr}"
         return None
 
     def transfer(self, cc_entry, target_plug, target_renderer):
@@ -614,6 +878,7 @@ class CCConverter:
         target_config = self.config.get_cc_target_config(target_renderer)
         if not target_config or not target_config.node_type:
             topology, plan = self._plan_topology(cc_entry)
+            source_name = cc_entry.get("cc_node", "") or "CC"
             if topology == "unsupported":
                 reason = plan.get("reason", "unsupported CC chain")
                 self.log.warn(
@@ -633,12 +898,48 @@ class CCConverter:
                 source=_SOURCE,
             )
             if input_plug:
-                outcome.ok = bool(self.utils.smart_connect(
-                    input_plug, target_plug, logger=self.log))
+                try:
+                    connected = bool(self.utils.smart_connect(
+                        input_plug, target_plug, logger=self.log))
+                except Exception as exc:
+                    self.log.error(
+                        f"Failed to bypass CC {source_name}: "
+                        f"{input_plug} -> {target_plug}: {exc}",
+                        source=_SOURCE,
+                        nodes=(self._node_from_plug(input_plug),
+                               self._node_from_plug(target_plug)),
+                    )
+                    connected = False
+                if connected:
+                    outcome.ok = True
+                    self._record_issue(outcome, make_issue(
+                        source_name, "bypass", "target_cc_missing",
+                        detail=(
+                            f"target renderer '{target_renderer}' has no CC "
+                            f"node config; bypassing color correction by "
+                            f"connecting raw input {input_plug} -> "
+                            f"{target_plug}"),
+                        raw=input_plug, attempted=target_plug,
+                        target_renderer=target_renderer,
+                    ))
+                else:
+                    outcome.ok = False
+                    self._record_issue(outcome, make_issue(
+                        source_name, "bypass", "bypass_connect_failed",
+                        detail=(
+                            f"failed to bypass CC {source_name} by connecting "
+                            f"raw input {input_plug} -> {target_plug}"),
+                        raw=input_plug, attempted=target_plug,
+                        target_renderer=target_renderer, critical=True,
+                    ))
             else:
                 outcome.ok = False
-                outcome.critical.append(
-                    f"no CC input to fall back to for {target_plug}")
+                self._record_issue(outcome, make_issue(
+                    source_name, "bypass", "bypass_input_missing",
+                    detail=f"no CC input to fall back to for {target_plug}",
+                    attempted=target_plug,
+                    target_renderer=target_renderer, critical=True,
+                ))
             return outcome
 
         for entry in entries:
@@ -675,6 +976,12 @@ class CCConverter:
         snapshots = self._snapshot_replacement_edges(
             new_entries, retired_input_dests, target_renderer, outcome)
         if snapshots is None:
+            return outcome
+
+        self._validate_output_roles(
+            cc_entry, new_entries, entries, snapshots, target_config,
+            target_renderer, outcome)
+        if not outcome.ok:
             return outcome
 
         plans = []
@@ -751,8 +1058,12 @@ class CCConverter:
         for entry, _plan, cc_node in staged:
             input_entry = dict(entry)
             if entry.get("input_plug"):
-                input_entry["input_plug"] = self._remap_plug(
-                    entry.get("input_plug"), input_map)
+                remapped = self._remap_source_output_plug(
+                    entry.get("input_plug"), input_map, target_config,
+                    entries, target_renderer, outcome)
+                if remapped is None:
+                    return outcome
+                input_entry["input_plug"] = remapped
             if not self._apply_target_input(
                     cc_node, entry.get("cc_node", ""), input_entry,
                     target_config, target_renderer, outcome):
@@ -771,9 +1082,19 @@ class CCConverter:
             replacement = self._converted.get(source_node)
             if not replacement:
                 continue
+            source_config = (snapshot.get("cc_config")
+                             or self._source_config_for_node(
+                                 source_node, entries))
             for old_src, dst in snapshot["output_edges"]:
-                new_src = (
-                    f"{replacement}.{self._attr_from_plug(old_src)}")
+                source_attr = self._attr_from_plug(old_src)
+                target_attr, failure = self._resolve_output_attribute(
+                    source_config, target_config, source_attr)
+                if target_attr is None:
+                    self._record_output_role_issue(
+                        outcome, source_node, failure, source_attr, old_src,
+                        target_renderer, target_config)
+                    return outcome
+                new_src = f"{replacement}.{target_attr}"
                 if not self._connect_cc_edge(new_src, dst):
                     self._record_issue(outcome, make_issue(
                         source_node, "edges", "edge_redirect_failed",
@@ -828,7 +1149,10 @@ class CCConverter:
             )
 
         final_plug = self._resolve_final_output_plug(
-            cc_entry, dict(self._converted))
+            cc_entry, dict(self._converted), target_config, entries,
+            target_renderer, outcome)
+        if not outcome.ok:
+            return outcome
         cc_node_for_log = (
             self._node_from_plug(final_plug)
             or cc_entry.get("cc_node", "")
@@ -840,7 +1164,8 @@ class CCConverter:
             return outcome
         self._connect_output(
             cc_node_for_log, target_plug, target_config, cc_entry,
-            outcome, source_plug=final_plug)
+            outcome, source_plug=final_plug,
+            target_renderer=target_renderer, entries=entries)
 
         converted_targets = []
         for entry in entries:
@@ -1206,6 +1531,18 @@ class CCConverter:
                     f"derived rule"
                 )
             encoding = getattr(derived, "encoding", None)
+            if encoding in ("shift_rgb", "parameter_copy"):
+                # Neutral contrast makes the positive pivot immaterial. An
+                # output offset requires restoring both endpoints together.
+                raw = (tuple(v + derived.value for v in neutral_raw)
+                       if encoding == "shift_rgb" else operation.raw)
+                if not cc_mapping.encoded_in_range(raw, mapping):
+                    return [], f"invalid recovery value for {mapping.attribute}"
+                error = add_action(mapping.attribute, raw, mapping,
+                                   primary_parameter, "neutral linked value")
+                if error:
+                    return [], error
+                continue
             if encoding == "constant":
                 if not cc_mapping.encoded_in_range(operation.raw, mapping):
                     return [], (
@@ -1353,21 +1690,36 @@ class CCConverter:
         return True
 
     def _connect_output(self, cc_node, dest_plug, cc_config, cc_entry,
-                        outcome, source_plug=None):
+                        outcome, source_plug=None, target_renderer=None,
+                        entries=None):
         """Connect the final chain output to the target material channel.
 
-        The exact output plug is used when known (``outAlpha`` or a color
-        component), falling back to the configured output only for legacy
-        entries without a resolved source plug.
+        The exact mapped output plug is used when known (``outAlpha`` or a
+        color component), falling back to the configured output only for
+        legacy entries without a resolved source plug.
         """
         if source_plug:
             src_plug = source_plug
         else:
             source_attr = cc_entry.get("source_output_attr")
-            output_attr = (getattr(cc_config, "output", None)
-                           or "outColor")
-            src_plug = (f"{cc_node}.{source_attr}" if source_attr
-                        else f"{cc_node}.{output_attr}")
+            output_attr = (self._config_output(cc_config) or "outColor")
+            if source_attr:
+                source_node = cc_entry.get("cc_node") or cc_node
+                source_config = self._source_config_for_node(
+                    source_node, entries)
+                if source_config is not None and cc_config is not None:
+                    target_attr, failure = self._resolve_output_attribute(
+                        source_config, cc_config, source_attr)
+                    if target_attr is None:
+                        self._record_output_role_issue(
+                            outcome, source_node, failure, source_attr,
+                            f"{cc_node}.{source_attr}", target_renderer,
+                            cc_config)
+                        return False
+                    output_attr = target_attr
+                else:
+                    output_attr = source_attr
+            src_plug = f"{cc_node}.{output_attr}"
         if self._connect_edge(src_plug, dest_plug):
             return True
         message = f"failed to connect CC {cc_node} -> {dest_plug}"
@@ -1382,10 +1734,32 @@ class CCConverter:
         output_plug = (cc_entry.get("attr_connection_plug")
                        or cc_entry.get("output_plug"))
         src_cc_name = cc_entry.get("cc_node")
+        entries = self._entry_list(cc_entry)
+        if src_cc_name and len(entries) > 1:
+            upstream = [
+                str(entry.get("cc_node")) for entry in entries
+                if entry.get("cc_node")
+                and entry.get("cc_node") != src_cc_name
+            ]
+            if upstream:
+                return "unsupported", {
+                    "reason": "serial CC chain through "
+                              + ", ".join(upstream),
+                }
         if not output_plug or not src_cc_name:
             return "direct", {}
         holder = self._node_from_plug(output_plug)
         if holder == src_cc_name:
+            input_holder = self._node_from_plug(cc_entry.get("input_plug"))
+            if input_holder and input_holder != src_cc_name:
+                node_type = self._query_node_type(input_holder)
+                upstream_config = (
+                    self.config.get_cc_config_by_node_type(node_type)
+                    if node_type else None)
+                if upstream_config is not None:
+                    return "unsupported", {
+                        "reason": f"serial CC chain through {input_holder}",
+                    }
             return "direct", {}
         return "unsupported", {
             "reason": f"multi-hop CC chain through {holder}",

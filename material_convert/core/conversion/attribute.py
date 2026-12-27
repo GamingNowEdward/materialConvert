@@ -218,7 +218,7 @@ class AttributeConverter:
     def _transfer_weighted_color(self, target_mat, target_attr,
                                  src_attr_name, color_data,
                                  rule, weight_data,
-                                 cc_cache, target_renderer, report):
+                                 cc_cache, target_renderer, report, allow_helper=True):
         """Fold a color and its universal weight into one target color.
 
         Keep a live product when either factor can change. Connect its output
@@ -261,6 +261,12 @@ class AttributeConverter:
                     target_mat, target_attr, src_attr_name, color_data,
                     cc_cache, target_renderer, report=report)
 
+            if not allow_helper:
+                report.issues.append(
+                    f"{color_key}: retained unweighted color; {weight_key} cannot be folded without a helper")
+                return self._transfer_one(
+                    target_mat, target_attr, src_attr_name, color_data,
+                    cc_cache, target_renderer, report=report)
             mul = cmds.shadingNode("multiplyDivide", asUtility=True,
                                    name=f"{target_mat}_{color_key}_mul")
             if not mul:
@@ -330,10 +336,99 @@ class AttributeConverter:
             )
         return issues
 
+    def _check_patterns(self, source_config, target_renderer, attr_info, report):
+        """Report foreign pattern nodes before a compatible Maya plug hides the loss."""
+        if source_config.renderer == target_renderer:
+            return
+        lookup = getattr(self.config, "incompatible_patterns", None)
+        patterns = lookup(target_renderer) if lookup else ()
+        if not patterns:
+            return
+        checked = set()
+        for data in attr_info.values():
+            connection = data.get("connection") or {}
+            node = connection.get("node")
+            if not node or node in checked:
+                continue
+            try:
+                for upstream in [node] + list(cmds.listHistory(node, pruneDagObjects=True) or []):
+                    if upstream in checked:
+                        continue
+                    checked.add(upstream)
+                    kind = cmds.nodeType(upstream)
+                    if kind in patterns:
+                        report.issues.append(
+                            f"Native pattern {upstream} ({kind}) may not evaluate in {target_renderer}")
+            except Exception as exc:
+                self.log.warn(f"Could not inspect upstream nodes of {node}: {exc}",
+                              source=_SOURCE, nodes=(node,))
+                report.issues.append(f"Unverified upstream pattern: {node}")
+
+    def _metallic_inputs(self, source_mat, target_mat, source, target, data,
+                         cc_cache, renderer, report):
+        from ..scene.metallic import apply_metallic, extract_metallic
+
+        def unpack(record):
+            return {"value": record.get("value"),
+                    "connection": (record.get("connection") or {}).get("plug")}
+
+        inputs = {key: unpack(data[attr]) for key, attr in source.attr_map.items()
+                  if attr in data}
+        overrides = {}
+        consumed = set()
+        if source.metallic_model:
+            overrides, issues = extract_metallic(source, source_mat, inputs, self.log)
+            report.issues.extend(issues)
+            inputs.update(overrides)
+        if target.metallic_model:
+            # A converted color chain must feed both native lobes from the
+            # replacement plug. Never reconnect a retired source CC output.
+            key = source.get_maya_attr("baseColor")
+            if key in cc_cache:
+                attr = target.get_maya_attr("baseColor")
+                if not self._transfer_one(target_mat, attr, key, data[key], cc_cache,
+                                          renderer, report=report):
+                    report.critical.append("Failed to transfer metallic base color chain")
+                    return {}, set()
+                plug = cmds.connectionInfo(f"{target_mat}.{attr}", sourceFromDestination=True)
+                inputs["baseColor"] = {"value": None, "connection": plug or None}
+            for common in ("metallic", "baseColorWeight"):
+                if source.get_maya_attr(common) in cc_cache:
+                    inputs.pop(common, None)
+                    report.issues.append(f"{common}: driven correction cannot be approximated safely")
+            consumed, issues = apply_metallic(target, target_mat, inputs, self.log)
+            report.issues.extend(issues)
+        records = {}
+        for key, entry in overrides.items():
+            plug = entry.get("connection")
+            records[key] = {"value": entry.get("value"), "connection": (
+                {"node": plug.split(".", 1)[0], "plug": plug} if plug else None)}
+        return records, consumed
+
     def transfer_all(self, target_mat, source_config, target_config, target_renderer,
-                     attr_info, cc_cache, invert_attrs=None):
+                     attr_info, cc_cache, invert_attrs=None, source_mat=None):
         invert_attrs = invert_attrs or set()
         report = TransferReport()
+        self._check_patterns(source_config, target_renderer, attr_info, report)
+        joint = any(isinstance(getattr(cfg, "metallic_model", None), dict)
+                    and cfg.metallic_model for cfg in (source_config, target_config))
+        overrides, consumed = {}, set()
+        if joint:
+            overrides, consumed = self._metallic_inputs(
+                source_mat, target_mat, source_config, target_config, attr_info,
+                cc_cache, target_renderer, report)
+            if report.critical:
+                report.ok = False
+                return report
+            for name, neutral, detail in (
+                    ("opacity", 1, "cutout presence and RGB opacity can differ"),
+                    ("transmissionWeight", 0, "glass reflection and refraction use separate controls"),
+                    ("coatWeight", 0, "independent coat weight is not represented")):
+                entry = attr_info.get(source_config.get_maya_attr(name), {})
+                value = entry.get("value")
+                values = value if isinstance(value, (list, tuple)) else (value,)
+                if entry.get("connection") or any(v is not None and v != neutral for v in values):
+                    report.issues.append(f"{name}: {detail}")
         self._zero_black_colors(attr_info, source_config)
         weight_rules = resolve_weight_rules(
             source_config, target_config, self.config.get_color_weight_pairs())
@@ -346,7 +441,9 @@ class AttributeConverter:
 
         transferred = 0
         skipped = 0
-        skip_attrs = {"normal_bump", "displacementScale", "displacementTexture"}
+        skip_attrs = {"normal_bump", "displacementScale", "displacementTexture"} | set(consumed)
+        declared = {a for rule in getattr(target_config, "limitations", ())
+                    for a in rule["attributes"]}
         for common_attr in self.config.get_common_attrs():
             if common_attr in skip_attrs:
                 self.log.debug(f"Skipping specialized attribute {common_attr}", source=_SOURCE)
@@ -361,8 +458,23 @@ class AttributeConverter:
             src_maya_attr = (derived.source_color if derived
                              else source_config.get_maya_attr(common_attr))
             tgt_maya_attr = target_config.get_maya_attr(common_attr)
+            if common_attr in overrides and not src_maya_attr:
+                src_maya_attr = common_attr
 
             if not src_maya_attr or not tgt_maya_attr:
+                missing = overrides.get(common_attr, attr_info.get(src_maya_attr, {}))
+                value = missing.get("value")
+                neutral = False
+                if joint and target_config.metallic_model and not missing.get("connection"):
+                    if common_attr in ("specularColor", "specularWeight"):
+                        neutral = value == 1 or value == (1, 1, 1)
+                    elif common_attr in ("coatColor", "coatIor"):
+                        coat = attr_info.get(source_config.get_maya_attr("coatWeight"), {})
+                        neutral = not coat.get("connection") and coat.get("value") == 0
+                if (not neutral and not tgt_maya_attr and common_attr not in declared and
+                        (missing.get("connection") or (isinstance(value, (int, float)) and value)
+                         or (isinstance(value, (tuple, list)) and any(value)))):
+                    report.issues.append(f"{common_attr}: no target mapping; source value omitted")
                 self.log.debug(
                     f"{common_attr}: unmapped (src={src_maya_attr!r}, tgt={tgt_maya_attr!r})",
                     source=_SOURCE,
@@ -372,7 +484,7 @@ class AttributeConverter:
                 continue
 
             weighted_rule = to_folded.get(common_attr)
-            src_data = attr_info.get(src_maya_attr)
+            src_data = overrides.get(common_attr, attr_info.get(src_maya_attr))
             if derived:
                 src_data = {"value": target_weight_for_folded_color(src_data)}
             if not src_data and not weighted_rule:
@@ -396,7 +508,7 @@ class AttributeConverter:
                     target_mat, tgt_maya_attr, src_maya_attr, src_data,
                     weighted_rule,
                     attr_info.get(weighted_rule.source_weight),
-                    cc_cache, target_renderer, report)
+                    cc_cache, target_renderer, report, allow_helper=not joint)
             else:
                 ok = self._transfer_one(
                     target_mat, tgt_maya_attr, src_maya_attr, src_data, cc_cache,
@@ -408,7 +520,11 @@ class AttributeConverter:
                 if len(report.critical) == crit_before and len(report.issues) == issues_before:
                     report.issues.append(f"{common_attr}: transfer failed")
 
-        if invert_attrs:
+        if joint:
+            for name in invert_attrs:
+                if attr_info.get(source_config.get_maya_attr(name), {}).get("connection"):
+                    report.issues.append(f"{name}: connected glossiness kept without a helper node")
+        elif invert_attrs:
             for failed in self._apply_inversions(target_mat, source_config, target_config, invert_attrs):
                 report.issues.append(f"{failed}: inversion failed")
 

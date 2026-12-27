@@ -1,5 +1,12 @@
 {
   "renderers": {
+    "renderman": {
+      "short_name": "rm",
+      "alpha_is_luminance": false,
+      "surface_slot": "rman__surface",
+      "displacement_slot": "rman__displacement",
+      "native_patterns": ["PxrTexture", "PxrRemap", "PxrDispTransform", "PxrMetallicWorkflow", "PxrMix", "PxrArithmetic", "PxrLayer", "PxrLayerMixer"]
+    },
     "arnold": {
       "short_name": "ai"
     },

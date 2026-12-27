@@ -75,7 +75,8 @@ class ComplexConversionLive(support.MayaTestCase):
             "%s.%s" % (mat, src.material_output), type="shadingEngine") or []
         self.assertEqual(len(source_sgs), 1)
         source_sg = source_sgs[0]
-        self.assertEqual(support.upstream_plug(source_sg + ".surfaceShader"),
+        source_slot = self.loader.get_renderer_slots(src.renderer)[0]
+        self.assertEqual(support.upstream_plug(source_sg + "." + source_slot),
                          "%s.%s" % (mat, src.material_output))
 
         result = MaterialConverter(config=self.loader).convert(mat, tgt.node_type)
@@ -87,8 +88,11 @@ class ComplexConversionLive(support.MayaTestCase):
         # shading engine rewired to the new material in every case
         self.assertEqual(result.total_sgs, 1)
         self.assertEqual(result.wired, 1)
-        self.assertEqual(support.upstream_plug(source_sg + ".surfaceShader"),
+        target_slot = self.loader.get_renderer_slots(tgt.renderer)[0]
+        self.assertEqual(support.upstream_plug(source_sg + "." + target_slot),
                          "%s.%s" % (target, tgt.material_output))
+        if source_slot != target_slot:
+            self.assertIsNone(support.upstream_plug(source_sg + "." + source_slot))
 
         # roughness stays connected; its source ramp is reused
         self.assertEqual(support.upstream_plug(target_rough), src_rough_up)
@@ -133,7 +137,7 @@ class ComplexConversionLive(support.MayaTestCase):
             tgt_cc = target_ccs[0]
             expected_lyr_inputs = list(lyr_inputs)
             expected_lyr_inputs[1] = "%s.%s" % (
-                tgt_cc, src_cc_cfg.output)
+                tgt_cc, tgt_cc_cfg.output)
             self.assertEqual(
                 [support.upstream_plug("%s.inputs[%d].color" % (lyr, index))
                  for index in range(3)],

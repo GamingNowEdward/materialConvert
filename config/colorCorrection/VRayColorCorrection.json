@@ -5,6 +5,7 @@
   "default_target": true,
   "input": "texture_map",
   "output": "outColor",
+  "output_roles": {"red": "outColorR", "green": "outColorG", "blue": "outColorB", "alpha": "outAlpha"},
   "target_modes": ["advanced_gain", "standard"],
   "modes": [
     {
@@ -26,7 +27,7 @@
       "params": [
         {"parameter": "gain", "attribute": "adv_brightness", "encoding": "broadcast_float", "range": [-10.0, 10.0]},
         {"parameter": "offset", "attribute": "adv_offset", "encoding": "broadcast_float", "range": [-2.0, 2.0]},
-        {"parameter": "contrast", "attribute": "adv_contrast", "encoding": "identity_float", "algorithm": "power", "range": [0.01, null], "writable": false},
+        {"parameter": "contrast", "attribute": "adv_contrast", "encoding": "power_contrast_float", "algorithm": "power", "range": [0.01, null], "accepts": {"range": [0.01, null], "requires": {"gamma": [1.0]}}, "derived": [{"attribute": "adv_base", "encoding": "parameter_copy", "parameter": "contrast_pivot"}]},
         {"parameter": "gamma", "attribute": "adv_contrast", "encoding": "identity_float", "range": [0.01, null], "target_only": true, "accepts": {"values": [1.5, 2.0], "requires": {"gain": [1.0, 1.25, 2.0], "offset": [0.0]}}, "derived": [{"attribute": "adv_base", "encoding": "constant", "value": 1.0, "range": [0.01, null]}, {"attribute": "adv_brightness", "encoding": "power", "parameter": "gain", "range": [-10.0, 10.0]}]},
         {"parameter": "saturation", "attribute": "saturation", "encoding": "plus_one_float", "algorithm": "unknown", "range": [-1.0, 1.0], "writable": false},
         {"parameter": "hue", "attribute": "hue_shift", "encoding": "hue_degrees", "period": 360.0, "center": 0.0, "range": [-180.0, 180.0], "algorithm": "hsv_rotation", "writable": false}

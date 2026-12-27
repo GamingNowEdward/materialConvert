@@ -6,6 +6,7 @@ from ..logger import get_logger
 from .results import TransferOutcome
 
 _SOURCE = "DisplacementConverter"
+_DEFAULT_DISPLACEMENT_SLOT = "displacementShader"
 
 #: Generic output attributes tried after the configured one (Redshift
 #: ``RedshiftDisplacement`` exposes ``out``, native nodes ``outDisplacement``).
@@ -19,7 +20,10 @@ class DisplacementPlan:
     Splitting preparation from commit is what makes the shading-engine part of a
     conversion transactional: nothing in the scene changes until every prepared
     node exists with a usable output and a valid texture input.  ``entries`` holds
-    ``{"sg", "node", "output"}`` records for the commit pass.
+    ``{"sg", "node", "output"}`` records for the commit pass.  ``slots`` stores
+    the resolved destination slot per SG; ``source_slots`` / ``source_nodes``
+    remember the old displacement connection for cleanup, and ``applied_slots``
+    records which ``(sg, slot)`` pairs the commit touched for rollback.
     """
 
     ok: bool = True
@@ -27,6 +31,10 @@ class DisplacementPlan:
     issues: list = field(default_factory=list)
     critical: list = field(default_factory=list)
     skipped: int = 0
+    slots: dict = field(default_factory=dict)
+    source_slots: dict = field(default_factory=dict)
+    source_nodes: dict = field(default_factory=dict)
+    applied_slots: list = field(default_factory=list)
 
     def __bool__(self):
         return bool(self.ok)
@@ -40,7 +48,7 @@ class DisplacementConverter:
         self.log = logger or get_logger()
 
     def convert(self, source_mat, target_mat, source_config, target_config,
-                target_renderer, sgs=None):
+                target_renderer, sgs=None, source_renderer=None):
         """Convert displacement for every shading engine fed by *source_mat*.
 
         Convenience entry point for tests / single-SG callers.  It does **not**
@@ -57,10 +65,10 @@ class DisplacementConverter:
         Returns a :class:`core.conversion.results.TransferOutcome`: ``ok`` False when a node
         could not be created/connected or a source plug could not be read;
         ``issues`` carries non-critical degradation (e.g. a scale value that
-        could not be written).
+        could not be written, or a valid source displacement left unconverted).
         """
         plan = self.prepare(source_mat, target_mat, source_config, target_config,
-                            target_renderer, sgs)
+                            target_renderer, sgs, source_renderer=source_renderer)
         if not plan.ok:
             return TransferOutcome(
                 ok=False, issues=list(plan.issues), critical=list(plan.critical))
@@ -71,7 +79,7 @@ class DisplacementConverter:
         return outcome
 
     def prepare(self, source_mat, target_mat, source_config, target_config,
-                target_renderer, sgs=None):
+                target_renderer, sgs=None, source_renderer=None):
         """Create and validate displacement nodes without touching any SG."""
         plan = DisplacementPlan()
         sgs = list(sgs or [])
@@ -80,14 +88,26 @@ class DisplacementConverter:
                           source=_SOURCE, nodes=(source_mat,))
             return plan
 
+        effective_source_renderer = self._source_renderer(
+            source_renderer, source_config)
+        _src_surface_slot, src_disp_pref = self._renderer_slots(
+            effective_source_renderer)
+        _tgt_surface_slot, tgt_disp_pref = self._renderer_slots(
+            target_renderer)
+
         disp_type = target_config.displacement_node_type
         disp_in = target_config.displacement_texture
         if not disp_type or not disp_in:
+            self._report_unhandled_displacements(
+                plan, source_mat, sgs, source_config, src_disp_pref,
+                "target material has no displacement configuration")
             self.log.skip("Target material has no displacement configuration", source=_SOURCE)
             return plan
 
         is_real_type = disp_type not in ("", "displacementShader")
         if not is_real_type and source_config.displacement_node_type == "displacementShader":
+            self._report_native_slot_mismatch(
+                plan, source_mat, sgs, source_config, src_disp_pref, tgt_disp_pref)
             self.log.skip("Source and target both use native displacementShader; nothing to convert",
                           source=_SOURCE)
             return plan
@@ -97,9 +117,19 @@ class DisplacementConverter:
         converted = 0
         skipped = 0
         failed = 0
+        target_slots = {}
 
         for sg in sgs:
-            data, read_ok = self._collect(source_mat, sg, source_config)
+            source_slot = self._resolve_node_slot(
+                sg, src_disp_pref, _DEFAULT_DISPLACEMENT_SLOT)
+            target_slot = self._resolve_node_slot(
+                sg, tgt_disp_pref, _DEFAULT_DISPLACEMENT_SLOT)
+            target_slots[sg] = target_slot
+
+            data, read_ok = self._collect(
+                source_mat, sg, source_config,
+                source_disp_slot=source_slot,
+                fallback_disp_slot=_DEFAULT_DISPLACEMENT_SLOT)
             if not read_ok:
                 failed += 1
                 plan.ok = False
@@ -124,6 +154,43 @@ class DisplacementConverter:
                     source=_SOURCE, nodes=(source_mat, sg))
                 skipped += 1
                 continue
+
+            patterns = getattr(self.config, "incompatible_patterns", None)
+            native = patterns(target_renderer) if patterns else ()
+            if isinstance(native, (set, frozenset)) and native:
+                upstream = data["texture_plug"].split(".", 1)[0]
+                try:
+                    history = cmds.listHistory(upstream, pruneDagObjects=True) or []
+                    if any(cmds.nodeType(n) in native for n in [upstream] + history):
+                        message = f"{sg}: native displacement pattern cannot be transferred safely"
+                        self.log.warn(message, source=_SOURCE, nodes=(sg, upstream))
+                        plan.issues.append(message)
+                        skipped += 1
+                        continue
+                except Exception as exc:
+                    self.log.error(f"Failed to inspect {upstream}: {exc}", source=_SOURCE, nodes=(sg,))
+                    plan.ok = False
+                    plan.critical.append(f"{sg}: cannot verify displacement history")
+                    failed += 1
+                    continue
+            existing_plug, read_ok = self._read_slot_plug(sg, target_slot)
+            if not read_ok:
+                failed += 1
+                plan.ok = False
+                plan.critical.append(
+                    f"{sg}: failed to inspect existing connection on {sg}.{target_slot}; "
+                    f"refusing to overwrite an unknown network")
+                continue
+            source_node = data.get("source_node")
+            if existing_plug:
+                existing_node = self._plug_node(existing_plug)
+                if not isinstance(source_node, str) or existing_node != source_node:
+                    failed += 1
+                    plan.ok = False
+                    plan.critical.append(
+                        f"{sg}: refusing to overwrite {sg}.{target_slot}: "
+                        f"connected to unrelated node {existing_node}")
+                    continue
 
             key = (data.get("texture_plug"), data.get("scale"))
             entry = disp_by_source.get(key)
@@ -152,6 +219,11 @@ class DisplacementConverter:
                 disp_by_source[key] = entry
 
             plan.entries.append({"sg": sg, "node": entry["node"], "output": entry["output"]})
+            plan.slots[sg] = target_slot
+            if isinstance(data.get("source_slot"), str):
+                plan.source_slots[sg] = data["source_slot"]
+            if isinstance(source_node, str) and source_node:
+                plan.source_nodes[sg] = source_node
             converted += 1
 
         plan.skipped = skipped
@@ -166,22 +238,219 @@ class DisplacementConverter:
     def apply(self, plan):
         """Commit a prepared plan; returns a list of ``{"sg", "reason"}`` failures."""
         failures = []
+        if isinstance(getattr(plan, "applied_slots", None), list):
+            plan.applied_slots.clear()
+        plan_slots = getattr(plan, "slots", None)
+        if not isinstance(plan_slots, dict):
+            plan_slots = {}
+        source_slots = getattr(plan, "source_slots", None)
+        if not isinstance(source_slots, dict):
+            source_slots = {}
+        source_nodes = getattr(plan, "source_nodes", None)
+        if not isinstance(source_nodes, dict):
+            source_nodes = {}
         for entry in plan.entries:
             sg = entry["sg"]
             node = entry["node"]
             attr = entry["output"]
+            slot = plan_slots.get(sg, _DEFAULT_DISPLACEMENT_SLOT)
+            if not isinstance(slot, str) or not slot:
+                slot = _DEFAULT_DISPLACEMENT_SLOT
             try:
-                cmds.connectAttr(f"{node}.{attr}", f"{sg}.displacementShader", force=True)
+                cmds.connectAttr(f"{node}.{attr}", f"{sg}.{slot}", force=True)
+                if isinstance(getattr(plan, "applied_slots", None), list):
+                    plan.applied_slots.append((sg, slot))
                 self.log.info(
-                    f"Connected displacement {node}.{attr} -> {sg}.displacementShader",
+                    f"Connected displacement {node}.{attr} -> {sg}.{slot}",
                     source=_SOURCE,
                     nodes=(node, sg),
                 )
             except Exception as exc:
-                reason = f"failed to connect {node}.{attr} -> {sg}.displacementShader: {exc}"
+                reason = f"failed to connect {node}.{attr} -> {sg}.{slot}: {exc}"
                 self.log.error(reason, source=_SOURCE, nodes=(node, sg))
                 failures.append({"sg": sg, "reason": reason})
+                continue
+
+            source_slot = source_slots.get(sg)
+            source_node = source_nodes.get(sg)
+            if not (isinstance(source_slot, str) and source_slot
+                    and source_slot != slot
+                    and isinstance(source_node, str) and source_node):
+                continue
+            try:
+                conns = cmds.listConnections(
+                    f"{sg}.{source_slot}", source=True, destination=False,
+                    plugs=True) or []
+            except Exception as exc:
+                reason = (
+                    f"failed to query old displacement connection on "
+                    f"{sg}.{source_slot}: {exc}")
+                self.log.error(reason, source=_SOURCE, nodes=(source_node, sg))
+                failures.append({"sg": sg, "reason": reason})
+                continue
+            owned = [
+                plug for plug in conns if self._plug_node(plug) == source_node
+            ]
+            if not owned:
+                continue
+            try:
+                for plug in owned:
+                    cmds.disconnectAttr(plug, f"{sg}.{source_slot}")
+                    if isinstance(getattr(plan, "applied_slots", None), list):
+                        plan.applied_slots.append((sg, source_slot))
+                    self.log.info(
+                        f"Disconnected old displacement {plug} -> {sg}.{source_slot}",
+                        source=_SOURCE,
+                        nodes=(source_node, sg),
+                    )
+            except Exception as exc:
+                reason = (
+                    f"failed to disconnect old displacement on "
+                    f"{sg}.{source_slot}: {exc}")
+                self.log.error(reason, source=_SOURCE, nodes=(source_node, sg))
+                failures.append({"sg": sg, "reason": reason})
         return failures
+
+    def _renderer_slots(self, renderer):
+        """Return ``(surface_slot, displacement_slot)`` from the config."""
+        defaults = ("surfaceShader", _DEFAULT_DISPLACEMENT_SLOT)
+        getter = getattr(self.config, "get_renderer_slots", None)
+        if not callable(getter):
+            return defaults
+        try:
+            slots = getter(renderer)
+        except Exception as exc:
+            self.log.warn(
+                f"Failed to resolve shading engine slots for renderer {renderer!r}: {exc}; "
+                f"using standard slots",
+                source=_SOURCE,
+            )
+            return defaults
+        if (isinstance(slots, (tuple, list)) and len(slots) == 2
+                and all(isinstance(slot, str) and slot for slot in slots)):
+            return (slots[0], slots[1])
+        self.log.debug(
+            f"Renderer {renderer!r} returned invalid shading engine slots {slots!r}; "
+            f"using standard slots",
+            source=_SOURCE,
+        )
+        return defaults
+
+    @staticmethod
+    def _source_renderer(source_renderer, source_config):
+        if isinstance(source_renderer, str) and source_renderer:
+            return source_renderer
+        renderer = getattr(source_config, "renderer", None)
+        return renderer if isinstance(renderer, str) and renderer else None
+
+    def _slot_exists(self, node, slot):
+        if slot == _DEFAULT_DISPLACEMENT_SLOT:
+            return True
+        obj_exists = getattr(cmds, "objExists", None)
+        if not callable(obj_exists):
+            self.log.debug(
+                f"Cannot query existence of {node}.{slot}; falling back to standard slot",
+                source=_SOURCE, nodes=(node,),
+            )
+            return False
+        plug = f"{node}.{slot}"
+        try:
+            return bool(obj_exists(plug))
+        except Exception as exc:
+            self.log.warn(
+                f"Failed to query {plug}: {exc}; falling back to standard slot",
+                source=_SOURCE, nodes=(node,),
+            )
+            return False
+
+    def _resolve_node_slot(self, node, preferred, standard):
+        if not isinstance(preferred, str) or not preferred:
+            return standard
+        if preferred == standard or self._slot_exists(node, preferred):
+            return preferred
+        self.log.debug(
+            f"{node} has no {preferred} slot; falling back to {standard}",
+            source=_SOURCE, nodes=(node,),
+        )
+        return standard
+
+    def _plug_node(self, plug):
+        if not plug:
+            return ""
+        return self.utils.node_name_from_plug(plug)
+
+    def _read_slot_plug(self, sg, slot):
+        """``(upstream_plug_or_None, ok)`` for one SG slot."""
+        try:
+            conns = cmds.listConnections(
+                f"{sg}.{slot}", source=True, destination=False,
+                plugs=True) or []
+        except Exception as exc:
+            self.log.error(
+                f"Failed to query connection on {sg}.{slot}: {exc}",
+                source=_SOURCE, nodes=(sg,),
+            )
+            return None, False
+        return (conns[0] if conns else None), True
+
+    def _report_unhandled_displacements(self, plan, source_mat, sgs,
+                                        source_config, source_pref_slot,
+                                        reason):
+        """Report valid source displacements the target cannot convert."""
+        for sg in sgs:
+            source_slot = self._resolve_node_slot(
+                sg, source_pref_slot, _DEFAULT_DISPLACEMENT_SLOT)
+            data, read_ok = self._collect(
+                source_mat, sg, source_config,
+                source_disp_slot=source_slot,
+                fallback_disp_slot=_DEFAULT_DISPLACEMENT_SLOT)
+            if not read_ok:
+                plan.ok = False
+                plan.critical.append(
+                    f"{sg}: failed to read source displacement data; "
+                    f"refusing to ignore an unknown displacement setup")
+                continue
+            if not data:
+                continue
+            if data.get("texture_plug"):
+                plan.skipped += 1
+                message = (
+                    f"{sg}: valid source displacement was not converted: {reason}")
+                plan.issues.append(message)
+                self.log.warn(message, source=_SOURCE, nodes=(source_mat, sg))
+
+    def _report_native_slot_mismatch(self, plan, source_mat, sgs,
+                                     source_config, source_pref_slot,
+                                     target_pref_slot):
+        """Report native displacement left on the wrong slot across renderers."""
+        for sg in sgs:
+            source_slot = self._resolve_node_slot(
+                sg, source_pref_slot, _DEFAULT_DISPLACEMENT_SLOT)
+            target_slot = self._resolve_node_slot(
+                sg, target_pref_slot, _DEFAULT_DISPLACEMENT_SLOT)
+            if source_slot == target_slot:
+                continue
+            data, read_ok = self._collect(
+                source_mat, sg, source_config,
+                source_disp_slot=source_slot,
+                fallback_disp_slot=_DEFAULT_DISPLACEMENT_SLOT)
+            if not read_ok:
+                plan.ok = False
+                plan.critical.append(
+                    f"{sg}: failed to read source displacement data; "
+                    f"refusing to ignore an unknown displacement setup")
+                continue
+            if not data or not data.get("texture_plug"):
+                continue
+            wired_slot = data.get("source_slot")
+            if wired_slot == target_slot:
+                continue
+            plan.skipped += 1
+            message = (
+                f"{sg}: valid native displacement remains on {wired_slot or 'the source material'}; "
+                f"target displacement slot is {sg}.{target_slot}")
+            plan.issues.append(message)
+            self.log.warn(message, source=_SOURCE, nodes=(source_mat, sg))
 
     def _create_node(self, disp_type, disp_in, disp_scale, base_name, src_disp_data, source_mat):
         """Create one displacement node.
@@ -250,17 +519,25 @@ class DisplacementConverter:
                       source=_SOURCE, nodes=(disp_node,))
         return None
 
-    def _collect(self, source_mat, sg, source_config):
+    def _collect(self, source_mat, sg, source_config,
+                 source_disp_slot=_DEFAULT_DISPLACEMENT_SLOT,
+                 fallback_disp_slot=_DEFAULT_DISPLACEMENT_SLOT):
         """Source displacement for one SG as ``(data | None, ok)``.
 
         ``ok`` False means a read failed: that is reported as a critical failure
         instead of being collapsed into "no displacement here".
         """
-        src_disp_node, read_ok = self._read_sg_displacement(sg)
+        src_disp_node, used_slot, read_ok = self._find_sg_displacement(
+            sg, source_disp_slot, fallback_disp_slot)
         if not read_ok:
             return None, False
         if src_disp_node:
-            return self._parse_disp_node(src_disp_node, source_config)
+            data, parse_ok = self._parse_disp_node(src_disp_node, source_config)
+            if not parse_ok or data is None:
+                return None, False
+            data["source_node"] = src_disp_node
+            data["source_slot"] = used_slot
+            return data, True
 
         disp_texture = source_config.displacement_texture
         disp_scale = source_config.displacement_scale
@@ -289,7 +566,8 @@ class DisplacementConverter:
             return None, True
 
         try:
-            conns = cmds.listConnections(plug, plugs=True, source=True) or []
+            conns = cmds.listConnections(
+                plug, plugs=True, source=True, destination=False) or []
             if conns:
                 texture_plug = conns[0]
                 self.log.debug(f"Source displacement texture plug: {texture_plug}", source=_SOURCE, nodes=(self.utils.node_name_from_plug(texture_plug), source_mat))
@@ -321,12 +599,30 @@ class DisplacementConverter:
             "scale": scale_val,
             "src_node": None,
             "issues": issues,
+            "source_node": None,
+            "source_slot": None,
         }, True
 
     def _parse_disp_node(self, disp_node, source_config):
         texture_plug = None
         scale_val = 1.0
         issues = []
+        for attr in getattr(source_config, "displacement_vector_inputs", ()):
+            vector = f"{disp_node}.{attr}"
+            try:
+                if not cmds.objExists(vector):
+                    continue
+                driven = cmds.listConnections(vector, source=True, destination=False)
+                value = None if driven else cmds.getAttr(vector)
+                if not driven and isinstance(value, list) and value:
+                    value = value[0]
+                if driven or not isinstance(value, (list, tuple)) or any(value):
+                    message = f"{vector}: vector displacement omitted; only scalar displacement is supported"
+                    self.log.warn(message, source=_SOURCE, nodes=(disp_node,))
+                    issues.append(message)
+            except Exception as exc:
+                self.log.error(f"Failed to inspect {vector}: {exc}", source=_SOURCE, nodes=(disp_node,))
+                return None, False
 
         if source_config.displacement_texture:
             plug = f"{disp_node}.{source_config.displacement_texture}"
@@ -338,7 +634,8 @@ class DisplacementConverter:
 
             if plug_exists:
                 try:
-                    conns = cmds.listConnections(plug, plugs=True, source=True) or []
+                    conns = cmds.listConnections(
+                        plug, plugs=True, source=True, destination=False) or []
                     if conns:
                         texture_plug = conns[0]
                         self.log.debug(f"Displacement node {disp_node} texture plug: {texture_plug}", source=_SOURCE, nodes=(disp_node, self.utils.node_name_from_plug(texture_plug)))
@@ -372,17 +669,42 @@ class DisplacementConverter:
             "issues": issues,
         }, True
 
-    def _read_sg_displacement(self, sg):
+    def _find_sg_displacement(self, sg, slot=_DEFAULT_DISPLACEMENT_SLOT,
+                              fallback_slot=None):
+        """``(node | None, used_slot, ok)`` for the SG's displacement input.
+
+        The renderer-specific slot is tried first; when it has no connection
+        the standard slot is checked as a compatibility fallback.  Queries are
+        incoming-only (``destination=False``) so a downstream connection can
+        never be mistaken for the source displacement node.
+        """
+        candidates = [slot]
+        if (isinstance(fallback_slot, str) and fallback_slot
+                and fallback_slot not in candidates):
+            candidates.append(fallback_slot)
+        for candidate in candidates:
+            try:
+                conns = cmds.listConnections(
+                    f"{sg}.{candidate}", source=True,
+                    destination=False) or []
+            except Exception as exc:
+                self.log.error(
+                    f"Failed to query displacement input on {sg}.{candidate}: {exc}",
+                    source=_SOURCE, nodes=(sg,))
+                return None, candidate, False
+            if conns:
+                self.log.debug(
+                    f"Displacement node for {sg}.{candidate}: {conns[0]}",
+                    source=_SOURCE, nodes=(sg, conns[0]))
+                return conns[0], candidate, True
+            self.log.debug(
+                f"No displacement connected to {sg}.{candidate}",
+                source=_SOURCE, nodes=(sg,))
+        return None, candidates[0], True
+
+    def _read_sg_displacement(self, sg, slot=_DEFAULT_DISPLACEMENT_SLOT,
+                              fallback_slot=None):
         """``(node | None, ok)`` for the SG's displacement input."""
-        try:
-            conns = cmds.listConnections(f"{sg}.displacementShader",
-                                         source=True, destination=False) or []
-        except Exception as exc:
-            self.log.error(f"Failed to query displacement input on {sg}: {exc}",
-                           source=_SOURCE, nodes=(sg,))
-            return None, False
-        if conns:
-            self.log.debug(f"Displacement node for {sg}: {conns[0]}", source=_SOURCE, nodes=(sg, conns[0]))
-            return conns[0], True
-        self.log.debug(f"No displacementShader connected to {sg}", source=_SOURCE, nodes=(sg,))
-        return None, True
+        node, _used_slot, ok = self._find_sg_displacement(
+            sg, slot, fallback_slot)
+        return node, ok

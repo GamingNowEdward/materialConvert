@@ -60,6 +60,8 @@ class CrossConversionMatrix(support.MayaTestCase):
 
         checked = 0
         for common_attr, (src_value, _src_type) in source_values.items():
+            if common_attr == "baseColorWeight" and tgt.metallic_model:
+                src_value *= 1 - source_values.get("metallic", (0,))[0]
             tgt_attr = tgt.get_maya_attr(common_attr)
             if not tgt_attr:
                 continue

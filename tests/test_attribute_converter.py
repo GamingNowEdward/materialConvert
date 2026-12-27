@@ -213,7 +213,10 @@ def test_coat_weight_depends_on_config_not_renderer_or_empty_plug(
     if source_mode == "split":
         data["amount"] = {"value": 0.5}
     report = conv.transfer_all("dest", src, dst, dst.renderer, data, {})
-    assert report.ok and not report.issues
+    assert report.ok
+    omitted = {"weight_only": "coatColor", "unmapped": "coatWeight"}.get(target_mode)
+    assert report.issues == (
+        [f"{omitted}: no target mapping; source value omitted"] if omitted else [])
     assert writes.get("dest.varnish") == expected_color
     assert writes.get("dest.amount") == expected_weight
 

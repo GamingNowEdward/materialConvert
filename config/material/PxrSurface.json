@@ -1,0 +1,37 @@
+{
+  "material": {
+    "node_type": "PxrSurface",
+    "plugin": "RenderMan_for_Maya",
+    "renderer": "renderman",
+    "short_name": "pxrSurf",
+    "uiPanel_display_name": "RenderMan PxrSurface",
+    "output": "outColor",
+    "metallic_model": {
+      "mode_attr": "specularFresnelMode", "mode_value": 0,
+      "model_attr": "specularModelType", "model_value": 1,
+      "energy_attr": "specularEnergyCompensation", "energy_value": 1,
+      "face": "specularFaceColor", "edge": "specularEdgeColor",
+      "exponent": "specularFresnelShape",
+      "f0": 0.04, "dielectric_power": 4.2, "metal_power": 3.15,
+      "mixed_power": 4.5, "split": 0.8
+    },
+    "limitations": [
+      {"channel": "subsurface", "attributes": ["subsurfaceRadius", "subsurfaceScale"], "active_when": "subsurfaceWeight", "message": "Review mean free path and scene units."},
+      {"channel": "fuzz", "attributes": ["fuzzRoughness"], "active_when": "fuzzWeight", "message": "Cone angle and roughness are not interchangeable."}
+    ]
+  },
+  "base": {"baseColor": "diffuseColor", "baseColorWeight": "diffuseGain", "roughness": "diffuseRoughness"},
+  "specular": {"specularRoughness": "specularRoughness", "specularAnisotropy": "specularAnisotropy", "ior": "specularIor"},
+  "transmission": {"transmissionWeight": "refractionGain", "transmissionColor": "refractionColor"},
+  "geometry": {"normal_bump": "bumpNormal", "opacity": "presence", "thinWalled": "thinGlass"},
+  "subsurface": {"subsurfaceWeight": "subsurfaceGain", "subsurfaceColor": "subsurfaceColor"},
+  "coat": {"coatRoughness": "clearcoatRoughness"},
+  "fuzz": {"fuzzWeight": "fuzzGain", "fuzzColor": "fuzzColor"},
+  "emission": {"emissionWeight": "glowGain", "emissionColor": "glowColor"},
+  "displacement": {
+    "node_type": "PxrDisplace", "displacementTexture": "dispScalar",
+    "vector_inputs": ["dispVector", "modelDispVector"],
+    "displacementScale": "dispAmount", "file_source": "outAlpha",
+    "lyr_src": "outAlpha", "output": "outColor"
+  }
+}

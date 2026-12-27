@@ -12,6 +12,8 @@ import math
 from dataclasses import dataclass, replace
 from enum import Enum
 
+from .cc_algorithms import POWER_CONTRAST_ENCODINGS
+
 PARAM_GAIN = "gain"
 PARAM_OFFSET = "offset"
 PARAM_GAMMA = "gamma"
@@ -36,6 +38,7 @@ ALGORITHM_PARAMETERS = frozenset({
     PARAM_HUE,
 })
 UNKNOWN_ALGORITHM = "unknown"
+_POWER_CURVE_ENCODINGS = POWER_CONTRAST_ENCODINGS
 
 #: Comparison tolerance for values that round-trip through Maya float32
 #: attributes.  ``math.isclose`` applies it relative to the larger magnitude
@@ -290,10 +293,18 @@ def is_neutral(value, spec):
 
 def classify_mapping_precision(mapping):
     """Classify one declared mapping for the first-version write policy."""
-    if getattr(mapping, "algorithm", None) == "power":
+    algorithm = getattr(mapping, "algorithm", None)
+    encoding = getattr(mapping, "encoding", None)
+    if algorithm == "power":
+        # The legacy generic power mapping stays approximate/detection-only.
+        # Dedicated normalized power-curve encodings are writable when the
+        # mapping itself is marked writable.
+        if (encoding in _POWER_CURVE_ENCODINGS
+                and getattr(mapping, "writable", True)):
+            return PrecisionClass.EXACT
         return PrecisionClass.APPROXIMATE
     if (not getattr(mapping, "writable", True)
-            or getattr(mapping, "algorithm", None) == UNKNOWN_ALGORITHM):
+            or algorithm == UNKNOWN_ALGORITHM):
         return PrecisionClass.UNSUPPORTED
     return PrecisionClass.EXACT
 

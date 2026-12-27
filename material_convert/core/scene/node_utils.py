@@ -142,7 +142,7 @@ def collect_attribute_info(material, attr_names, logger=None):
             continue
 
         try:
-            connections = cmds.listConnections(plug, plugs=True, source=True) or []
+            connections = cmds.listConnections(plug, plugs=True, source=True, destination=False) or []
         except Exception as exc:
             log.warn(f"Failed to list connections for {plug}: {exc}", source=_SOURCE, nodes=(node_name_from_plug(plug),))
             connections = []

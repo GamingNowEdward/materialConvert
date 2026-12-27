@@ -78,7 +78,7 @@ class CCConversionLive(support.MayaTestCase):
                     tgt_cc = upstream.split(".")[0]
                     self.assertEqual(cmds.nodeType(tgt_cc), tgt_cc_cfg.node_type)
                     self.assertNotEqual(tgt_cc, cc)
-                    expected = "%s.%s" % (tgt_cc, src_cfg.output)
+                    expected = "%s.%s" % (tgt_cc, tgt_cc_cfg.output)
                     self.assertEqual(upstream, expected)
                     # all signal destinations, including the source material,
                     # follow the new CC
@@ -107,8 +107,10 @@ class CCConversionLive(support.MayaTestCase):
                 tex = cmds.shadingNode("file", asTexture=True, name="ccReuse_tex")
                 cc = cmds.shadingNode(cc_cfg.node_type, asUtility=True, name="ccReuse_cc")
                 cmds.connectAttr(tex + ".outColor", "%s.%s" % (cc, cc_cfg.input), force=True)
-                for common in ("baseColor", "specularColor"):
+                channels = ("baseColor", "subsurfaceColor")
+                for common in channels:
                     attr = src.get_maya_attr(common)
+                    self.assertTrue(attr, "%s has no %s mapping" % (src.node_type, common))
                     cmds.connectAttr("%s.%s" % (cc, cc_cfg.output), "%s.%s" % (mat, attr), force=True)
 
                 from material_convert.core.conversion.converter import MaterialConverter
@@ -120,8 +122,10 @@ class CCConversionLive(support.MayaTestCase):
                 created = cmds.ls(type=tgt_cc_type) or []
                 self.assertEqual(len(created), 1,
                                  "shared source CC should convert once, got %r" % created)
-                for common in ("baseColor", "specularColor"):
-                    up = support.upstream_plug("%s.%s" % (target, tgt.get_maya_attr(common)))
+                for common in channels:
+                    tgt_channel = tgt.get_maya_attr(common)
+                    self.assertTrue(tgt_channel, "%s has no %s mapping" % (tgt.node_type, common))
+                    up = support.upstream_plug("%s.%s" % (target, tgt_channel))
                     self.assertEqual(up.split(".")[0], created[0])
                     src_up = support.upstream_plug(
                         "%s.%s" % (mat, src.get_maya_attr(common)))
@@ -297,7 +301,7 @@ class CCConversionLive(support.MayaTestCase):
                 }
                 upstream0, color0, blend0 = before["inputs"][0]
                 expected["inputs"][0] = (
-                    "%s.%s" % (tgt_cc, cc_cfg.output), color0, blend0)
+                    "%s.%s" % (tgt_cc, tgt_cc_cfg.output), color0, blend0)
                 self.assertEqual(self._layer_snapshot(lyr), expected)
 
                 # 2. no intermediate copy is created; old CC kept disconnected
@@ -331,7 +335,12 @@ class CCConversionLive(support.MayaTestCase):
                 cmds.connectAttr(tex + ".outColor", "%s.%s" % (cc, cc_cfg.input), force=True)
                 cmds.connectAttr("%s.%s" % (cc, cc_cfg.output), lyr + ".inputs[0].color", force=True)
                 direct_attr = src.get_maya_attr("baseColor")
-                indirect_attr = src.get_maya_attr("specularColor")
+                indirect_attr = src.get_maya_attr("subsurfaceColor")
+                target_direct_attr = tgt.get_maya_attr("baseColor")
+                target_indirect_attr = tgt.get_maya_attr("subsurfaceColor")
+                self.assertTrue(direct_attr and indirect_attr, src.node_type)
+                self.assertTrue(target_direct_attr and target_indirect_attr,
+                                tgt.node_type)
                 cmds.connectAttr("%s.%s" % (cc, cc_cfg.output),
                                  "%s.%s" % (mat, direct_attr), force=True)
                 cmds.connectAttr("%s.outColor" % lyr,
@@ -358,13 +367,11 @@ class CCConversionLive(support.MayaTestCase):
                     "%s.outColor" % lyr)
                 self.assertEqual(
                     support.upstream_plug(
-                        "%s.%s" % (result.new_material,
-                                   tgt.get_maya_attr("baseColor"))),
+                        "%s.%s" % (result.new_material, target_direct_attr)),
                     tgt_out)
                 self.assertEqual(
                     support.upstream_plug(
-                        "%s.%s" % (result.new_material,
-                                   tgt.get_maya_attr("specularColor"))),
+                        "%s.%s" % (result.new_material, target_indirect_attr)),
                     "%s.outColor" % lyr)
                 expected = {
                     "inputs": dict(before["inputs"]),
@@ -611,8 +618,10 @@ class CCConversionLive(support.MayaTestCase):
                 sg = cmds.sets(renderable=True, noSurfaceShader=True,
                                empty=True, name="ccRb_sg")
                 src_out = "%s.%s" % (mat, src.material_output)
-                cmds.connectAttr(src_out, sg + ".surfaceShader", force=True)
-                cmds.setAttr(sg + ".surfaceShader", lock=True)
+                src_slot = self.loader.get_renderer_slots(src.renderer)[0]
+                tgt_slot = self.loader.get_renderer_slots(tgt.renderer)[0]
+                cmds.connectAttr(src_out, "%s.%s" % (sg, src_slot), force=True)
+                cmds.setAttr("%s.%s" % (sg, tgt_slot), lock=True)
                 old_out = "%s.%s" % (cc, src_cc_cfg.output)
                 old_input = "%s.%s" % (cc, src_cc_cfg.input)
                 old_up_input = "%s.%s" % (cc0, src_cc_cfg.input)
@@ -637,7 +646,10 @@ class CCConversionLive(support.MayaTestCase):
                 self.assertTrue(cmds.objExists(cc0))
                 self.assertTrue(cmds.objExists(cc))
                 self.assertEqual(
-                    support.upstream_plug(sg + ".surfaceShader"), src_out)
+                    support.upstream_plug("%s.%s" % (sg, src_slot)), src_out)
+                if src_slot != tgt_slot:
+                    self.assertIsNone(
+                        support.upstream_plug("%s.%s" % (sg, tgt_slot)))
                 checked += 1
         self.assertGreater(checked, 0)
 
@@ -687,8 +699,9 @@ class CCConversionLive(support.MayaTestCase):
                          force=True)
         sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True,
                        name=prefix + "_sg")
+        src_slot = self.loader.get_renderer_slots(src_mat_cfg.renderer)[0]
         cmds.connectAttr("%s.%s" % (mat, src_mat_cfg.material_output),
-                         sg + ".surfaceShader", force=True)
+                         "%s.%s" % (sg, src_slot), force=True)
         return mat, cc, sg, src_cc_cfg, src_mat_cfg
 
     def _constant_source_scene(self, src_mat_cfg, prefix, rgb):
@@ -704,8 +717,9 @@ class CCConversionLive(support.MayaTestCase):
                          force=True)
         sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True,
                        name=prefix + "_sg")
+        src_slot = self.loader.get_renderer_slots(src_mat_cfg.renderer)[0]
         cmds.connectAttr("%s.%s" % (mat, src_mat_cfg.material_output),
-                         sg + ".surfaceShader", force=True)
+                         "%s.%s" % (sg, src_slot), force=True)
         return mat, cc, sg, src_cc_cfg, src_mat_cfg
 
     def test_disconnected_cc_input_constant_rgb_is_copied(self):

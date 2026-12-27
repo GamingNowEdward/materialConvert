@@ -36,6 +36,29 @@
       "default_scale": 1.0
     }
   },
+  "renderman": {
+    "bump": {
+      "is_material_attribute": false,
+      "node_type": "PxrBump",
+      "input": "inputBump",
+      "output": "resultN",
+      "scale": "scale",
+      "file_source": "outAlpha",
+      "default_scale": 0.1
+    },
+    "normal": {
+      "is_material_attribute": false,
+      "node_type": "PxrNormalMap",
+      "is_normal": "orientation",
+      "is_normal_value": 0,
+      "normal_space": {"tangent": 0},
+      "input": "inputRGB",
+      "output": "resultN",
+      "scale": "bumpScale",
+      "file_source": "outColor",
+      "default_scale": 1.0
+    }
+  },
   "arnold": {
     "bump": {
       "is_material_attribute": false,

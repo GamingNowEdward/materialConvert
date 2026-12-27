@@ -4,6 +4,7 @@ import maya.cmds as cmds
 
 from .context import BuilderContext
 from ..logger import get_logger
+from ..scene.texture_stats import texture_stats_scope
 from .material_builder import MaterialBuilder
 from .results import BuildResult, summarize_build_results
 
@@ -80,6 +81,7 @@ class BatchBuilder:
         self.log.info(f"Built {name} -> {new_mat}", source=_SOURCE, nodes=(new_mat,))
         return BuildResult(material=name, new_material=new_mat, built=True, issues=issues)
 
+    @texture_stats_scope
     def build_all(self, materials, node_type, use_full_chain=True, use_qss=True,
                   on_progress=None):
         """Batch build with an optional per-material progress callback.

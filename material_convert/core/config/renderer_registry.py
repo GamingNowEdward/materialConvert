@@ -13,7 +13,8 @@ from dataclasses import dataclass
 RENDERER_REGISTRY_FILENAME = "renderers.json"
 
 #: Fields allowed on one renderer entry.
-RENDERER_FIELDS = frozenset({"short_name", "alpha_is_luminance", "native"})
+RENDERER_FIELDS = frozenset({"short_name", "alpha_is_luminance", "native",
+                             "surface_slot", "displacement_slot", "native_patterns"})
 
 #: Identifiers reserved by existing section formats (``bumpNormal.json`` and
 #: ``colorCorrection/common.json`` both use ``common``).
@@ -26,6 +27,9 @@ class RendererDefinition:
     short_name: str
     alpha_is_luminance: bool
     native: bool
+    surface_slot: str = "surfaceShader"
+    displacement_slot: str = "displacementShader"
+    native_patterns: tuple = ()
 
 
 class _RegistryObject(dict):
@@ -129,11 +133,27 @@ def load_renderer_registry(config_dir):
             errors.append((f"{path_prefix}.native", "native must be a boolean"))
             native = False
 
+        surface = data.get("surface_slot", "surfaceShader")
+        displacement = data.get("displacement_slot", "displacementShader")
+        for field, value in (("surface_slot", surface), ("displacement_slot", displacement)):
+            if not isinstance(value, str) or not value.isidentifier():
+                errors.append((f"{path_prefix}.{field}", "expected a simple attribute name"))
+        if surface == displacement or surface == "displacementShader" or displacement == "surfaceShader":
+            errors.append((path_prefix, "incompatible shading engine slots"))
+        patterns = data.get("native_patterns", [])
+        if (not isinstance(patterns, list)
+                or any(not isinstance(p, str) or not p.isidentifier() for p in patterns)
+                or len(set(patterns)) != len(patterns)):
+            errors.append((f"{path_prefix}.native_patterns", "expected unique node type names"))
+            patterns = []
         definitions[renderer] = RendererDefinition(
             renderer=renderer,
             short_name=short_name,
             alpha_is_luminance=alpha,
             native=native,
+            surface_slot=surface,
+            displacement_slot=displacement,
+            native_patterns=tuple(patterns),
         )
 
     if errors:

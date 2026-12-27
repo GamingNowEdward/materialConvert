@@ -22,11 +22,19 @@ CC_ENCODING_TYPES = MappingProxyType({
     "plus_one_float": CCEncodingType("float", "float"),
     "scale2_float": CCEncodingType("float", "float"),
     "hue_degrees": CCEncodingType("float", "float"),
+    "uniform_rgb": CCEncodingType("rgb", "rgb"),
+    "uniform_rgb_float": CCEncodingType("rgb", "float"),
+    "power_contrast_rgb": CCEncodingType("rgb", "float"),
+    "power_contrast_float": CCEncodingType("float", "float"),
+    "hsv_hue_turns": CCEncodingType("rgb", "float"),
+    "hsv_saturation": CCEncodingType("rgb", "float"),
 })
 
 CC_DERIVED_ENCODING_TYPES = MappingProxyType({
     "constant": "float",
     "power": "float",
+    "shift_rgb": "rgb",
+    "parameter_copy": "float",
 })
 
 

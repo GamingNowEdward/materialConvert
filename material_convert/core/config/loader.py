@@ -191,6 +191,8 @@ class ColorCorrectionConfig:
     target_modes: tuple
     modes: tuple
     parameters: object = None
+    output_roles: object = None
+    input_mask: str = ""
 
     def get_mode(self, mode_id):
         for mode in self.modes:
@@ -224,6 +226,7 @@ class MaterialConfig:
         self.material_output = mat_data.get("output", "outColor") or "outColor"
         self.fold_weight = tuple(mat_data.get("fold_weight", ()))
         self.limitations = tuple(mat_data.get("limitations", ()))
+        self.metallic_model = dict(mat_data.get("metallic_model", {}))
 
         self.attr_map = {}
         self.prerequisites = {}
@@ -277,6 +280,7 @@ class MaterialConfig:
     def _build_displacement_info(self, data):
         disp_data = data.get("displacement", {})
         self.displacement_node_type = disp_data.get("node_type", "")
+        self.displacement_vector_inputs = tuple(disp_data.get("vector_inputs", ()))
         self.displacement_scale = disp_data.get("displacementScale", "")
         self.displacement_texture = disp_data.get("displacementTexture", "")
         self.displacement_file_source = disp_data.get("file_source", "outAlpha")
@@ -572,6 +576,8 @@ class ConfigLoader:
             default_target=raw["default_target"],
             input=raw["input"],
             output=raw["output"],
+            output_roles=MappingProxyType(dict(raw.get("output_roles", {}))),
+            input_mask=raw.get("input_mask", ""),
             target_modes=tuple(raw["target_modes"]),
             modes=tuple(modes),
             parameters=parameters,
@@ -695,6 +701,16 @@ class ConfigLoader:
     def alpha_luminance_enabled(self, renderer):
         definition = self._renderers.get(renderer)
         return definition.alpha_is_luminance if definition is not None else True
+
+    def get_renderer_slots(self, renderer):
+        definition = self._renderers.get(renderer)
+        if definition is None:
+            return "surfaceShader", "displacementShader"
+        return definition.surface_slot, definition.displacement_slot
+
+    def incompatible_patterns(self, target_renderer):
+        return frozenset(pattern for key, entry in self._renderers.items()
+                         if key != target_renderer for pattern in entry.native_patterns)
 
     def get_all_cc_types(self):
         return set(self.cc_by_node_type)

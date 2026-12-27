@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from . import cc_algorithms
 from .cc_parameters import (
     ALGORITHM_PARAMETERS,
     CCDecodeError,
@@ -22,6 +23,7 @@ from .cc_parameters import (
     PARAM_CONTRAST_PIVOT,
     PARAM_GAMMA,
     PARAM_GAIN,
+    PARAM_OFFSET,
     ParameterObservation,
     PrecisionClass,
     RANGE_TOLERANCE,
@@ -147,6 +149,16 @@ def encoded_in_range(raw, mapping):
     return True
 
 
+def _require_positive_pivot(value, mapping, error_cls):
+    if mapping.parameter == PARAM_CONTRAST_PIVOT and value <= 0.0:
+        raise error_cls(
+            f"{mapping.attribute}: contrast pivot must be positive, got {value!r}",
+            "out_of_scope",
+            attempted=value,
+        )
+    return value
+
+
 def decode_value(raw, mapping, spec=None):
     """Decode a raw Maya attribute value into the common contract."""
     encoding = mapping.encoding
@@ -181,6 +193,60 @@ def decode_value(raw, mapping, spec=None):
             scalar = raw_scalar(raw, mapping.attribute)
             period, center = _period_center(mapping)
             result = (scalar - center) * 360.0 / period
+        elif encoding == "uniform_rgb":
+            rgb = raw_rgb(raw, mapping.attribute)
+            first = rgb[0]
+            tolerance = max(abs(first), 1.0) * FLOAT32_TOLERANCE
+            if any(abs(component - first) > tolerance for component in rgb[1:]):
+                raise CCValueError(
+                    f"{mapping.attribute}: {encoding} requires equal RGB "
+                    f"components, got {rgb!r}",
+                    "rgb_not_uniform",
+                )
+            result = (first, first, first)
+        elif encoding == "uniform_rgb_float":
+            rgb = raw_rgb(raw, mapping.attribute)
+            first = rgb[0]
+            tolerance = max(abs(first), 1.0) * FLOAT32_TOLERANCE
+            if any(abs(component - first) > tolerance for component in rgb[1:]):
+                raise CCValueError(
+                    f"{mapping.attribute}: {encoding} requires equal RGB "
+                    f"components, got {rgb!r}",
+                    "rgb_not_uniform",
+                )
+            result = _require_positive_pivot(first, mapping, CCValueError)
+        elif encoding == "power_contrast_rgb":
+            rgb = raw_rgb(raw, mapping.attribute)
+            first = rgb[0]
+            tolerance = max(abs(first), 1.0) * FLOAT32_TOLERANCE
+            if any(abs(component - first) > tolerance for component in rgb[1:]):
+                raise CCValueError(
+                    f"{mapping.attribute}: {encoding} requires equal RGB "
+                    f"components, got {rgb!r}",
+                    "rgb_not_uniform",
+                )
+            try:
+                result = cc_algorithms.power_contrast_to_scale(first)
+            except cc_algorithms.ContrastCurveError as exc:
+                raise CCValueError(
+                    f"{mapping.attribute}: {exc}", "out_of_scope"
+                ) from exc
+        elif encoding == "power_contrast_float":
+            result = raw_scalar(raw, mapping.attribute)
+        elif encoding == "hsv_hue_turns":
+            vector = cc_algorithms.hsv_vector_components(
+                raw_rgb(raw, mapping.attribute), CCDecodeError,
+                mapping.attribute)
+            cc_algorithms.require_hsv_value_neutral(
+                vector, CCValueError, mapping.attribute, FLOAT32_TOLERANCE)
+            result = vector[0] * 360.0
+        elif encoding == "hsv_saturation":
+            vector = cc_algorithms.hsv_vector_components(
+                raw_rgb(raw, mapping.attribute), CCDecodeError,
+                mapping.attribute)
+            cc_algorithms.require_hsv_value_neutral(
+                vector, CCValueError, mapping.attribute, FLOAT32_TOLERANCE)
+            result = vector[1]
         else:
             raise CCConfigurationError(
                 f"unsupported CC encoding '{encoding}' for "
@@ -297,6 +363,39 @@ def encode_value(value, mapping, spec=None):
             period, center = _period_center(mapping)
             raw_value = wrap_hue_into_range(
                 center + degrees * period / 360.0, mapping)
+        elif encoding == "uniform_rgb":
+            rgb = normalized if isinstance(normalized, (tuple, list)) \
+                else (float(normalized),) * 3
+            scalar = _uniform_rgb(rgb, mapping, encoding)
+            raw_value = (scalar, scalar, scalar)
+        elif encoding == "uniform_rgb_float":
+            scalar = float(normalized)
+            _require_positive_pivot(scalar, mapping, CCEncodeError)
+            raw_value = (scalar, scalar, scalar)
+        elif encoding == "power_contrast_rgb":
+            scalar = float(normalized)
+            try:
+                raw_scalar_value = cc_algorithms.scale_to_power_contrast(scalar)
+            except cc_algorithms.ContrastCurveError as exc:
+                raise CCEncodeError(
+                    f"{mapping.attribute}: {exc}", "out_of_scope",
+                    attempted=scalar,
+                ) from exc
+            raw_value = (raw_scalar_value,) * 3
+        elif encoding == "power_contrast_float":
+            scalar = float(normalized)
+            if scalar <= 0.0:
+                raise CCEncodeError(
+                    f"{mapping.attribute}: contrast must be positive, got {scalar!r}",
+                    "out_of_scope", attempted=scalar,
+                )
+            raw_value = scalar
+        elif encoding == "hsv_hue_turns":
+            degrees = float(normalized)
+            raw_value = (degrees / 360.0, 1.0, 1.0)
+        elif encoding == "hsv_saturation":
+            scalar = float(normalized)
+            raw_value = (0.0, scalar, 1.0)
         else:
             raise CCConfigurationError(
                 f"unsupported CC encoding '{encoding}' for "
@@ -357,8 +456,6 @@ def _source_mappings(mode):
     for mapping in mode.params:
         if getattr(mapping, "target_only", False):
             continue
-        if getattr(mapping, "derived", ()):
-            continue
         yield mapping
 
 
@@ -368,6 +465,10 @@ def source_parameter_attributes(mode):
     for mapping in _source_mappings(mode):
         if mapping.attribute not in attributes:
             attributes.append(mapping.attribute)
+        for derived in getattr(mapping, "derived", ()) or ():
+            attribute = getattr(derived, "attribute", "")
+            if attribute and attribute not in attributes:
+                attributes.append(attribute)
     return tuple(attributes)
 
 
@@ -637,6 +738,68 @@ def _default_combine(parameter):
     return "single"
 
 
+def _linked_derived_error(raw_observations_get, derived):
+    observation = raw_observations_get(derived)
+    state = state_value(observation.state)
+    if state != "ok":
+        if observation.reason_code:
+            reason = observation.reason_code
+        elif state == "missing":
+            reason = "missing_attribute"
+        elif state == "driven":
+            reason = "driven"
+        else:
+            reason = "read_failed"
+        detail = (f"linked attribute {derived.attribute}: "
+                  + (observation.detail or reason))
+        return reason, detail, observation.raw
+    return None
+
+
+def _check_linked_derived_sources(raw_observations_get, mapping,
+                                  common_value):
+    errors = []
+    for derived in getattr(mapping, "derived", ()) or ():
+        encoding = getattr(derived, "encoding", None)
+        if encoding not in cc_algorithms.LINKED_DERIVED_ENCODINGS:
+            continue
+        if encoding == "parameter_copy":
+            continue
+        observation = raw_observations_get(derived)
+        failure = _linked_derived_error(raw_observations_get, derived)
+        if failure is not None:
+            reason, detail, raw = failure
+            errors.append((reason, detail, raw, derived.attribute))
+            continue
+        try:
+            expected = _encode_derived(
+                derived,
+                CommonParameterValue(name=mapping.parameter, value=common_value),
+                {}, {})
+        except CCEncodeError as exc:  # noqa: silent-fallback converted to issue
+            errors.append((exc.reason_code, str(exc), observation.raw,
+                           derived.attribute))
+            continue
+        try:
+            if isinstance(expected, (tuple, list)):
+                parsed = raw_rgb(observation.raw, derived.attribute)
+            else:
+                parsed = raw_scalar(observation.raw, derived.attribute)
+        except CCValueError as exc:  # noqa: silent-fallback converted to issue
+            errors.append(("out_of_scope",
+                           f"linked attribute {derived.attribute}: {exc}",
+                           observation.raw, derived.attribute))
+            continue
+        if not values_close(parsed, expected):
+            errors.append((
+                "out_of_scope",
+                f"linked attribute {derived.attribute} value "
+                f"{observation.raw!r} does not match expected {expected!r}",
+                observation.raw, derived.attribute,
+            ))
+    return errors
+
+
 def evaluate_source(cc_config, source_node, switch_readings,
                     raw_observations, mode_selection=None):
     """Evaluate a source CC node into common parameters and issues."""
@@ -688,8 +851,19 @@ def evaluate_source(cc_config, source_node, switch_readings,
                     source_node, mapping, observation))
                 continue
             if state == ReadState.OK_NEUTRAL:
-                omitted.append(
-                    (parameter, mapping.attribute, observation.raw))
+                linked_errors = _check_linked_derived_sources(
+                    raw_for, mapping, observation.value)
+                if linked_errors:
+                    failed_parameters.add(parameter)
+                    for reason, detail, raw, attribute in linked_errors:
+                        issues.append(make_issue(
+                            source_node, parameter, reason, detail=detail,
+                            raw=raw, attempted=observation.value,
+                            attribute=attribute,
+                        ))
+                else:
+                    omitted.append(
+                        (parameter, mapping.attribute, observation.raw))
                 continue
             if observation.reason_code:
                 failed_parameters.add(parameter)
@@ -721,6 +895,17 @@ def evaluate_source(cc_config, source_node, switch_readings,
                     raw=observation.raw, attempted=value,
                     attribute=mapping.attribute,
                 ))
+                continue
+            linked_errors = _check_linked_derived_sources(
+                raw_for, mapping, value)
+            if linked_errors:
+                failed_parameters.add(parameter)
+                for reason, detail, raw, attribute in linked_errors:
+                    issues.append(make_issue(
+                        source_node, parameter, reason, detail=detail,
+                        raw=raw, attempted=value,
+                        attribute=attribute,
+                    ))
                 continue
             contributions.append((mapping, observation, value))
 
@@ -778,6 +963,12 @@ def evaluate_source(cc_config, source_node, switch_readings,
         contrast_spec = specs.get(PARAM_CONTRAST)
         observation = observe_parameter(
             mapping, raw_for(mapping), contrast_spec)
+        derived_pivot_rule = next(
+            (rule for rule in (getattr(mapping, "derived", ()) or ())
+             if getattr(rule, "encoding", None) == "parameter_copy"
+             and getattr(rule, "parameter", None) == PARAM_CONTRAST_PIVOT),
+            None,
+        )
         state = observation.state
         if state in (ReadState.MISSING, ReadState.READ_FAILED,
                      ReadState.DRIVEN):
@@ -813,14 +1004,18 @@ def evaluate_source(cc_config, source_node, switch_readings,
                 pivot_observation = None
                 pivot_ok = True
                 if mapping.fixed_pivot is not None:
-                    if pivot_mappings:
+                    if pivot_mappings or derived_pivot_rule is not None:
                         raise CCConfigurationError(
-                            "linear contrast declares both fixed_pivot and a "
+                            "contrast declares both fixed_pivot and a "
                             "contrast_pivot mapping")
                     pivot_value = float(mapping.fixed_pivot)
                     pivot_raw = pivot_value
                     pivot_attribute = mapping.attribute
                 elif pivot_mappings:
+                    if derived_pivot_rule is not None:
+                        raise CCConfigurationError(
+                            "contrast declares both a contrast_pivot mapping "
+                            "and a linked pivot attribute")
                     pivot_mapping = pivot_mappings[0]
                     pivot_spec = specs.get(PARAM_CONTRAST_PIVOT)
                     pivot_observation = observe_parameter(
@@ -880,6 +1075,62 @@ def evaluate_source(cc_config, source_node, switch_readings,
                             else:
                                 pivot_raw = pivot_observation.raw
                                 pivot_attribute = pivot_mapping.attribute
+                elif derived_pivot_rule is not None:
+                    linked_obs = raw_for(derived_pivot_rule)
+                    linked_state = state_value(linked_obs.state)
+                    if linked_state != "ok":
+                        if (linked_state == "missing"
+                                and getattr(mapping, "algorithm", None) == "power"):
+                            issues.append(make_issue(
+                                source_node, PARAM_CONTRAST, "approximate_rule",
+                                detail=("linked power contrast pivot attribute "
+                                        f"'{derived_pivot_rule.attribute}' was "
+                                        "not observed; rule remains "
+                                        "detection-only"),
+                                raw=linked_obs.raw,
+                                attribute=mapping.attribute,
+                            ))
+                        else:
+                            if linked_obs.reason_code:
+                                reason = linked_obs.reason_code
+                            elif linked_state == "missing":
+                                reason = "missing_attribute"
+                            elif linked_state == "driven":
+                                reason = "driven"
+                            else:
+                                reason = "read_failed"
+                            issues.append(make_issue(
+                                source_node, PARAM_CONTRAST_PIVOT, reason,
+                                detail=("required for non-neutral contrast: "
+                                        + (linked_obs.detail or reason)),
+                                raw=linked_obs.raw,
+                                attribute=derived_pivot_rule.attribute,
+                            ))
+                        pivot_ok = False
+                    else:
+                        try:
+                            linked_value = raw_scalar(
+                                linked_obs.raw, derived_pivot_rule.attribute)
+                            if linked_value <= 0.0:
+                                raise CCValueError(
+                                    f"{derived_pivot_rule.attribute}: contrast "
+                                    f"pivot must be positive, got {linked_value!r}",
+                                    "out_of_scope", attempted=linked_value)
+                            _check_range(linked_value, derived_pivot_rule,
+                                         CCDecodeError)
+                        except CCValueError as exc:  # noqa: silent-fallback converted to issue
+                            issues.append(make_issue(
+                                source_node, PARAM_CONTRAST_PIVOT,
+                                exc.reason_code, detail=str(exc),
+                                raw=linked_obs.raw,
+                                attempted=getattr(exc, "attempted", linked_obs.raw),
+                                attribute=derived_pivot_rule.attribute,
+                            ))
+                            pivot_ok = False
+                        else:
+                            pivot_value = float(linked_value)
+                            pivot_raw = linked_obs.raw
+                            pivot_attribute = derived_pivot_rule.attribute
                 elif getattr(mapping, "algorithm", None) == "linear":
                     issues.append(make_issue(
                         source_node, PARAM_CONTRAST_PIVOT, "pivot_missing",
@@ -1014,6 +1265,58 @@ def _encode_derived(derived, common_parameter, parameters, specs):
                 "non_finite", attempted=derived.value)
         _check_range(raw, derived)
         return raw
+    if derived.encoding == "shift_rgb":
+        try:
+            delta = float(derived.value)
+        except (TypeError, ValueError) as exc:  # noqa: silent-fallback converted to structured CC issue/error
+            raise CCEncodeError(
+                f"{derived.attribute}: invalid shift value {derived.value!r}",
+                "invalid_value", attempted=derived.value) from exc
+        if not math.isfinite(delta):
+            raise CCEncodeError(
+                f"{derived.attribute}: shift value is not finite",
+                "non_finite", attempted=derived.value)
+        value = common_parameter.value
+        if isinstance(value, (tuple, list)):
+            if len(value) != 3:
+                raise CCEncodeError(
+                    f"{derived.attribute}: expected three RGB components, "
+                    f"got {value!r}", "invalid_shape", attempted=value)
+            raw = tuple(float(component) + delta for component in value)
+        else:
+            scalar = _guard_scalar(value)
+            if scalar is None:
+                raise CCEncodeError(
+                    f"{derived.attribute}: value must be a finite scalar or "
+                    f"RGB tuple, got {value!r}",
+                    "invalid_value", attempted=value)
+            raw = (scalar + delta,) * 3
+        if not all(math.isfinite(component) for component in raw):
+            raise CCEncodeError(
+                f"{derived.attribute}: computed RGB is not finite",
+                "non_finite", attempted=raw)
+        _check_range(raw, derived)
+        return raw
+    if derived.encoding == "parameter_copy":
+        other, found = _effective_parameter_value(
+            derived.parameter, parameters, specs)
+        if not found:
+            raise CCEncodeError(
+                f"{derived.attribute}: parameter '{derived.parameter}' is missing",
+                "not_mapped", attempted=None)
+        value = _guard_scalar(other)
+        if value is None:
+            raise CCEncodeError(
+                f"{derived.attribute}: parameter '{derived.parameter}' must be "
+                f"a uniform scalar, got {other!r}",
+                "rgb_not_uniform", attempted=other)
+        if (derived.parameter == PARAM_CONTRAST_PIVOT and value <= 0.0):
+            raise CCEncodeError(
+                f"{derived.attribute}: contrast pivot must be positive, "
+                f"got {value!r}",
+                "out_of_scope", attempted=value)
+        _check_range(value, derived)
+        return float(value)
     if derived.encoding != "power":
         raise CCConfigurationError(
             f"unsupported derived encoding '{derived.encoding}' for "
@@ -1211,9 +1514,29 @@ def _evaluate_mode(cc_config, source_node, common_parameters, mode,
                     if unavailable is not None:
                         errors.append((unavailable[0], unavailable[1], None))
                         continue
+                    guard_failure = _check_accepts(
+                        mapping, contrast.value, common_parameters, specs,
+                        blocked)
+                    if guard_failure is not None:
+                        errors.append((
+                            guard_failure[0], guard_failure[1],
+                            contrast.value,
+                        ))
+                        continue
                     pivot_selection = None
                     fixed_pivot_match = False
+                    derived_pivot_rule = next(
+                        (rule for rule in (getattr(mapping, "derived", ()) or ())
+                         if getattr(rule, "encoding", None) == "parameter_copy"
+                         and getattr(rule, "parameter", None)
+                         == PARAM_CONTRAST_PIVOT),
+                        None,
+                    )
                     if mapping.fixed_pivot is not None:
+                        if derived_pivot_rule is not None:
+                            raise CCConfigurationError(
+                                "contrast declares both fixed_pivot and a "
+                                "linked pivot attribute")
                         if pivot_common is None:
                             errors.append((
                                 "pivot_missing",
@@ -1236,7 +1559,11 @@ def _evaluate_mode(cc_config, source_node, common_parameters, mode,
                     else:
                         pivot_mappings = by_parameter.get(
                             PARAM_CONTRAST_PIVOT, [])
-                        if not pivot_mappings:
+                        if pivot_mappings and derived_pivot_rule is not None:
+                            raise CCConfigurationError(
+                                "contrast declares both a contrast_pivot "
+                                "mapping and a linked pivot attribute")
+                        if not pivot_mappings and derived_pivot_rule is None:
                             errors.append((
                                 "pivot_missing",
                                 "target contrast has no fixed pivot and no "
@@ -1245,51 +1572,68 @@ def _evaluate_mode(cc_config, source_node, common_parameters, mode,
                             ))
                             continue
                         if pivot_common is None:
-                            errors.append((
-                                "pivot_missing",
-                                "source contrast pivot is required by the "
-                                "target contrast mode",
-                                None,
-                            ))
+                            if (derived_pivot_rule is not None
+                                    and getattr(mapping, "algorithm", None)
+                                    == "power"):
+                                errors.append((
+                                    "approximate_rule",
+                                    "power contrast requires its linked pivot "
+                                    "parameter; without it the rule remains "
+                                    "detection-only",
+                                    None,
+                                ))
+                            else:
+                                errors.append((
+                                    "pivot_missing",
+                                    "source contrast pivot is required by the "
+                                    "target contrast mode",
+                                    None,
+                                ))
                             continue
-                        pivot_spec = specs.get(PARAM_CONTRAST_PIVOT)
-                        (p_mapping, p_raw, p_resets, p_extra, p_errors,
-                         _p_derived) = _encode_parameter_candidates(
-                                PARAM_CONTRAST_PIVOT, pivot_common,
-                                pivot_mappings, pivot_spec,
-                                common_parameters, specs, blocked)
-                        if p_mapping is None:
-                            if (p_errors
-                                    and p_errors[0][0] in _ACCEPTS_GUARD_REASONS):
+                        if pivot_mappings:
+                            pivot_spec = specs.get(PARAM_CONTRAST_PIVOT)
+                            (p_mapping, p_raw, p_resets, p_extra, p_errors,
+                             _p_derived) = _encode_parameter_candidates(
+                                    PARAM_CONTRAST_PIVOT, pivot_common,
+                                    pivot_mappings, pivot_spec,
+                                    common_parameters, specs, blocked)
+                            if p_mapping is None:
+                                if (p_errors
+                                        and p_errors[0][0] in _ACCEPTS_GUARD_REASONS):
+                                    pivot_guard_failure = (
+                                        pivot_mappings[0].attribute,
+                                        p_errors[0][0], p_errors[0][1],
+                                        p_errors[0][2],
+                                    )
+                                    continue
+                                reason = p_errors[0][0] if p_errors else "not_mapped"
+                                detail = "; ".join(item[1] for item in p_errors)
+                                attempted = next(
+                                    (item[2] for item in p_errors
+                                     if item[2] is not None), None)
+                                errors.append((
+                                    reason,
+                                    f"contrast pivot cannot be represented: {detail}",
+                                    attempted,
+                                ))
+                                continue
+                            pivot_selection = _ParameterSelection(
+                                mapping=p_mapping, raw=p_raw,
+                                resets=tuple(p_resets))
+                        elif derived_pivot_rule is not None:
+                            try:
+                                _encode_derived(
+                                    derived_pivot_rule, contrast,
+                                    common_parameters, specs)
+                            except CCEncodeError as exc:  # noqa: silent-fallback converted to structured CC issue/error
                                 pivot_guard_failure = (
-                                    pivot_mappings[0].attribute,
-                                    p_errors[0][0], p_errors[0][1],
-                                    p_errors[0][2],
+                                    derived_pivot_rule.attribute,
+                                    exc.reason_code,
+                                    "contrast pivot cannot be represented: "
+                                    + str(exc),
+                                    exc.attempted,
                                 )
                                 continue
-                            reason = p_errors[0][0] if p_errors else "not_mapped"
-                            detail = "; ".join(item[1] for item in p_errors)
-                            attempted = next(
-                                (item[2] for item in p_errors
-                                 if item[2] is not None), None)
-                            errors.append((
-                                reason,
-                                f"contrast pivot cannot be represented: {detail}",
-                                attempted,
-                            ))
-                            continue
-                        pivot_selection = _ParameterSelection(
-                            mapping=p_mapping, raw=p_raw,
-                            resets=tuple(p_resets))
-                    guard_failure = _check_accepts(
-                        mapping, contrast.value, common_parameters, specs,
-                        blocked)
-                    if guard_failure is not None:
-                        errors.append((
-                            guard_failure[0], guard_failure[1],
-                            contrast.value,
-                        ))
-                        continue
                     try:
                         raw = encode_value(
                             contrast.value, mapping, contrast_spec)
@@ -1297,8 +1641,25 @@ def _evaluate_mode(cc_config, source_node, common_parameters, mode,
                         errors.append(
                             (exc.reason_code, str(exc), exc.attempted))
                         continue
+                    contrast_derived = []
+                    derived_error = None
+                    for derived in getattr(mapping, "derived", ()) or ():
+                        try:
+                            derived_raw = _encode_derived(
+                                derived, contrast, common_parameters, specs)
+                        except CCEncodeError as exc:  # noqa: silent-fallback converted to structured CC issue/error
+                            derived_error = (
+                                exc.reason_code,
+                                f"{derived.attribute}: {exc}",
+                                exc.attempted,
+                            )
+                            break
+                        contrast_derived.append((derived, derived_raw))
+                    if derived_error is not None:
+                        errors.append(derived_error)
+                        continue
                     selected_info = (mapping, raw, pivot_selection,
-                                     fixed_pivot_match)
+                                     fixed_pivot_match, tuple(contrast_derived))
                     break
 
                 if selected_info is None:
@@ -1324,10 +1685,10 @@ def _evaluate_mode(cc_config, source_node, common_parameters, mode,
                                   mappings[0].attribute)
                     pass_failed = True
                 else:
-                    mapping, raw, pivot_selection, fixed_pivot_match = \
-                        selected_info
+                    (mapping, raw, pivot_selection, fixed_pivot_match,
+                     contrast_derived) = selected_info
                     pass_selections[PARAM_CONTRAST] = _ParameterSelection(
-                        mapping=mapping, raw=raw)
+                        mapping=mapping, raw=raw, derived=contrast_derived)
                     pass_supported.add(PARAM_CONTRAST)
                     if pivot_common is not None:
                         pass_supported.add(PARAM_CONTRAST_PIVOT)
@@ -1352,6 +1713,57 @@ def _evaluate_mode(cc_config, source_node, common_parameters, mode,
         required=frozenset(required),
         issues=tuple(issues),
     )
+
+
+def _merge_vector_component_operations(operations):
+    """Combine per-component writes targeting the same native vector."""
+    groups = {}
+    for index, operation in enumerate(operations):
+        if operation.is_reset:
+            continue
+        info = cc_algorithms.VECTOR_COMPONENT_ENCODINGS.get(
+            getattr(operation.mapping, "encoding", None))
+        if info is None:
+            continue
+        groups.setdefault(operation.mapping.attribute, []).append(
+            (index, info))
+    if not any(len(items) > 1 for items in groups.values()):
+        return list(operations)
+    replacements = {}
+    skipped = set()
+    for items in groups.values():
+        if len(items) < 2:
+            continue
+        first_index, first_info = items[0]
+        merged = list(first_info[1])
+        for index, (component, neutral) in items:
+            if tuple(neutral) != tuple(first_info[1]):
+                raise CCConfigurationError(
+                    f"incompatible vector component encodings on attribute "
+                    f"'{operations[index].mapping.attribute}'")
+            raw = operations[index].raw
+            if isinstance(raw, (tuple, list)) and len(raw) == 3:
+                value = float(raw[component])
+            else:
+                value = float(raw)
+            merged[component] = value
+            if index != first_index:
+                skipped.add(index)
+        first = operations[first_index]
+        replacements[first_index] = TargetOperation(
+            parameter=first.parameter,
+            mapping=first.mapping,
+            raw=tuple(merged),
+            is_reset=False,
+        )
+    if not replacements:
+        return list(operations)
+    result = []
+    for index, operation in enumerate(operations):
+        if index in skipped:
+            continue
+        result.append(replacements.get(index, operation))
+    return result
 
 
 def plan_target_params(cc_config, source_node, parameters, target_renderer="",
@@ -1423,6 +1835,7 @@ def plan_target_params(cc_config, source_node, parameters, target_renderer="",
                     raw=derived_raw, is_reset=False))
         done.add(parameter)
 
+    operations = _merge_vector_component_operations(operations)
     return TargetPlan(
         mode=best.mode,
         operations=tuple(operations),

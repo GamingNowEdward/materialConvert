@@ -41,6 +41,12 @@ class FakeCmds:
         self.outputs_exist = True
         self.requested_names = []
 
+    def listHistory(self, node, **kwargs):
+        return []
+
+    def nodeType(self, node):
+        return "file"
+
     def listConnections(self, plug, **kwargs):
         value = self.conns.get(plug, [])
         if isinstance(value, Exception):

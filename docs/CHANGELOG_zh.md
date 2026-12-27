@@ -1,6 +1,31 @@
 # 更新日志
 
-[English changelog](CHANGELOG.md)
+[返回首页](README_zh.md) | [English changelog](CHANGELOG.md)
+
+## v1.1.0 - 2026-12-27
+
+### 新增
+- **RenderMan 28 / Maya 2027 `PxrSurface` 支持：** `config/material/PxrSurface.json` 注册 `PxrSurface`（`RenderMan_for_Maya`、渲染器 `renderman`、显示名 `RenderMan PxrSurface`、后缀 `_pxrSurf`），支持 Material Converter 双向转换以及 Material Builder / Batch Builder。补充受支持的共享映射、目标未映射源值的显式警告、`config/bumpNormal.json` 中独立的 `PxrBump` / `PxrNormalMap` 节点、真实节点标量 `PxrDisplace`（输入 `dispScalar`、强度 `dispAmount`、输出 `outColor`）置换，并为 RenderMan 跳过 Alpha Is Luminance 修正（`alpha_is_luminance: false`）。
+- **专用着色引擎插槽与外来节点模式警告：** `config/renderers.json` 支持 `surface_slot`、`displacement_slot` 与 `native_patterns`；RenderMan 声明 `rman__surface` / `rman__displacement` 及其原生节点模式（`PxrTexture`、`PxrRemap`、`PxrDispTransform`、`PxrMetallicWorkflow`、`PxrMix`、`PxrArithmetic`、`PxrLayer`、`PxrLayerMixer`）。转换器与 Builder 在 SG 上存在专用插槽时优先使用，否则回退标准插槽（Builder 记 WARN）。转换在任何改接前拒绝覆盖目标插槽上的无关连接，快照源/目标/标准插槽，只断开被转换源材质或置换在旧插槽上的链接，并且只回滚实际改动过的 `(sg, slot)` 对。上游外来原生节点模式记 WARN issue；目标未映射的非中性源值报告 `no target mapping; source value omitted`。
+- **`PxrSurface` 联合金属度模型：** 新增 `material.metallic_model` schema 与配置、`core/scene/metallic.py` 和只读 `core/scene/texture_stats.py`，实现常量或已验证单通道灰度 PNG 统计量的正向近似与反向推断。只写目标材质属性并连接场景已有插槽：不创建辅助、算术、预转换、`PxrMetallicWorkflow` 或金属度补偿节点，不修改源 `file` 节点或共享上游属性。每次近似、采用的输入、损失与歧义/被拒绝的推断都记入 WARN `issue`；从声明 `metallic_model` 的源材质跨渲染器转出时跳过 Alpha Is Luminance 修正。反向推断校验模板、指数族与已验证反向透明度插槽，警告原始通道无法唯一恢复，在 m=1 时因 B 不可观测而假设 B=1，在 `C≈f0` 时警告失去辨识能力，并在不匹配时拒绝推断而不是猜测。RenderMan Builder 使用同一模型（metallic 贴图经 `outColorR` 驱动，缺少 metallic 默认 m=0）。
+- **RenderMan `PxrColorCorrect` 与 CC 输出角色：** 新增 `config/colorCorrection/PxrColorCorrect.json`（渲染器 `renderman`，`inputRGB` / `resultRGB`，RGB 输出角色 `resultR` / `resultG` / `resultB`，无 Alpha 输出），映射 gain（`rgbGain` / `exposure`）、经链接 `outputMin` / `outputMax` 表达的 offset、gamma、带 `contrastPivot` 的归一化幂曲线对比度，以及 HSV 饱和度/色相分量。CC 配置可声明 `output_roles`；每个所需源输出角色都解析并重定向到目标对应角色，目标缺少该角色时（例如 `RedshiftColorCorrection` 或 `PxrColorCorrect` 上没有 Alpha 输出）在创建/改写目标 CC 之前以 `output_role_missing` 关键失败，回滚 CC 边并禁止提交 SG 接线。新增编码/派生输出（`uniform_rgb`、`uniform_rgb_float`、`power_contrast_rgb`、`power_contrast_float`、`hsv_hue_turns`、`hsv_saturation`；`shift_rgb`、`parameter_copy`）及共享纯模块 `cc_algorithms.py`，使 V-Ray `advanced_gain` 对比度在 `gamma=1.0` 中性且对比度/pivot 为正时以归一化幂曲线写入并链接 pivot；旧式通用 `power` 映射仍为近似/仅检测。`PxrColorCorrect` 声明 `input_mask: inputMask`；源侧遮罩有连接、缺失、无法读取或不为 1 时以 `unsupported_mask` 在创建/改写目标前关键失败，以保护原网络。
+
+### 变更
+- 渲染器注册表校验覆盖专用插槽、原生节点模式、`material.metallic_model` 字段与 CC `output_roles` / `input_mask`；`ConfigValidator` 用临时 Maya 节点校验金属度模型属性、输入遮罩属性与输出角色属性。
+- CC 转换在源侧读取带 `derived` 的映射并校验链接派生属性（如 PxrColorCorrect 的 `outputMin`/`outputMax` 与 V-Ray `adv_base` pivot）；链接属性缺失或不一致会报 WARN issue 并令该参数失败。目标写入时先把同一参数的其他精确可写路径重置为原始中性值再写选中路径，并把同一 `hsv` 属性上的色相/饱和度分量合并为一次向量写入。目标渲染器没有 CC 配置时，直连 CC 以 WARN `target_cc_missing` 旁路（连接抛错/失败仍为 critical `bypass_connect_failed`），串联与多级 CC 链记不支持 issue，仅有常量输入的 CC 仍为 critical（`bypass_input_missing`）。
+- Builder 将不受支持的输入通道、缺失的目标映射以及缺失的凹凸/法线/置换配置记录为构建 issue，而不是静默跳过；标量通道应用 `builder_prerequisites`；材质输出属性与专用 SG 插槽均由配置驱动；Batch Builder 把贴图统计缓存限定在单个批次内。bump/normal 缺少可用输入连接时记 WARN issue，属性与置换连接查询限制为仅入向连接，避免误计下游连接。
+- PxrSurface 金属度为近似而非精确金属度：0.8 分界与指数在有限样本上做样本内拟合（均值约 0.50–0.61 与 0.94–1），要求静态 PNG 统计（非交错 1/8 位灰度或 8 位 RGB，至多 4096² 像素、文件与解码扫描行各 64 MiB），不外推低金属度、UDIM、动画贴图、任意贴图通道或其他照明。不假设打包 RGBA 等于反向金属度；不支持或不可读输入使用文档中的 WARN 回退（不可读金属度采用保守 m=0）。常量与统计均为静态结果，修改贴图后需重新转换。
+- PxrColorCorrect 交叉渲染参考证据（24 块合成 ACEScg 色卡，42 条链接，按含端点的 0.05 最大绝对误差阈值 34 条通过，通过项最差 0.000737；需要标量转换时使用统一 RGB 控件）拒绝 RenderMan ↔ Arnold 对比度/中心（各 0.500000）、RenderMan ↔ Redshift updated 对比度（0.684328）与 RenderMan ↔ V-Ray 饱和度（0.098738）。V-Ray 对比度转换要求输入与 pivot 为正。证据不能证明任意组合、带符号输入、遮罩或独立 Alpha 等价，正式转换器守卫可能更窄。
+
+### 测试
+- 新增纯 Python 测试：`tests/test_builder_integration.py`、`tests/test_cc_output_roles.py`、`tests/test_cc_renderman.py`、`tests/test_metallic.py`、`tests/test_sg_slot_transactions.py`、`tests/test_texture_stats.py`；扩展 `tests/test_config_loader.py`、`tests/test_config_validator.py` 与 `tests/test_attribute_converter.py`。新增 `tests/mayapy/test_pxrsurface_renderman_live.py` 实景测试，并在共享插件支持列表中加入 `RenderMan_for_Maya`。新增 `scripts/isolated_render_threads.py` 与 `tests/mayapy/test_isolated_render_threads_live.py`，用于隔离渲染器 CPU 线程上限的准备、启动与日志/EXR 证据检查。
+
+### 文档
+- `README.md` / `docs/README_zh.md`：RenderMan `PxrSurface` 转换与 Builder、金属度近似警告与边界、专用 SG 插槽、CC 输出角色边界与 `PxrColorCorrect`、注册表/CC 配置驱动扩展及项目结构树。
+- `docs/INSTALL.md` / `docs/INSTALL_zh.md`：Maya 2027 上 RenderMan for Maya 28.0 的环境要求与故障排查。
+- [材质转换](reference/CONVERSION_zh.md)和[颜色校正](reference/COLOR_CORRECTION_zh.md)按通道和机制说明映射、近似和失败处理。实测数据见[材质验证](verification/MATERIALS_zh.md)和[颜色校正验证](verification/COLOR_CORRECTION_zh.md)。
+- **文档布局重构**：将双语文档整理为 12 组中英文配对，位于 `README.md` / `docs/README_zh.md`、`docs/INSTALL.md` / `docs/INSTALL_zh.md`、`docs/CHANGELOG.md` / `docs/CHANGELOG_zh.md`、`docs/guide/{USER_GUIDE,COMPATIBILITY}`、`docs/reference/{CONFIGURATION,CONVERSION,COLOR_CORRECTION}`、`docs/development/{ARCHITECTURE,TESTING}` 与 `docs/verification/{MATERIALS,COLOR_CORRECTION}`。同步更新 `AGENTS.md` 查阅索引、文档间相对链接，以及发行测试对新布局 12 组双语文档入包的校验；保留兼容锚点 `reference/CONFIGURATION#cc-node-config`、`verification/COLOR_CORRECTION#cc-results`、`verification/COLOR_CORRECTION#cc-live-verification` 与 `#cc-live-verification-current`，旧 `CONVERSION_SPEC#cc` 链接改为直接指向 `reference/COLOR_CORRECTION`。
+- **首页导航**：`README.md` / `docs/README_zh.md` 顶部导航与文档索引已更新为指向新的 guide、reference、development 与 verification 文档。
 
 ## v1.0.0 - 2026-12-24
 
@@ -31,7 +56,7 @@
 ## 2026-12-23
 
 ### 文档
-- **新增独立双语颜色校正转换验证报告**：将原转换规格第七章的长期实验结论迁移至 [CC_VERIFICATION_zh.md](CC_VERIFICATION_zh.md) 与 [CC_VERIFICATION.md](CC_VERIFICATION.md)，中英文对等地记录条件、方法、历史与最新实景结果、完整色卡及合成板表格、适用范围与限制。转换规格第 7 章保留简短概述和指向新文档的兼容锚点；转换规格、配置指南、测试指南、README、AGENTS.md 与更新日志中的相对链接同步更新。
+- **新增独立双语颜色校正转换验证报告**：将原转换规格第七章的长期实验结论迁移至独立双语报告（原 `CC_VERIFICATION_zh.md` / `CC_VERIFICATION.md`，现 [COLOR_CORRECTION_zh.md](verification/COLOR_CORRECTION_zh.md) 与 [COLOR_CORRECTION.md](verification/COLOR_CORRECTION.md)），中英文对等地记录条件、方法、历史与最新实景结果、完整色卡及合成板表格、适用范围与限制。转换规格第 7 章保留简短概述和指向新文档的兼容锚点；转换规格、配置指南、测试指南、README、AGENTS.md 与更新日志中的相对链接同步更新。
 - **正式交付物临时工作标识清理**：测试 docstring 与注释中的内部阶段编号改为模块职责描述；验证文档中的临时工具、本地归档路径引用与调用示例已移除；更新日志条目中的临时路径引用改为业务描述。
 
 ### 测试
@@ -40,7 +65,7 @@
 ## 2026-12-19
 
 ### 测试
-- **渲染器注册表与 CC 映射修复后的最新实景复验**：Arnold 与 V-Ray 均完成 203/203 个 `RedshiftMaterial` 转换，转换失败为 0；49/49 个参与转换的 CC 有效倍率验证通过，4 个仅服务排除 `RedshiftStandardMaterial` 的源 CC 保持不变。Arnold 有 issues 的材质由 46 降至 1，V-Ray 由 41 降至 37。剩余问题为 V-Ray 36 个预期的 Saturation 提示，以及两端各 1 个预期的非中性 Contrast `not_writable` 提示。已验证 CC 原地替换、共享复用、串联 CC、常量输入，以及源参数失败到依赖目标 Gamma 写入的跨阶段失败传递。本次未执行渲染；环境、范围、边界与结果见[最新实景复验](CC_VERIFICATION_zh.md#cc-live-verification-current)。2026-12-18 的注册表与 CC 变更记录保留于下文。
+- **渲染器注册表与 CC 映射修复后的最新实景复验**：Arnold 与 V-Ray 均完成 203/203 个 `RedshiftMaterial` 转换，转换失败为 0；49/49 个参与转换的 CC 有效倍率验证通过，4 个仅服务排除 `RedshiftStandardMaterial` 的源 CC 保持不变。Arnold 有 issues 的材质由 46 降至 1，V-Ray 由 41 降至 37。剩余问题为 V-Ray 36 个预期的 Saturation 提示，以及两端各 1 个预期的非中性 Contrast `not_writable` 提示。已验证 CC 原地替换、共享复用、串联 CC、常量输入，以及源参数失败到依赖目标 Gamma 写入的跨阶段失败传递。本次未执行渲染；环境、范围、边界与结果见[最新实景复验](verification/COLOR_CORRECTION_zh.md#cc-live-verification-current)。2026-12-18 的注册表与 CC 变更记录保留于下文。
 
 ## 2026-12-18
 

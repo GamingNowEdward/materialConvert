@@ -202,10 +202,13 @@ class ConversionSpecialLive(support.MayaTestCase):
                 cv = MaterialConverter(config=self.loader, logger=log)
                 result = cv.convert(mat, "VRayMtl")
                 self.assertTrue(result.converted, result.reason)
-                self.assertTrue(any("Limited SSS support" in issue for issue in result.issues))
+                has_distance = any(cfg.get_maya_attr(key) for key in
+                                   ("subsurfaceRadius", "subsurfaceScale"))
+                self.assertEqual(any("Limited SSS support" in issue for issue in result.issues),
+                                 has_distance)
                 self.assertEqual({e.source for e in log.poll(0)
                                   if e.level == "WARN" and "Limited SSS support" in e.message
-                                  and mat in e.nodes}, {"MaterialConverter"})
+                                  and mat in e.nodes}, {"MaterialConverter"} if has_distance else set())
                 target = result.new_material
                 self.assertEqual(cmds.getAttr(target + ".translucencyMode"), 6,
                                  "translucencyMode (SSS) not enabled")

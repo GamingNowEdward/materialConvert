@@ -1,0 +1,27 @@
+{
+  "node_type": "PxrColorCorrect",
+  "renderer": "renderman",
+  "plugin": "RenderMan_for_Maya",
+  "default_target": true,
+  "input": "inputRGB",
+  "input_mask": "inputMask",
+  "output": "resultRGB",
+  "output_roles": {"red": "resultR", "green": "resultG", "blue": "resultB"},
+  "target_modes": ["default"],
+  "modes": [
+    {
+      "id": "default",
+      "when": [],
+      "params": [
+        {"parameter": "gain", "attribute": "rgbGain", "encoding": "uniform_rgb", "accepts": {"range": [0.0, null]}},
+        {"parameter": "gain", "attribute": "exposure", "encoding": "pow2_stops"},
+        {"parameter": "offset", "attribute": "outputMin", "encoding": "uniform_rgb", "accepts": {"range": [0.0, null]}, "derived": [{"attribute": "outputMax", "encoding": "shift_rgb", "value": 1.0}]},
+        {"parameter": "gamma", "attribute": "gamma", "encoding": "uniform_rgb_float", "range": [0.0, null]},
+        {"parameter": "contrast_pivot", "attribute": "contrastPivot", "encoding": "uniform_rgb_float"},
+        {"parameter": "contrast", "attribute": "contrast", "encoding": "power_contrast_rgb", "algorithm": "power", "range": [-1.0, 1.0], "accepts": {"range": [0.01, null]}},
+        {"parameter": "saturation", "attribute": "hsv", "encoding": "hsv_saturation", "algorithm": "hsv_scale", "accepts": {"range": [0.0, 1.0]}},
+        {"parameter": "hue", "attribute": "hsv", "encoding": "hsv_hue_turns", "algorithm": "hsv_rotation"}
+      ]
+    }
+  ]
+}

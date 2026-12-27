@@ -4,20 +4,26 @@
 
 ## 按需查阅
 
-- `docs/CONVERSION_SPEC_zh.md` — 转换规格；CC 细节见 [`#cc`](docs/CONVERSION_SPEC_zh.md#cc)。
-- `docs/CC_VERIFICATION_zh.md` — 颜色校正转换的验证条件、方法、结果与适用范围；入口见 [颜色校正转换验证报告](docs/CC_VERIFICATION_zh.md)。
-- `docs/CONFIG_GUIDE_zh.md` — 材质 / `bumpNormal.json` / `colorCorrection/` 配置与验证；CC 配置见 [`#cc-node-config`](docs/CONFIG_GUIDE_zh.md#cc-node-config)。
-- `docs/README_zh.md` — 用户功能与界面行为；Batch Builder、Custom Channel Names、Colorspace 等 UI 细节以此为准。
-- `tests/README.md` — 测试布局、覆盖与运行方式。
+- `docs/README_zh.md`（英文 `README.md`）— 项目概览与文档导航。
+- `docs/guide/USER_GUIDE_zh.md` — 用户操作指南；Batch Builder、Custom Channel Names、Colorspace 等 UI 细节以此为准。
+- `docs/guide/COMPATIBILITY_zh.md` — 兼容性与已知限制。
+- `docs/reference/CONVERSION_zh.md` — 材质属性、凹凸/法线、置换、着色组接线与事务。
+- `docs/reference/COLOR_CORRECTION_zh.md` — 颜色校正参数、模式、输出映射与网络替换。
+- `docs/reference/CONFIGURATION_zh.md` — 材质 / `bumpNormal.json` / `colorCorrection/` 配置与验证；CC 配置见 [`#cc-node-config`](docs/reference/CONFIGURATION_zh.md#cc-node-config)。
+- `docs/verification/COLOR_CORRECTION_zh.md` — 颜色校正转换的验证条件、方法、结果与适用范围；入口见 [颜色校正转换验证报告](docs/verification/COLOR_CORRECTION_zh.md)。
+- `docs/verification/MATERIALS_zh.md` — 金属度近似、往返转换和实景资产验证。
+- `docs/development/ARCHITECTURE_zh.md` — 架构与模块边界。
+- `docs/development/TESTING_zh.md` — 测试布局、覆盖与运行方式。
+- `docs/INSTALL_zh.md` / `docs/CHANGELOG_zh.md` — 安装升级与版本历史。
 
-本文件只保留硬约束、架构边界和高频陷阱；字段级细节、算法说明、UI 布局优先查上述文档，不要重复抄回本文件。
+英文页面为 `README.md` 及 `docs/**/*.md` 中的对应配对文件，中文页面使用 `_zh.md` 后缀。本文件只保留硬约束、架构边界和高频陷阱；字段级细节、算法说明、UI 布局优先查上述文档，不要重复抄回本文件。
 
 ## 硬性规则
 
 ### 代码语言与文档命名
 
 - **所有 Python 代码使用英文**：标识符、字符串字面量、注释、docstring、测试函数名与说明、日志/异常/断言消息；`.py` 中禁止中文字符。
-- 中文只允许出现在面向用户中文文档：`docs/*_zh.md`、`CHANGELOG_zh.md`、`AGENTS.md` 以及 `README.md` 的中文链接文字。
+- 中文只允许出现在面向用户中文文档：`docs/**/*_zh.md`、`AGENTS.md` 以及 `README.md` 的中文链接文字。
 - 提交前自检：`git grep -nP '[\x{4e00}-\x{9fff}]' -- '*.py'` 必须无输出。
 
 ### 正式交付物与临时工作标识
@@ -87,10 +93,10 @@ from . import QtWidgets, shiboken    # main_window.py
 - `bump.py`：凹凸/法线节点检测与转换（独立节点 / 共享类型 / 材质内嵌）。
 - `displacement.py`：置换节点转换（Redshift ↔ 原生 `displacementShader`）；逐 shadingEngine 转换；一次性枚举源材质全部 SG 传入，源置换相同的 SG 复用同一目标节点。
 - `cc.py` + `cc_mapping.py` + `cc_parameters.py`（后两者为纯 Python，可离线单测）：
-  - 检测通过 `listHistory` 完成；`cc_mapping.py` 负责源模式匹配、读取状态/驱动检测、解码与增益/偏移合成、`accepts` 守卫、目标 `target_modes` 选择、编码与 `derived` 输出等；`cc_parameters.py` 定义通用参数契约、中性比较/float32 容差、读取状态与 `CCIssue`。细节见 `docs/CONVERSION_SPEC_zh.md#cc` 与 `docs/CONFIG_GUIDE_zh.md#cc-node-config`。
+  - 检测通过 `listHistory` 完成；`cc_mapping.py` 负责源模式匹配、读取状态/驱动检测、解码与增益/偏移合成、`accepts` 守卫、目标 `target_modes` 选择、编码与 `derived` 输出等；`cc_parameters.py` 定义通用参数契约、中性比较/float32 容差、读取状态与 `CCIssue`。细节见 `docs/reference/COLOR_CORRECTION_zh.md` 与 `docs/reference/CONFIGURATION_zh.md#cc-node-config`。
   - **原地替换 CC（跨渲染器）**：源链中任意深度的 CC（直连、经过中间节点、串联 CC）均原地替换为目标 CC；中间节点保留原位。目标 CC 接管源 CC 的上游输入（有连接则转移连接，无连接则复制常量 RGB 并回读验证），并将源 CC 的全部下游信号插槽重定向到新 CC——包括源材质、未选中但共享该 CC 的材质、中间节点、下游分支及精确输出插槽（如 `outAlpha`/分量）；断开被替换的旧连接（含旧 CC 输入），旧节点保留在场景。不复制中间节点或 CC，不插入 CC 补偿/辅助节点。**警告：这会改写原网络并影响共享该 CC 的未选中材质，转换前必须先保存场景。** 同渲染器转换直接复用既有 CC 链，不改写网络。
   - **输入与失败**：源 CC 配置输入有上游时连接该上游；无上游时读取源常量输入 RGB（含黑色与 Maya 嵌套 getAttr 形状）写入目标 CC 配置输入并回读验证。输入连接查询仅查入向，区分查询失败与未连接；输入查询/读取/写入/验证失败、目标模式切换失败、节点创建、关键接线失败均为 critical（上报并阻止 SG 提交，失败目标 CC 不进入复用缓存）。
-  - 按 `when` 顺序写入并回读验证目标模式开关；按目标 `params` 顺序写入参数（重复增益映射先写其他路径原始中性值再写选中项），并回读/范围核对——写入或回读问题通常仅记 WARN `issues`，保留可用接线，不放弃提交；**例外**：同一原生 CC 的 `derived` 参数组写入/回读失败会尝试恢复，恢复无法确认时记 critical `recovery_failed` 并阻止 SG 提交（见转换规格 3.11）。
+  - 按 `when` 顺序写入并回读验证目标模式开关；按目标 `params` 顺序写入参数（重复增益映射先写其他路径原始中性值再写选中项），并回读/范围核对——写入或回读问题通常仅记 WARN `issues`，保留可用接线，不放弃提交；**例外**：同一原生 CC 的 `derived` 参数组写入/回读失败会尝试恢复，恢复无法确认时记 critical `recovery_failed` 并阻止 SG 提交（见 `docs/reference/COLOR_CORRECTION_zh.md`）。
   - 同一批次内共享源 CC 只转换一次并在后续材质中复用；按 `(源 CC 节点, 目标渲染器, 参数或开关, 原因码)` 在材质内去重，`begin_material()` 清空材质级问题缓存但保留批次复用，`reset()` / `end_batch()` 清空复用与问题缓存。未验证/仅检测映射由 `writable: false` 控制：源侧非中性值报告且不进入通用参数，目标侧永不写入。
   - **批处理事务**：每个材质独立开启 CC 边事务；该材质转换失败或 SG 提交失败时，回滚本次已改写的 CC 重定向与旧输入断开，回滚失败记入 `ConversionResult.rollback_failures`、`reason` 与 ERROR 日志；之前已成功转换的材质保持不变。整个批次包裹在单个 Maya Undo chunk 中，一次 Ctrl+Z 撤销整批。
 - `core/scene/node_utils.py`：模块级函数，包内用 `from ..scene import node_utils` 调用 `node_utils.xxx()`（公共入口仍可从 `material_convert.core import node_utils` 导入）。节点识别/创建函数（`identify_node_type`/`create_cc_node`/`create_target_material`）接受可选 `logger`，调用方传入实例 logger，缺省回落 `get_logger()`。CC 原始访问只保留 `cc_attribute_exists`/`read_cc_raw_attr`/`is_cc_attr_driven`/`set_cc_raw_attr`/`get_cc_input_plug`（仅入向查询），不含编解码或模式逻辑。
@@ -114,7 +120,7 @@ from . import QtWidgets, shiboken    # main_window.py
 ### Batch Builder、通道解析与文件名匹配
 
 - `core/texture/scanner.py` 读取 `config/texture_channels.json`，按文件名解析通道、按材质名分组；文件名匹配委托 `core/texture/filename_match.py`。`core/builder/batch_builder.py` 中，`build_material` 将扫描结果按规范通用属性名传给 `MaterialBuilder`；`build_all(..., on_progress=...)` 负责 undo chunk、逐材质失败隔离、回调异常防护与汇总日志，返回 `BuildResult` 列表；`ui/tabs/batch_builder_tab.py` 只做选择过滤、进度条与结果展示。
-- Include Subfolders 勾选后调用 `scan(directory, recursive=True)`，逐子目录独立扫描（共有关键词判定按目录进行）再合并结果；其余选项以 `docs/README_zh.md` 为准。
+- Include Subfolders 勾选后调用 `scan(directory, recursive=True)`，逐子目录独立扫描（共有关键词判定按目录进行）再合并结果；其余选项以 `docs/guide/USER_GUIDE_zh.md` 为准。
 - `filename_match.py` 是文件名匹配的单一实现（`normalize_stem` / `find_alias` / `quality_key` / `shared_keywords` / `ChannelMatcher`），由 Batch Builder 扫描器与 Colorspace 的 Name Driver 共用；`ChannelMatcher.matches_normalized()` 返回**全部**命中通道（最长别名优先）。
 - 匹配采用长别名优先 + token 匹配 + `别名+数字`（`nrm16`→`nrm`、`disp16`→`disp`、`rough4k`→`rough`）+ 忽略下划线子串（带边界检查），避免 `met`/`metal` 等短词误触。
 - 目录级判别：某**别名 token** 出现在 ≥60% 文件且目录贴图文件 ≥3 个（如整套 `_METALNESS` 结尾）时视为**整套共有后缀**，匹配时忽略并从材质名剔除；忽略后若没有任何文件能解析出通道，整目录回退到不过滤的原始行为。只有别名 token 参与判定，资源名永不剥离。
@@ -133,9 +139,9 @@ from . import QtWidgets, shiboken    # main_window.py
 
 ### 材质 JSON 与 bumpNormal
 
-- 材质 JSON 的 `material` 块必须含 `node_type`、`uiPanel_display_name`（UI 下拉框名称）、`renderer`（须在 `config/renderers.json` 注册且不能是 `native` 分组；转换逻辑识别归属）、`plugin`（可选，保留在材质级）和属性映射。新增材质类型只需在 `config/material/` 添加 JSON；新增渲染器先注册条目并按 [CONFIG_GUIDE](docs/CONFIG_GUIDE_zh.md) 添加材质及其他可选配置；源属性以 glossiness（roughness 反值）存储时另配 `material.invert` 条件反转。
+- 材质 JSON 的 `material` 块必须含 `node_type`、`uiPanel_display_name`（UI 下拉框名称）、`renderer`（须在 `config/renderers.json` 注册且不能是 `native` 分组；转换逻辑识别归属）、`plugin`（可选，保留在材质级）和属性映射。新增材质类型只需在 `config/material/` 添加 JSON；新增渲染器先注册条目并按 [CONFIGURATION](docs/reference/CONFIGURATION_zh.md) 添加材质及其他可选配置；源属性以 glossiness（roughness 反值）存储时另配 `material.invert` 条件反转。
 
-- `bumpNormal.json` 的字段表、模式值、`normal_space`、`common` 兜底规则、`normal.extra_nodes`（内嵌路径 `path`，继承 `file_source` 且不在 extra 重复声明，复用 `place2dTexture`/命名规则）详见 `docs/CONFIG_GUIDE_zh.md`。**新增字段必须接入消费代码**，禁止添加无消费方的键。`extra_nodes` 中 `path` 为空按跳过（不计失败）；关键物化失败（建 `file`、写 `fileTextureName`、任一 `place2dTexture → file` 连接失败）记 ERROR 并让整个材质转换失败，新建节点保留在场景。
+- `bumpNormal.json` 的字段表、模式值、`normal_space`、`common` 兜底规则、`normal.extra_nodes`（内嵌路径 `path`，继承 `file_source` 且不在 extra 重复声明，复用 `place2dTexture`/命名规则）详见 `docs/reference/CONFIGURATION_zh.md`。**新增字段必须接入消费代码**，禁止添加无消费方的键。`extra_nodes` 中 `path` 为空按跳过（不计失败）；关键物化失败（建 `file`、写 `fileTextureName`、任一 `place2dTexture → file` 连接失败）记 ERROR 并让整个材质转换失败，新建节点保留在场景。
 - 已知扩展点（未实施）：`MaterialBuilder.make_tex` 固定创建 Maya `file` + p2d；未来若需渲染器自带 tex node，bump/normal 段需增加可选 `texture_node`（默认 `"file"`）/`texture_path_attr`（`"fileTextureName"`）/`texture_use_p2d`（`true`）/`texture_out`（`"outColor"`）；`alphaIsLuminance` 与 p2d 连接仅对 `file` 生效。实施后移除本节。
 
 ### 颜色校正配置
@@ -144,7 +150,7 @@ from . import QtWidgets, shiboken    # main_window.py
 - `params` 映射与 `derived` 输出不写 `type`（出现即按未知字段拒绝）；`core/config/cc_encoding.py` 编码类型表由 `schema.py` 与 `loader.py` 共用，区分原生 Maya 与通用参数类型，未登记编码报错不兜底；加载器将推导后的原生 `mapping.type` 交给 `validator.py` 核对 Maya 实际类型/枚举/硬范围；验证等级与实验依据仅写入文档。
 - `ConfigLoader` 发布类型化配置（`CCParameterSpec`/`CCMode`/`CCParamMapping`/`ColorCorrectionConfig`）与双索引：`cc_by_node_type`（含非默认节点，供源识别、`node_utils.is_cc_node()`/`get_all_cc_types()`）和 `cc_target_by_renderer`（每渲染器唯一 `default_target`，供转换与 Builder 选目标）。禁止在 Python 中硬编码 CC 渲染器名、节点类型、属性名或维护 CC 类型列表。
 - **Redshift `updated` 或 Arnold → V-Ray 均有意跳过非中性饱和度映射**。记录 WARN 和 `issues`，继续转换其他可表示参数。不要仅靠换算数值范围放开写入，也不添加补偿节点。Redshift `updated` → Arnold 仍支持 `S ∈ [0, 1]`。
-  - **Redshift `updated` → V-Ray（渲染实测）**。Redshift 以 RGB 最大值为去饱和参考，V-Ray Standard 和 Advanced 均取最大值与最小值的中点。亮度差随像素变化，用固定偏移补偿会抬高灰阶。`Saturation=0.7`、`Level=2` 时，直接写 `S-1` 的色卡最大通道绝对误差约为 `0.1862`，已测单节点联合拟合方案中最低仍约为 `0.1535`，均超过[线性 RGB 验收阈值 0.05](docs/CC_VERIFICATION_zh.md#cc-results)。
+  - **Redshift `updated` → V-Ray（渲染实测）**。Redshift 以 RGB 最大值为去饱和参考，V-Ray Standard 和 Advanced 均取最大值与最小值的中点。亮度差随像素变化，用固定偏移补偿会抬高灰阶。`Saturation=0.7`、`Level=2` 时，直接写 `S-1` 的色卡最大通道绝对误差约为 `0.1862`，已测单节点联合拟合方案中最低仍约为 `0.1535`，均超过[线性 RGB 验收阈值 0.05](docs/verification/COLOR_CORRECTION_zh.md#cc-results)。
   - **Arnold → V-Ray（算法推断与离线验证）**。Arnold 与 Redshift `updated` 的饱和度映射均声明为 `hsv_scale`，据此推断直接换算到 V-Ray 也会产生随像素变化的亮度偏差。离线规划已确认 `Saturation=0.7` 时，`standard` 报 `algorithm_mismatch`，`advanced_gain` 报 `unsupported_algorithm`，两者均跳过写入。此方向未做色卡对照渲染，不能引用上述 Redshift 误差作为 Arnold 实测值。
 
 ### 色彩空间
@@ -206,7 +212,7 @@ oiiotool.exe --info -v "frame.exr" | Select-String 'vrayInfo/threads|arnold/thre
 
 ## 测试与开发工作流
 
-- **两半布局**：纯 Python 套件（`tests/*.py`，`tests/conftest.py` 将 `maya.cmds` 打成 dummy stub）由 CI 运行；Maya 集成套件 `tests/mayapy/`（真实节点/连接/插件）本地经 `tests/support.py`（`maya.standalone` 初始化、每例新场景、按可用插件加载渲染器）用 `mayapy -m unittest discover -s tests/mayapy -t tests -v` 运行，不进 CI。`pytest.ini` 的 `addopts = --ignore=tests/mayapy` 保证纯 pytest 只收集前者；详见 `tests/README.md`。
+- **两半布局**：纯 Python 套件（`tests/*.py`，`tests/conftest.py` 将 `maya.cmds` 打成 dummy stub）由 CI 运行；Maya 集成套件 `tests/mayapy/`（真实节点/连接/插件）本地经 `tests/support.py`（`maya.standalone` 初始化、每例新场景、按可用插件加载渲染器）用 `mayapy -m unittest discover -s tests/mayapy -t tests -v` 运行，不进 CI。`pytest.ini` 的 `addopts = --ignore=tests/mayapy` 保证纯 pytest 只收集前者；详见 `docs/development/TESTING_zh.md`。
 - CI 为 Ubuntu + Python 3.11 + PySide6（不做多平台矩阵），依赖走 `requirements-dev.txt`（运行时零依赖）；mayapy 套件启动打印 `support.describe_environment()`（Maya/Python/OCIO/插件）；`tests/mayapy/test_perf_baseline.py` 记录 `cmds` 调用次数与耗时作为性能基线。
 - 开发步骤：
   1. 编辑代码后通过 Shelf 重新运行根目录 `main.py`；模块缓存问题持续时关闭窗口后重跑。
@@ -217,7 +223,7 @@ oiiotool.exe --info -v "frame.exr" | Select-String 'vrayInfo/threads|arnold/thre
      - 只读使用本地实景场景（客户端资产，路径/文件名/节点名不写入仓库）。
      - 合成参考脚本仅本地归档（Git 忽略，不写入正式文档）；Arnold 合成参考场景断开默认 `defaultArnoldRenderOptions.imagers` 连接，要求新建空 `--out-dir`。
      - 一次性诊断脚本保留在 Git 忽略的临时工作目录，必须显式 `--scene`/`--out-dir`，verify 另需 `--repo` 或从仓库工作目录运行，保存临时渲染场景时需显式 `--camera`。
-     - 所有报告、日志、EXR、PNG 预览只写入新建唯一临时目录；不保存原场景/引用，不改项目磁盘资产。结果见 `docs/CC_VERIFICATION_zh.md#cc-live-verification`。
+     - 所有报告、日志、EXR、PNG 预览只写入新建唯一临时目录；不保存原场景/引用，不改项目磁盘资产。结果见 `docs/verification/COLOR_CORRECTION_zh.md#cc-live-verification`。
 
 ## 常见陷阱
 

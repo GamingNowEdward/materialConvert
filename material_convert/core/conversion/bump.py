@@ -573,7 +573,9 @@ class BumpConverter:
 
         input_plug = bn_info.get("input_plug")
         if not input_plug:
-            self.log.skip("Bump/Normal conversion skipped: no input connection", source=_SOURCE, nodes=(target_mat,))
+            message = "Bump/Normal conversion skipped: no input connection; check embedded texture paths"
+            self.log.warn(message, source=_SOURCE, nodes=(target_mat,))
+            outcome.issues.append(message)
             return outcome
 
         source_space = bn_info.get("normal_space")

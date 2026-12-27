@@ -5,6 +5,7 @@ import maya.cmds as cmds
 from ..config.loader import ConfigLoader
 from .rules import limitation_active, resolve_limitations
 from ..scene import node_utils
+from ..scene.texture_stats import texture_stats_scope
 from ..logger import get_logger
 from ..scene.prerequisites import apply_prerequisites
 from .attribute import AttributeConverter
@@ -14,6 +15,9 @@ from .displacement import DisplacementConverter
 from .results import ConversionResult, summarize_results
 
 _SOURCE = "MaterialConverter"
+_STANDARD_SURFACE_SLOT = "surfaceShader"
+_STANDARD_DISPLACEMENT_SLOT = "displacementShader"
+_STANDARD_SLOTS = (_STANDARD_SURFACE_SLOT, _STANDARD_DISPLACEMENT_SLOT)
 
 
 class MaterialConverter:
@@ -208,6 +212,7 @@ class MaterialConverter:
                     new_mat, source_config, target_config, target_renderer,
                     attr_info, cc_cache,
                     invert_attrs=self._resolve_inverted_attrs(source_mat, source_config),
+                    source_mat=source_mat,
                 )
                 if report.critical:
                     self.logger.error(
@@ -225,7 +230,7 @@ class MaterialConverter:
                     # phase below, so a later failure cannot leave a mixed scene.
                     disp_plan = self.disp_converter.prepare(
                         source_mat, new_mat, source_config, target_config,
-                        target_renderer, sgs)
+                        target_renderer, sgs, source_renderer=source_renderer)
                     result.issues.extend(disp_plan.issues)
                     if not disp_plan.ok:
                         self.logger.error(
@@ -242,37 +247,159 @@ class MaterialConverter:
 
             committed = self._commit_shading_engines(
                 result, source_mat, new_mat, sgs, disp_plan,
-                output_attr=target_config.material_output)
+                output_attr=target_config.material_output,
+                source_renderer=source_renderer,
+                target_renderer=target_renderer)
             if committed.converted:
                 # The Alpha Is Luminance fix mutates shared source texture
                 # nodes, so it must run only after the conversion and SG commit
-                # succeeded (including floating materials with no SGs).
-                try:
-                    alpha_issues = self.attr_converter.apply_alpha_luminance(
-                        new_mat, target_renderer, target_config)
-                except Exception as exc:
-                    self.logger.warn(
-                        f"Failed to apply Alpha Is Luminance fix for {new_mat}: {exc}",
-                        nodes=(new_mat,),
+                # succeeded (including floating materials with no SGs).  A
+                # cross-renderer export of a metallic-model material must leave
+                # those shared source textures untouched.
+                if self._metallic_model_alpha_guard(
+                        source_config, source_renderer, target_renderer):
+                    self.logger.debug(
+                        f"Skipping Alpha Is Luminance fix for {new_mat}: cross-renderer "
+                        f"conversion of a metallic-model source must not modify shared textures",
+                        nodes=(source_mat, new_mat),
                     )
-                    alpha_issues = [f"alphaIsLuminance fix failed: {exc}"]
-                if alpha_issues:
-                    committed.issues.extend(alpha_issues)
+                else:
+                    try:
+                        alpha_issues = self.attr_converter.apply_alpha_luminance(
+                            new_mat, target_renderer, target_config)
+                    except Exception as exc:
+                        self.logger.warn(
+                            f"Failed to apply Alpha Is Luminance fix for {new_mat}: {exc}",
+                            nodes=(new_mat,),
+                        )
+                        alpha_issues = [f"alphaIsLuminance fix failed: {exc}"]
+                    if alpha_issues:
+                        committed.issues.extend(alpha_issues)
             return committed
 
+    @staticmethod
+    def _metallic_model_alpha_guard(source_config, source_renderer, target_renderer):
+        """True when shared source textures must not be touched by alpha fixes.
+
+        A material with a declared metallic model derives its metallic channels
+        from source texture statistics; a cross-renderer conversion consumes
+        those textures, so mutating the shared source ``file`` nodes afterwards
+        would alter the user's source shader.  ``isinstance(..., dict)`` also
+        keeps MagicMock-backed configs from looking like a non-empty model.
+        """
+        if source_renderer == target_renderer:
+            return False
+        model = getattr(source_config, "metallic_model", None)
+        return isinstance(model, dict) and bool(model)
+
+    def _resolve_renderer_slots(self, renderer):
+        """Return ``(surface_slot, displacement_slot)`` from the config.
+
+        Falls back to Maya's standard slots when the config object has no
+        ``get_renderer_slots`` (mocks and older loaders) or returns an invalid
+        value, so tests and renderers without dedicated slots stay compatible.
+        """
+        getter = getattr(self.config, "get_renderer_slots", None)
+        if not callable(getter):
+            return _STANDARD_SLOTS
+        try:
+            slots = getter(renderer)
+        except Exception as exc:
+            self.logger.warn(
+                f"Failed to resolve shading engine slots for renderer {renderer!r}: {exc}; "
+                f"using standard slots",
+                source=_SOURCE,
+            )
+            return _STANDARD_SLOTS
+        if (isinstance(slots, (tuple, list)) and len(slots) == 2
+                and all(isinstance(slot, str) and slot for slot in slots)):
+            return (slots[0], slots[1])
+        self.logger.debug(
+            f"Renderer {renderer!r} returned invalid shading engine slots {slots!r}; "
+            f"using standard slots",
+            source=_SOURCE,
+        )
+        return _STANDARD_SLOTS
+
+    def _slot_exists(self, node, slot):
+        """Whether *slot* exists on *node*; standard SG slots are assumed present."""
+        if slot in _STANDARD_SLOTS:
+            return True
+        obj_exists = getattr(cmds, "objExists", None)
+        if not callable(obj_exists):
+            self.logger.debug(
+                f"Cannot query existence of {node}.{slot}; falling back to standard slot",
+                source=_SOURCE, nodes=(node,),
+            )
+            return False
+        plug = f"{node}.{slot}"
+        try:
+            return bool(obj_exists(plug))
+        except Exception as exc:
+            self.logger.warn(
+                f"Failed to query {plug}: {exc}; falling back to standard slot",
+                source=_SOURCE, nodes=(node,),
+            )
+            return False
+
+    def _resolve_node_slot(self, node, preferred, standard):
+        """Prefer a renderer-specific slot, falling back when it is absent."""
+        if not isinstance(preferred, str) or not preferred:
+            return standard
+        if preferred == standard or self._slot_exists(node, preferred):
+            return preferred
+        self.logger.debug(
+            f"{node} has no {preferred} slot; falling back to {standard}",
+            source=_SOURCE, nodes=(node,),
+        )
+        return standard
+
+    def _build_slot_map(self, sgs, source_renderer=None, target_renderer=None,
+                        disp_plan=None):
+        """Resolve the source/target surface and displacement slots per SG."""
+        src_pref_surface, src_pref_disp = self._resolve_renderer_slots(source_renderer)
+        tgt_pref_surface, tgt_pref_disp = self._resolve_renderer_slots(target_renderer)
+        plan_slots = getattr(disp_plan, "slots", None)
+        if not isinstance(plan_slots, dict):
+            plan_slots = {}
+        slot_map = {}
+        for sg in sgs:
+            planned_disp = plan_slots.get(sg)
+            target_disp = (
+                planned_disp
+                if isinstance(planned_disp, str) and planned_disp
+                else self._resolve_node_slot(
+                    sg, tgt_pref_disp, _STANDARD_DISPLACEMENT_SLOT)
+            )
+            slot_map[sg] = {
+                "source_surface": self._resolve_node_slot(
+                    sg, src_pref_surface, _STANDARD_SURFACE_SLOT),
+                "target_surface": self._resolve_node_slot(
+                    sg, tgt_pref_surface, _STANDARD_SURFACE_SLOT),
+                "source_displacement": self._resolve_node_slot(
+                    sg, src_pref_disp, _STANDARD_DISPLACEMENT_SLOT),
+                "target_displacement": target_disp,
+            }
+        return slot_map
+
     def _commit_shading_engines(self, result, source_mat, new_mat, sgs, disp_plan=None,
-                                output_attr="outColor"):
+                                output_attr="outColor", source_renderer=None,
+                                target_renderer=None):
         """Wire the new material into every SG as one transaction.
 
-        The previous surface/displacement wiring is snapshotted first.  If the
-        snapshot is incomplete the commit is aborted **before** anything is
-        rewired, because a failure could then not be rolled back and the scene
-        could be left half-wired.  If a connection fails after that, every SG
-        touched so far is restored and the material is reported as failed: a
-        half-converted scene where one SG renders the new material and another
-        still renders the old one must never be presented as success.
+        The previous slot wiring is snapshotted first.  If the snapshot is
+        incomplete or a target slot is occupied by an unrelated node the commit
+        is aborted **before** anything is rewired, because a failure could then
+        not be rolled back and the scene could be left half-wired.  If a
+        connection fails after that, every touched SG slot is restored and the
+        material is reported as failed: a half-converted scene where one SG
+        renders the new material and another still renders the old one must
+        never be presented as success.
         """
-        snapshot, unreadable = self._snapshot_sg_wiring(sgs)
+        slot_map = self._build_slot_map(
+            sgs, source_renderer=source_renderer,
+            target_renderer=target_renderer, disp_plan=disp_plan)
+        snapshot, unreadable = self._snapshot_sg_wiring(sgs, slot_map=slot_map)
         if unreadable:
             # Nothing has been rewired yet; abort so the transaction can never
             # leave a partially rewired scene behind.
@@ -290,37 +417,77 @@ class MaterialConverter:
             )
             return result
 
+        conflicts = self._find_wiring_conflicts(
+            snapshot, sgs, source_mat, new_mat, slot_map, disp_plan)
+        if conflicts:
+            result.sg_failures = conflicts
+            result.wired = 0
+            result.reason = "refusing to overwrite unrelated shading engine connection"
+            self.logger.error(
+                f"Aborting conversion of {source_mat}: existing shading engine connections "
+                f"belonging to other networks would be overwritten; nothing was rewired: "
+                f"{'; '.join(item['reason'] for item in conflicts)}",
+                nodes=(source_mat, new_mat, *[item["sg"] for item in conflicts]),
+            )
+            return result
+
         failures = []
         wired_nodes = []
-        disp_applied_sgs = []
+        touched_slots = set()
 
         for sg in sgs:
+            info = slot_map[sg]
+            target_surface = info["target_surface"]
+            target_plug = f"{sg}.{target_surface}"
             try:
-                cmds.connectAttr(f"{new_mat}.{output_attr}", f"{sg}.surfaceShader", force=True)
+                cmds.connectAttr(f"{new_mat}.{output_attr}", target_plug, force=True)
                 wired_nodes.append(sg)
-                self.logger.info(f"Reconnected shading engine: {new_mat}.{output_attr} -> {sg}.surfaceShader", nodes=(new_mat, sg))
+                touched_slots.add((sg, target_surface))
+                self.logger.info(
+                    f"Reconnected shading engine: {new_mat}.{output_attr} -> {target_plug}",
+                    nodes=(new_mat, sg))
             except Exception as exc:
-                reason = f"failed to connect {new_mat}.{output_attr} -> {sg}.surfaceShader: {exc}"
+                reason = f"failed to connect {new_mat}.{output_attr} -> {target_plug}: {exc}"
                 self.logger.error(reason, nodes=(new_mat, sg))
                 failures.append({"sg": sg, "reason": reason})
+                continue
+
+            # With a renderer-specific target slot the old source connection
+            # lives on a different slot.  Disconnect only connections owned by
+            # the converted source material; other renderers' slots are kept.
+            for slot, original in snapshot.get(sg, {}).items():
+                if slot == target_surface or not original:
+                    continue
+                if node_utils.node_name_from_plug(original) != source_mat:
+                    continue
+                try:
+                    cmds.disconnectAttr(original, f"{sg}.{slot}")
+                    touched_slots.add((sg, slot))
+                    self.logger.info(
+                        f"Disconnected old material connection: {original} -> {sg}.{slot}",
+                        nodes=(new_mat, source_mat, sg))
+                except Exception as exc:
+                    reason = (
+                        f"failed to disconnect old material {original} -> {sg}.{slot}: {exc}")
+                    self.logger.error(reason, nodes=(source_mat, sg))
+                    failures.append({"sg": sg, "reason": reason})
+                    break
 
         if disp_plan is not None and not failures:
             disp_failures = self.disp_converter.apply(disp_plan)
             failures.extend(disp_failures)
-            if disp_failures:
-                failed_disp_sgs = {item["sg"] for item in disp_failures}
-                # Displacement SGs that were committed before one failed must be
-                # restored too; the failed ones were never changed.
-                disp_applied_sgs = [entry["sg"] for entry in getattr(disp_plan, "entries", [])
-                                    if entry["sg"] not in failed_disp_sgs]
+            applied_slots = getattr(disp_plan, "applied_slots", None)
+            if isinstance(applied_slots, (list, tuple, set)):
+                for item in applied_slots:
+                    if (isinstance(item, (tuple, list)) and len(item) == 2
+                            and all(isinstance(part, str) for part in item)):
+                        touched_slots.add((item[0], item[1]))
+            else:
+                self._add_planned_disp_touched_slots(
+                    disp_plan, disp_failures, slot_map, touched_slots)
 
         if failures:
-            # Only restore SGs this commit actually rewrote: an SG whose connect
-            # never succeeded was never changed, so "restoring" it can only fail
-            # spuriously (e.g. on a locked plug) and wrongly report
-            # ``restored=False``.
-            touched = set(wired_nodes) | set(disp_applied_sgs)
-            restored = self._restore_sg_wiring(snapshot, touched)
+            restored = self._restore_sg_wiring(snapshot, touched_slots=touched_slots)
             result.restored = restored
             result.sg_failures = failures
             result.wired_before_rollback = len(wired_nodes)
@@ -354,57 +521,160 @@ class MaterialConverter:
 
         return result
 
-    def _snapshot_sg_wiring(self, sgs):
-        """Record the current surface/displacement upstream of every SG.
+    def _find_wiring_conflicts(self, snapshot, sgs, source_mat, new_mat,
+                               slot_map, disp_plan):
+        """Target slots whose existing connection belongs to an unrelated node."""
+        conflicts = []
+        disp_sgs = set()
+        planned_disp_nodes = {}
+        entries = getattr(disp_plan, "entries", None)
+        if isinstance(entries, (list, tuple)):
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                sg = entry.get("sg")
+                if isinstance(sg, str):
+                    disp_sgs.add(sg)
+                    if isinstance(entry.get("node"), str):
+                        planned_disp_nodes[sg] = entry["node"]
+        plan_source_nodes = getattr(disp_plan, "source_nodes", None)
+        if not isinstance(plan_source_nodes, dict):
+            plan_source_nodes = {}
+
+        for sg in sgs:
+            entry = snapshot.get(sg, {})
+            target_surface = slot_map[sg]["target_surface"]
+            existing = entry.get(target_surface)
+            if existing:
+                node = node_utils.node_name_from_plug(existing)
+                if node not in (source_mat, new_mat):
+                    conflicts.append({
+                        "sg": sg,
+                        "reason": (
+                            f"refusing to overwrite {sg}.{target_surface}: "
+                            f"connected to unrelated node {node}"),
+                    })
+            if sg in disp_sgs:
+                target_disp = slot_map[sg]["target_displacement"]
+                existing = entry.get(target_disp)
+                if existing:
+                    node = node_utils.node_name_from_plug(existing)
+                    source_node = plan_source_nodes.get(sg)
+                    if not isinstance(source_node, str) or not source_node:
+                        source_slot = slot_map[sg]["source_displacement"]
+                        plug = entry.get(source_slot)
+                        if not plug and source_slot != _STANDARD_DISPLACEMENT_SLOT:
+                            plug = entry.get(_STANDARD_DISPLACEMENT_SLOT)
+                        if plug:
+                            source_node = node_utils.node_name_from_plug(plug)
+                    allowed = {
+                        name for name in (source_node, planned_disp_nodes.get(sg))
+                        if isinstance(name, str) and name
+                    }
+                    if node not in allowed:
+                        conflicts.append({
+                            "sg": sg,
+                            "reason": (
+                                f"refusing to overwrite {sg}.{target_disp}: "
+                                f"connected to unrelated node {node}"),
+                        })
+        return conflicts
+
+    def _add_planned_disp_touched_slots(self, disp_plan, disp_failures,
+                                        slot_map, touched_slots):
+        """Fallback touched-slot bookkeeping for plans without ``applied_slots``."""
+        entries = getattr(disp_plan, "entries", None)
+        if not isinstance(entries, (list, tuple)):
+            return
+        failed_sgs = {
+            item.get("sg") for item in disp_failures if isinstance(item, dict)
+        }
+        plan_slots = getattr(disp_plan, "slots", None)
+        if not isinstance(plan_slots, dict):
+            plan_slots = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            sg = entry.get("sg")
+            if not isinstance(sg, str) or sg in failed_sgs:
+                continue
+            slot = plan_slots.get(sg)
+            if not isinstance(slot, str) or not slot:
+                slot = slot_map.get(sg, {}).get(
+                    "target_displacement", _STANDARD_DISPLACEMENT_SLOT)
+            touched_slots.add((sg, slot))
+
+    def _snapshot_sg_wiring(self, sgs, slot_map=None):
+        """Record the current upstream connection of every relevant SG slot.
 
         Returns ``(snapshot, unreadable)``.  ``unreadable`` lists
         ``(sg, attr, exc)`` for every slot whose read failed: such a snapshot
         must not be used, because a later commit failure could not be rolled
         back, so the caller aborts before touching the scene.
         """
+        if slot_map is None:
+            slot_map = self._build_slot_map(sgs)
         snapshot = {}
         unreadable = []
         for sg in sgs:
+            info = slot_map.get(sg, {})
+            candidates = [
+                info.get("source_surface"),
+                info.get("target_surface"),
+                info.get("source_displacement"),
+                info.get("target_displacement"),
+                _STANDARD_SURFACE_SLOT,
+                _STANDARD_DISPLACEMENT_SLOT,
+            ]
+            slots = list(dict.fromkeys(
+                slot for slot in candidates if isinstance(slot, str) and slot))
             entry = {}
-            for key, attr in (("surface", "surfaceShader"), ("displacement", "displacementShader")):
+            for attr in slots:
                 try:
                     conns = cmds.listConnections(
                         f"{sg}.{attr}", source=True, destination=False, plugs=True) or []
-                    entry[key] = conns[0] if conns else None
+                    entry[attr] = conns[0] if conns else None
                 except Exception as exc:
                     self.logger.warn(
                         f"Failed to snapshot {sg}.{attr}: {exc}",
                         nodes=(sg,),
                     )
-                    entry[key] = None
+                    entry[attr] = None
                     unreadable.append((sg, attr, exc))
             snapshot[sg] = entry
         return snapshot, unreadable
 
-    def _restore_sg_wiring(self, snapshot, touched=None):
+    def _restore_sg_wiring(self, snapshot, touched=None, touched_slots=None):
         """Restore snapshotted SG wiring; returns True when everything was restored.
 
-        Only SGs this commit actually rewrote are restored (``touched``): an SG
-        whose connect never succeeded was never changed, so attempting to
-        "restore" it can only fail spuriously and wrongly report
-        ``restored=False``.  ``touched=None`` restores every snapshot entry
-        (the historical behaviour).
-
-        The snapshot is always complete here: an unreadable snapshot aborts the
-        commit before it is called (see ``_snapshot_sg_wiring``).
+        ``touched_slots`` is a set of ``(sg, slot)`` pairs actually rewritten
+        by this commit; only those slots are restored.  When it is omitted,
+        ``touched`` may list SG names and every snapshotted slot of those SGs is
+        restored (the historical behaviour).
         """
-        touched = set(snapshot) if touched is None else set(touched)
+        legacy_keys = {
+            "surface": _STANDARD_SURFACE_SLOT,
+            "displacement": _STANDARD_DISPLACEMENT_SLOT,
+        }
+        selected_slots = set(touched_slots) if touched_slots is not None else None
+        touched_sgs = (
+            None if selected_slots is not None
+            else (set(snapshot) if touched is None else set(touched))
+        )
         restored_all = True
         restored_nodes = []
         for sg, entry in snapshot.items():
-            if sg not in touched:
-                continue
-            for key, attr in (("surface", "surfaceShader"), ("displacement", "displacementShader")):
-                original = entry.get(key)
+            for key, original in entry.items():
+                attr = legacy_keys.get(key, key)
+                if selected_slots is not None:
+                    if (sg, attr) not in selected_slots:
+                        continue
+                elif sg not in touched_sgs:
+                    continue
                 try:
                     if original is None:
                         # Only drop a connection we actually created; when the
-                        # commit never reached this SG there is nothing to undo.
+                        # commit never reached this slot there is nothing to undo.
                         conns = cmds.listConnections(
                             f"{sg}.{attr}", source=True, destination=False, plugs=True) or []
                         if not conns:
@@ -438,7 +708,11 @@ class MaterialConverter:
         a success).
         """
         try:
-            return (cmds.listConnections(f"{source_mat}.{output_attr}", type="shadingEngine") or [], True)
+            connected = cmds.listConnections(
+                f"{source_mat}.{output_attr}", type="shadingEngine") or []
+            # One SG can be fed through several renderer slots; keep the first
+            # occurrence so a material is never committed twice.
+            return (list(dict.fromkeys(connected)), True)
         except Exception as exc:
             self.logger.warn(f"Failed to query shading engines for {source_mat}: {exc}", nodes=(source_mat,))
             return ([], False)
@@ -525,6 +799,7 @@ class MaterialConverter:
             self.logger.error(f"Conversion raised for {mat}: {exc}", nodes=(mat,))
             return ConversionResult(material=mat, reason=f"conversion raised: {exc}")
 
+    @texture_stats_scope
     def convert_all(self, materials, target_node_type, on_progress=None):
         """Batch conversion with an optional per-material progress callback.
 
