@@ -2,9 +2,9 @@
 
 [English](USER_GUIDE.md) | **简体中文** · [首页](../README_zh.md)
 
-本指南介绍 Material Builder & Converter v1.1.1：如何启动窗口、六个界面标签页以及各自的日常操作。相关文档：[安装、升级与手动卸载](../INSTALL_zh.md) · [兼容性](COMPATIBILITY_zh.md) · [转换参考](../reference/CONVERSION_zh.md) · [颜色校正参考](../reference/COLOR_CORRECTION_zh.md) · [配置参考](../reference/CONFIGURATION_zh.md)。
+本指南介绍 Material Builder & Converter v1.1.2：如何启动窗口、六个界面标签页以及各自的日常操作。相关文档：[安装、升级与手动卸载](../INSTALL_zh.md) · [兼容性](COMPATIBILITY_zh.md) · [转换参考](../reference/CONVERSION_zh.md) · [颜色校正参考](../reference/COLOR_CORRECTION_zh.md) · [配置参考](../reference/CONFIGURATION_zh.md)。
 
-可以通过 `materialConvert` Shelf 按钮打开工具，或按[安装指南](../INSTALL_zh.md)手动启动。主窗口标题为 `Material Builder & Converter v1.1.1`，使用暗色主题；标签栏从左到右为：**Converter**、**Material Builder**、**Batch Builder**、**Colorspace**、**Node Tools** 和 **Log**。
+可以通过 `materialConvert` Shelf 按钮打开工具，或按[安装指南](../INSTALL_zh.md)手动启动。主窗口标题为 `Material Builder & Converter v1.1.2`，使用暗色主题；标签栏从左到右为：**Converter**、**Material Builder**、**Batch Builder**、**Colorspace**、**Node Tools** 和 **Log**。
 
 [材质转换](#converter) · [材质构建](#material-builder) · [批量构建](#batch-builder) · [色彩空间](#colorspace) · [节点工具](#node-tools) · [日志与配置校验](#log)
 
@@ -14,6 +14,7 @@
 - **撤销。** 批量转换、单次 Material Builder 构建、Batch Builder 批次、色彩空间写入和 file 节点规则开关都包裹在 Maya Undo chunk 中。一次 Ctrl+Z 将一个完整操作作为一个步骤撤销。转换会保留旧材质、颜色校正节点和中间节点在场景中，只改动着色引擎接线以及被转换的链接。
 - **反馈与日志。** 所有操作都把结构化记录写入同一个日志系统。视口结果横幅按严重级别显示：失败优先，其次是完成但存在问题，否则为成功（`failed > partial wiring > with issues > success`）；部分接线属于保留的诊断能力，通常表现为已回滚的失败。意外操作失败还会弹出错误窗口。警告和错误可携带节点引用，详见 **Log** 标签页。
 - **配置驱动的列表。** 目标材质、节点命名、凹凸/法线映射、颜色校正映射、色彩空间别名和贴图通道规则都来自 `config/` 下的 JSON 文件。新增已配置的材质类型后，Material Builder 与 Batch Builder 的目标列表会自动更新。
+- **自动操作报告。** 每个显式操作（Converter 转换、Material Builder 构建、Batch Builder 扫描与批量构建、Colorspace 操作、Node Tools 操作及配置校验）在提交被接受后自动保存一份 UTF-8 Markdown 报告：`logs/<场景文件名（不含扩展名）>/YYYY-MM-DD_HH-MM-SS_<操作类型>[_<渲染器>].md`。未保存场景使用 `Untitled`，同名场景共用目录，非法文件名字符会被替换；同秒或并发操作通过独占创建和追加序号避免覆盖。打开窗口、切换标签页不会生成文件。操作进行中按时间追加包含 DEBUG 在内的原始日志：非 DEBUG 记录写入后立即刷新，DEBUG 记录仅在距上次刷新至少 0.25 秒时刷新；结束时统一刷新并收尾，没有后台定时器或线程。结束后在文件开头写入结构化正文，末尾追加 `Detailed Log` 代码块。异常被正常收尾时报告仍会记录该错误；若最终整理失败或进程被强制中断，磁盘保留已经刷新的记录（尚未刷新的 DEBUG 缓冲可能丢失）。导出正文、全文及 Log 页 Copy 的文本会做尽力而为的脱敏（绝对路径脱敏为通常保留末段名称的形式，并替换当前用户名和机器名）；实时日志查看器本身不改写记录。报告写入失败只告警一次且不会中断业务，内存中的结构化正文仍可复制；全文仅在本次记录采集完整时可用，不可用时会明确提示。历史日志完全由用户自行管理，没有自动清理。
 
 <a id="converter"></a>
 ## 1. Converter（材质转换）
@@ -50,6 +51,13 @@
 2. 转换队列为空时操作报错停止；未选择目标类型时也会停止。node_type 已与目标相同的材质会被跳过，并以 `SKIP` 记录（`already ...`）。
 3. 对其余每个材质，转换器识别源与目标配置、创建目标材质、应用目标前置条件、传递属性，并处理凹凸/法线、颜色校正和置换，最后提交着色引擎接线。结果会汇总到日志和视口横幅。
 4. 批量过程中进度条显示已完成数/总数。完成后 Maya 会选中新转换的材质，标签页也会根据当前选择刷新材质列表。
+
+<a id="copy-report"></a>
+### Copy Report（转换快捷复制）
+
+- **Convert All Materials** 旁有一个分体下拉按钮 **Copy Report**。首次转换前和转换过程中保持禁用；一次转换结束后保存不可变报告快照，即使全部失败也可复制。切换目标、清空实时日志、切换场景或执行其他操作都不会改变最近一次转换报告；下一次转换完成后替换快照。
+- 主按钮和菜单项 **Copy Report** 默认把最近一次转换的英文 Markdown 正文复制到剪贴板（不含 `Detailed Log`），与磁盘文件正文一致。成功后按钮短暂显示 `Copied!`，不弹窗；剪贴板失败时给出提示并保持可重试。菜单 **Copy Full Report** 复制包含完整原始日志（含 DEBUG）的全文；**Open Report** 用系统默认程序打开报告文件；**Open Log Folder** 打开该报告所在目录。文件写入失败、最终化失败或被删除时，仍可从内存复制正文；全文仅在记录采集完整时可用，不可用时会明确提示而不会复制截断日志；不可用的文件操作会禁用或提示。
+- 转换报告正文依次包含 **Overview**、**Summary**、**Issues & Failures**、**Material Results**、**Network Changes**、**Diagnostics**，文件末尾另有 **Detailed Log**。Overview 展示结果、时间、Maya 版本、目标渲染器与材质、范围、耗时；Summary 分列正常成功与带问题成功，给出材料总数分母、百分比、成功率（空批次标为 n/a）及源材质类型分布；Issues & Failures 优先列出失败/警告的原因、插槽、参数值、场景影响、回滚状态和基于已知原因码的建议，并区分浮动材质与 SG 提交失败；Material Results 逐材质列出新旧名称、源类型、已接线/总 SG 数与状态；Network Changes 统计材质创建、SG 改接、凹凸/法线、置换、反转、颜色校正等操作，区分创建、替换、复用、提交与回滚并去重共享节点，无法完整确认影响范围时明确标注；Diagnostics 汇总重复诊断，空章节会省略。
 
 ### 转换结果
 
@@ -297,8 +305,8 @@ concrete-45_s050-g025.jpg   -> s050 与 g025 都需要处理
 
 - **Filter** 级别复选框：Error、Warn、Skip、Info 默认勾选；Ok 和 Debug 默认不勾选。不同级别有颜色区分，ERROR、WARN 和 OK 行加粗。
 - **View** 预设：**All** 显示全部级别与来源；**Validation** 显示 `ConfigValidator` 来源的 Error/Warn/Skip/Info；**Errors Only** 显示所有来源的 Error 和 Warn。切换预设会更新复选框与来源选择，文本搜索保持原样。
-- **Text** 按不区分大小写的方式在消息文本、来源和上下文值中过滤。**Source** 过滤到某个记录的来源（All Sources 恢复全部）。**Auto scroll** 勾选时在出现新记录时滚动到底部。**Clear** 清空共享日志缓冲和查看器；**Copy** 把当前可见的过滤后行按 `timestamp [LEVEL] source context message` 文本复制到剪贴板。
-- 表格列包括 Time、Level、Source、Context（`key=value`）和 Message。悬停提示包含完整日期时间、级别、来源、上下文和节点列表。状态行显示 `可见/总行数 shown`、记录被有界缓冲淘汰时的 dropped 数量与 critical 数量，以及缓冲容量（日志缓冲与 UI 模型均为 20000 条）。
+- **Text** 按不区分大小写的方式在消息文本、来源和上下文值中过滤。**Source** 过滤到某个记录的来源（All Sources 恢复全部）。**Auto scroll** 勾选时在出现新记录时滚动到底部。**Clear Log** 只清空共享实时日志缓冲和查看器，不会删除磁盘上的历史报告；历史日志请由用户自行删除。**Copy** 把当前可见的过滤后行按脱敏后的 `timestamp [LEVEL] source context message` 文本复制到剪贴板。**Open Log Folder** 打开当前场景对应的日志目录（目录不存在时按需创建）。
+- 表格列包括 Time、Level、Source、Context（`key=value`）和 Message。悬停提示包含完整日期时间、级别、来源、上下文和节点列表。状态行显示 `可见/总行数 shown`、记录被有界缓冲淘汰时的 dropped 数量与 critical 数量，以及缓冲容量（日志缓冲与 UI 模型均为 20000 条）。**内存与历史边界：** 实时 `Logger` 缓冲与 `LogModel` 保持 20,000 条上限；活动操作报告会话另行在内存中保留本次操作的全部记录，用于生成 `Detailed Log` 和 `Copy Full Report`，不受环形缓冲淘汰影响（超大操作会占用与日志量成比例的内存）。Converter 的最近一次报告快照在操作结束后保留正文和全文文本，更早历史仅保存在磁盘。
 - Log 标签页可见时每 150 ms 轮询一次；标签页隐藏时日志继续写入有界缓冲，但表格暂停更新，切回时会补拉（落后超过一整个缓冲时用快照整体替换）。
 - 右键点击带节点引用的日志行会显示 **Select Node: <名称>**（多个节点时为 **Select N Node(s)**），点击后在 Maya 中选中这些节点。没有节点引用的日志行不显示右键操作。节点引用是记录写入时的快照，选择前不会检查节点是否仍存在。
 

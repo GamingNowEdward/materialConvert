@@ -42,7 +42,17 @@ class BuilderContext:
         node = cmds.shadingNode(node_type, name=full_name, **create_modes.get(as_type, {'asUtility': True}))
         if hasattr(self, '_current_build_nodes'):
             self._current_build_nodes.append(node)
-        self.log.debug(f"Created {node_type} node {node} ({as_type})", source=_SOURCE, nodes=(node,))
+        self.log.debug(
+            f"Created {node_type} node {node} ({as_type})",
+            source=_SOURCE, nodes=(node,),
+            event="node_create",
+            details={
+                "prefix_key": prefix_key,
+                "node": node,
+                "node_type": node_type,
+                "as_type": as_type,
+            },
+        )
         return node
 
     def build_layered_node(self, base_name, suffix_key, layers=3):

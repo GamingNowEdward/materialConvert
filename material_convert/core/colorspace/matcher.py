@@ -95,7 +95,18 @@ class ColorSpaceMatcher:
             os.path.dirname(paths[node]), manual)) for node in nodes}
 
     def scan(self):
-        return list(self._fresh_matches().values())
+        results = list(self._fresh_matches().values())
+        counts = {}
+        for result in results:
+            key = result.state.value
+            counts[key] = counts.get(key, 0) + 1
+        self.log.debug(
+            f"Colorspace scan finished: {len(results)} file node(s)",
+            source=_SOURCE,
+            event="colorspace_scan",
+            details={"total": len(results), "counts": counts},
+        )
+        return results
 
     def apply_matched(self, results, revalidate=False):
         """Apply prematch colorspaces for MATCHED ``MatchResult`` entries only.
@@ -124,11 +135,21 @@ class ColorSpaceMatcher:
                         or fresh.prematch_colorspace != result.prematch_colorspace):
                     stale.append(result.file_node)
                     skip_count += 1
-                    self.log.warn(
+                    message = (
                         f"Colorspace recommendation for {result.file_node} is stale "
                         f"({result.prematch_colorspace!r} -> "
-                        f"{fresh.prematch_colorspace!r}); not applied",
+                        f"{fresh.prematch_colorspace!r}); not applied")
+                    self.log.warn(
+                        message,
                         source=_SOURCE,
+                        event="diagnostic",
+                        details={
+                            "reason_code": "colorspace_recommendation_stale",
+                            "critical": False,
+                            "channel": "colorspace",
+                            "node": result.file_node,
+                            "detail": message,
+                        },
                     )
                     continue
             assignments.append((result.file_node, result.prematch_colorspace))
@@ -155,9 +176,18 @@ class ColorSpaceMatcher:
                     applied.append(node)
                 except Exception as exc:
                     failed.append((node, exc))
+                    message = f"Failed to set ignoreColorSpaceFileRules on {node}: {exc}"
                     self.log.warn(
-                        f"Failed to set ignoreColorSpaceFileRules on {node}: {exc}",
+                        message,
                         source=_SOURCE,
+                        event="diagnostic",
+                        details={
+                            "reason_code": "colorspace_ignore_rule_failed",
+                            "critical": False,
+                            "channel": "colorspace",
+                            "node": node,
+                            "detail": message,
+                        },
                     )
         finally:
             try:
@@ -165,6 +195,18 @@ class ColorSpaceMatcher:
             except Exception as exc:
                 self.log.warn(f"Failed to close undo chunk: {exc}", source=_SOURCE)
 
+        self.log.debug(
+            f"Colorspace ignore-rule update: {len(applied)} applied, "
+            f"{len(failed)} failed",
+            source=_SOURCE,
+            event="colorspace_result",
+            details={
+                "action": "ignore_rules",
+                "nodes": list(file_nodes),
+                "applied": len(applied),
+                "failed": [[node, str(exc)] for node, exc in failed],
+            },
+        )
         return {"nodes": file_nodes, "applied": applied, "failed": failed}
 
     def _set_colorspaces(self, assignments, skip_count=0):
@@ -185,9 +227,18 @@ class ColorSpaceMatcher:
                     applied.append((node, colorspace))
                 except Exception as exc:
                     failed.append((node, exc))
+                    message = f"Failed to set color space on {node}: {exc}"
                     self.log.warn(
-                        f"Failed to set color space on {node}: {exc}",
+                        message,
                         source=_SOURCE,
+                        event="diagnostic",
+                        details={
+                            "reason_code": "colorspace_write_failed",
+                            "critical": False,
+                            "channel": "colorspace",
+                            "node": node,
+                            "detail": message,
+                        },
                     )
         finally:
             try:
@@ -195,6 +246,18 @@ class ColorSpaceMatcher:
             except Exception as exc:
                 self.log.warn(f"Failed to close undo chunk: {exc}", source=_SOURCE)
 
+        self.log.debug(
+            f"Colorspace assignments applied: {len(applied)} applied, "
+            f"{len(failed)} failed, {skip_count} skipped",
+            source=_SOURCE,
+            event="colorspace_result",
+            details={
+                "action": "apply",
+                "applied": [[node, colorspace] for node, colorspace in applied],
+                "failed": [[node, str(exc)] for node, exc in failed],
+                "skipped": skip_count,
+            },
+        )
         return {"applied": applied, "failed": failed, "skipped": skip_count}
 
     def match(self, file_node, ignore_aliases=()):

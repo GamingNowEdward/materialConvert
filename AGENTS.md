@@ -53,12 +53,13 @@
 
 ## 架构与模块边界
 
-- `material_convert/core/` 分域：`config/`、`scene/`、`texture/`、`conversion/`、`builder/`、`colorspace/`；根保留 `logger.py` 与五个公开入口（`ConfigLoader` / `MaterialConverter` / `node_utils` / `apply_prerequisites` / `apply_attr_prerequisites`，由 `core/__init__.py` 延迟加载）。子包 `__init__.py` 默认不导出子模块（仅 `colorspace/__init__.py` 延迟导出）；内部一律相对导入，不保留旧扁平路径转发。测试与外部脚本使用完整包名。
+- `material_convert/core/` 分域：`config/`、`scene/`、`texture/`、`conversion/`、`builder/`、`colorspace/`、`reporting/`；根保留 `logger.py` 与五个公开入口（`ConfigLoader` / `MaterialConverter` / `node_utils` / `apply_prerequisites` / `apply_attr_prerequisites`，由 `core/__init__.py` 延迟加载）。子包 `__init__.py` 默认不导出子模块（仅 `colorspace/__init__.py` 延迟导出）；内部一律相对导入，不保留旧扁平路径转发。测试与外部脚本使用完整包名。
 - 依赖方向由 `tests/test_core_architecture.py` 以 AST 守护：
   - `config` 无其他域依赖；
   - `scene` / `texture` 仅依赖 `config`；
   - `conversion` / `builder` 仅依赖 `config`、`scene`；
   - `colorspace` 仅依赖 `config`、`scene`、`texture`；
+  - `reporting` 仅依赖 `conversion`、`builder` 的结果模型；
   - 各域均可用 `logger`；
   - `core` 禁止导入 UI，禁止使用顶层 `core` / `ui` 或绝对内部导入。
 - 启动约定：`main.py` 通过 `importlib` 按路径加载 `material_convert` 包，使用独立执行作用域，禁止修改 `sys.path` 或接管其他工具顶层模块。旧 Shelf 可能没有 `__file__`、可能残留其他工具路径；只接受包含本项目专属包与配置的目录。重启先关闭旧窗口，操作进行中拒绝重载；只清理本项目拥有的 `material_convert` 包及子模块。
@@ -175,7 +176,8 @@ from . import QtWidgets, shiboken    # main_window.py
 
 ### 日志与错误处理
 
-- `core/logger.py`：`Logger`，结构化级别（ERROR/WARN/SKIP/INFO/DEBUG/OK）+ 环形缓冲 + `scope()` 上下文；UI 不注册回调，由 `ui/log_panel.py` 的嵌入式 `LogViewer` 在 Log 标签页可见时每 150ms 经单消费者 API `drain(after_seq)` 拉取（返回新记录 + 上次 drain 后被逐出的 `evicted_seqs`；落后超过一个完整缓冲区时返回 `reset=True` 全量快照）；标签页隐藏时暂停拉取，切回一次性补拉（必要时整体重同步）。
+- `core/logger.py`：`Logger`，结构化级别（ERROR/WARN/SKIP/INFO/DEBUG/OK）+ 环形缓冲 + `scope()` 上下文；可选 `event`/`details` 与独立于 `drain()` 的同步 `add_sink()`/`remove_sink()`；UI 不注册回调，由 `ui/log_panel.py` 的嵌入式 `LogViewer` 在 Log 标签页可见时每 150ms 经单消费者 API `drain(after_seq)` 拉取（返回新记录 + 上次 drain 后被逐出的 `evicted_seqs`；落后超过一个完整缓冲区时返回 `reset=True` 全量快照）；标签页隐藏时暂停拉取，切回一次性补拉（必要时整体重同步）。
+- `core/reporting/`：操作报告会话在内存保留本次全部记录（不受上述 20,000 条环形缓冲淘汰影响，内存随日志量增长）；刷新策略为非 DEBUG 立即刷新、DEBUG 距上次刷新至少 0.25 秒才刷新、结束时刷新收尾，无后台定时器或线程。最终化失败或强制中断只保证已刷新记录（未刷新 DEBUG 缓冲可能丢失）；结构化正文保留在内存，完整全文仅在记录采集完整时可用。导出报告与 Log Copy 文本做尽力而为的脱敏（路径、当前用户名、机器名），不修改实时日志记录。
 - 所有 `except` 必须 `as exc` 并写入 logger（至少 WARN）；禁止 `except: pass`、静默 early return、静默 fallback。`scripts/check_no_silent_pass.py` 以 AST 结构检查强制：每个 `except` 块必须记录日志、`raise`、调用 `report_terminal`，或带显式 `# noqa: silent-fallback <原因>`（仅用于连 stderr 都不可用的场景，如 `report_terminal` 自身）；`print`/`cmds.warning` 同样按 AST 检测。
 - core 业务代码禁止直接 `print()` 和 `cmds.warning()`，统一写入 `core.logger.get_logger()`；默认可见级别 ERROR/WARN/SKIP/INFO，属性级细节用 DEBUG（默认隐藏，用户可勾选）。
 - Logger 与 UI `LogModel` 共用 `DEFAULT_MAX_RECORDS`（20,000），两侧必须有界；UI 通过 `evicted_seqs` 同步移除 Logger 已淘汰行，保持两侧一致。

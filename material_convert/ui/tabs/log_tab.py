@@ -4,6 +4,7 @@ from ...core.logger import get_logger
 from ..log_panel import LogViewer
 from ..operation_state import OperationGuard
 from ..widgets import set_enabled
+from ..operation_report import begin_operation, finish_operation
 
 _SOURCE = "LogTab"
 
@@ -80,32 +81,42 @@ class LogTab:
         # nor be re-entered from within itself.
         if not self.guard.try_begin():
             return
+        session = begin_operation(
+            self.log, "ConfigValidation", scope="All JSON configuration files")
         set_enabled([self.validate_btn], False)
         self.log.info("Running JSON config validation in Maya...", source=_SOURCE)
         try:
-            validator = ConfigValidator(logger=self.log)
-            _, summary = validator.validate_all()
-            self.status_label.setText(
-                f"Last run: {summary['ok']} OK, {summary['error']} ERROR, "
-                f"{summary['warn']} WARN, {summary['skip']} SKIP, "
-                f"{summary['info']} INFO ({summary['total']} checks). "
-                f"Details in the log table below."
-            )
-            self.log.info(
-                f"--- DONE: {summary['ok']} OK, {summary['error']} ERROR, "
-                f"{summary['warn']} WARN, {summary['skip']} SKIP "
-                f"({summary['total']} checks) ---",
-                source=_SOURCE,
-            )
-            if summary["skip"]:
-                self.log.warn(
-                    f"{summary['skip']} item(s) skipped (missing renderer / empty "
-                    "mapping / common placeholder) - not errors.",
+            try:
+                validator = ConfigValidator(logger=self.log)
+                _, summary = validator.validate_all()
+                session.record_validation_summary(summary)
+                self.status_label.setText(
+                    f"Last run: {summary['ok']} OK, {summary['error']} ERROR, "
+                    f"{summary['warn']} WARN, {summary['skip']} SKIP, "
+                    f"{summary['info']} INFO ({summary['total']} checks). "
+                    f"Details in the log table below."
+                )
+                self.log.info(
+                    f"--- DONE: {summary['ok']} OK, {summary['error']} ERROR, "
+                    f"{summary['warn']} WARN, {summary['skip']} SKIP "
+                    f"({summary['total']} checks) ---",
                     source=_SOURCE,
                 )
-            if self.viewer:
-                self.viewer.apply_preset("validation")
+                if summary["skip"]:
+                    self.log.warn(
+                        f"{summary['skip']} item(s) skipped (missing renderer / empty "
+                        "mapping / common placeholder) - not errors.",
+                        source=_SOURCE,
+                    )
+                if self.viewer:
+                    self.viewer.apply_preset("validation")
+            except BaseException as exc:
+                finish_operation(session, error=exc)
+                raise
+            else:
+                finish_operation(session)
         finally:
+            finish_operation(session)
             # set_enabled tolerates an already-destroyed button, so closing the
             # window mid-validation no longer raises RuntimeError.
             set_enabled([self.validate_btn], True)

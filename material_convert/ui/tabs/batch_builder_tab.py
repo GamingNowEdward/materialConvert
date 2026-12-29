@@ -11,6 +11,7 @@ from ...core.texture.scanner import TextureScanner
 from ...core.texture.model import NEW_GROUP, TextureScanModel
 from ...core.builder.batch_builder import BatchBuilder
 from ...core.builder.results import summarize_build_results
+from ..operation_report import begin_operation, finish_operation
 
 _SOURCE = "BatchBuilderTab"
 
@@ -591,36 +592,67 @@ class BatchBuilderTab:
                 self.log.info(
                     "Rescan cancelled; manual edits were kept.", source=_SOURCE)
                 return
-        self._apply_custom_overrides()
-        recursive = self.cb_recursive.isChecked()
-        dataset = self.scanner.scan_candidates(
-            directory,
-            recursive=recursive,
-            separate_by_directory=self.cb_separate_dirs.isChecked(),
-            group_resolution_variants=self.cb_group_resolution.isChecked(),
-            standalone_bit_depths=self._parse_declared_bit_depths(),
+        if not self.guard.try_begin():
+            return
+        base_name = os.path.basename(os.path.normpath(directory)) or directory
+        scope = (
+            "Directory: %s | recursive=%s | separate_dirs=%s | "
+            "group_resolution=%s" % (
+                base_name,
+                bool(self.cb_recursive.isChecked()),
+                bool(self.cb_separate_dirs.isChecked()),
+                bool(self.cb_group_resolution.isChecked()),
+            )
         )
-        self.model = TextureScanModel(dataset)
-        self._file_problems = {}
-        self._active_filter = "all"
-        if self.filter_buttons.get("all") is not None:
-            self.filter_buttons["all"].setChecked(True)
-        if self.search_input is not None and self.search_input.text():
-            self.search_input.blockSignals(True)
-            self.search_input.clear()
-            self.search_input.blockSignals(False)
-        self.table.clearSelection()
-        self.table_legend.show()
-        self.table_legend.setText(
-            "Use This Texture confirms a choice. Hover over a channel for its settings "
-            "or a recommendation for its ranking.")
-        self._sync_legacy_scan_result()
-        self._preview_signature = self._current_scan_signature()
-        self._populate_table()
-        self._populate_materials_to_build()
-        self._update_summary()
-        self._update_stale_state()
-        self._update_action_states()
+        session = begin_operation(self.log, "BatchScan", scope=scope)
+        try:
+            try:
+                self._apply_custom_overrides()
+                recursive = self.cb_recursive.isChecked()
+                dataset = self.scanner.scan_candidates(
+                    directory,
+                    recursive=recursive,
+                    separate_by_directory=self.cb_separate_dirs.isChecked(),
+                    group_resolution_variants=self.cb_group_resolution.isChecked(),
+                    standalone_bit_depths=self._parse_declared_bit_depths(),
+                )
+                self.model = TextureScanModel(dataset)
+                stats = self.model.stats()
+                session.set_summary({
+                    "Material groups": stats.get("groups", 0),
+                    "Buildable materials": stats.get("buildable", 0),
+                    "Unresolved channels": stats.get("unresolved_channels", 0),
+                    "Unresolved groups": stats.get("unresolved_groups", 0),
+                    "Unparsed files": stats.get("unparsed", 0),
+                })
+                self._file_problems = {}
+                self._active_filter = "all"
+                if self.filter_buttons.get("all") is not None:
+                    self.filter_buttons["all"].setChecked(True)
+                if self.search_input is not None and self.search_input.text():
+                    self.search_input.blockSignals(True)
+                    self.search_input.clear()
+                    self.search_input.blockSignals(False)
+                self.table.clearSelection()
+                self.table_legend.show()
+                self.table_legend.setText(
+                    "Use This Texture confirms a choice. Hover over a channel for its settings "
+                    "or a recommendation for its ranking.")
+                self._sync_legacy_scan_result()
+                self._preview_signature = self._current_scan_signature()
+                self._populate_table()
+                self._populate_materials_to_build()
+                self._update_summary()
+                self._update_stale_state()
+                self._update_action_states()
+            except BaseException as exc:
+                finish_operation(session, error=exc)
+                raise
+            else:
+                finish_operation(session)
+        finally:
+            finish_operation(session)
+            self.guard.end()
 
     def _sync_legacy_scan_result(self):
         """Keep a lightweight legacy-shaped view for older callers/tests."""
@@ -1341,7 +1373,8 @@ class BatchBuilderTab:
                 )
                 return None
         return self._run_batch(
-            materials, target_node_type, use_full_chain, use_qss)
+            materials, target_node_type, use_full_chain, use_qss,
+            selection_label="Build Selected" if selected_only else "Build All")
 
     def _build_model_materials(self, selected_only):
         if self._is_stale():
@@ -1463,84 +1496,109 @@ class BatchBuilderTab:
             return []
         return self._run_batch(
             plan.materials, target_node_type, use_full_chain, use_qss,
-            adopted_count=plan.adopted_recommended_count, plan=plan)
+            adopted_count=plan.adopted_recommended_count, plan=plan,
+            selection_label="Build Selected" if selected_only else "Build All")
 
     def _run_batch(self, materials, target_node_type, use_full_chain,
-                   use_qss, adopted_count=0, plan=None):
+                   use_qss, adopted_count=0, plan=None,
+                   selection_label="Batch Build"):
         materials = list(materials)
         total = len(materials)
         if not self.guard.try_begin():
             return []
+        session = begin_operation(
+            self.log,
+            "BatchBuild",
+            config=self.config,
+            target_node_type=target_node_type,
+            scope="%s: %d material(s)" % (selection_label, total),
+        )
         try:
-            self.progress_bar.setMaximum(total)
-            self.progress_bar.setValue(0)
-            self.progress_bar.setVisible(True)
-            QtWidgets.QApplication.processEvents()
+            try:
+                self.progress_bar.setMaximum(total)
+                self.progress_bar.setValue(0)
+                self.progress_bar.setVisible(True)
+                QtWidgets.QApplication.processEvents()
 
-            def _on_progress(done, total_count, result):
-                # Throttle repaints: roughly every 5 materials and always the last one.
-                if done == total_count or done % 5 == 0:
-                    try:
-                        self.progress_bar.setValue(done)
-                        QtWidgets.QApplication.processEvents()
-                    except RuntimeError as exc:
-                        self.log.debug(f"Progress UI unavailable: {exc}", source=_SOURCE)
+                def _on_progress(done, total_count, result):
+                    # Throttle repaints: roughly every 5 materials and always the last one.
+                    if done == total_count or done % 5 == 0:
+                        try:
+                            self.progress_bar.setValue(done)
+                            QtWidgets.QApplication.processEvents()
+                        except RuntimeError as exc:
+                            self.log.debug(f"Progress UI unavailable: {exc}", source=_SOURCE)
 
-            results = self.batch_builder.build_all(
-                materials,
-                target_node_type,
-                use_full_chain=use_full_chain,
-                use_qss=use_qss,
-                on_progress=_on_progress,
-            )
-
-            self.progress_bar.setValue(total)
-            self.progress_bar.setVisible(False)
-
-            summary = summarize_build_results(results)
-            issue_results = [r for r in results if r.has_issues]
-            if issue_results:
-                self.log.warn(
-                    f"{summary['with_issues']} material(s) built with channel issue(s); "
-                    f"see the log for details",
-                    source=_SOURCE,
-                    nodes=tuple(r.new_material or r.material for r in issue_results),
+                results = self.batch_builder.build_all(
+                    materials,
+                    target_node_type,
+                    use_full_chain=use_full_chain,
+                    use_qss=use_qss,
+                    on_progress=_on_progress,
                 )
-            failed_results = [r for r in results if not r.built]
-            if failed_results:
-                self.log.error(
-                    f"{summary['failed']} material(s) failed to build; see the log for details",
-                    source=_SOURCE,
-                    nodes=tuple(r.new_material or r.material for r in failed_results),
+                session.record_build_results(results)
+                extra = {"Adopted recommended textures": adopted_count}
+                if plan is not None:
+                    extra.update({
+                        "Skipped conflicts": len(plan.skipped_conflicts),
+                        "Skipped missing files": len(plan.skipped_missing),
+                        "Skipped empty groups": len(plan.skipped_empty),
+                    })
+                session.set_extra_summary(extra)
+
+                self.progress_bar.setValue(total)
+                self.progress_bar.setVisible(False)
+
+                summary = summarize_build_results(results)
+                issue_results = [r for r in results if r.has_issues]
+                if issue_results:
+                    self.log.warn(
+                        f"{summary['with_issues']} material(s) built with channel issue(s); "
+                        f"see the log for details",
+                        source=_SOURCE,
+                        nodes=tuple(r.new_material or r.material for r in issue_results),
+                    )
+                failed_results = [r for r in results if not r.built]
+                if failed_results:
+                    self.log.error(
+                        f"{summary['failed']} material(s) failed to build; see the log for details",
+                        source=_SOURCE,
+                        nodes=tuple(r.new_material or r.material for r in failed_results),
+                    )
+                ok_message = f"{summary['built']} material(s) built"
+                if adopted_count:
+                    ok_message += f" ({adopted_count} recommended texture(s) adopted)"
+                    self.log.info(
+                        f"Execution summary: {adopted_count} recommended texture(s) "
+                        f"adopted for unresolved channels.",
+                        source=_SOURCE,
+                    )
+                show_result_banner(
+                    summary["failed"], summary["with_issues"],
+                    ok_message=ok_message,
                 )
-            ok_message = f"{summary['built']} material(s) built"
-            if adopted_count:
-                ok_message += f" ({adopted_count} recommended texture(s) adopted)"
-                self.log.info(
-                    f"Execution summary: {adopted_count} recommended texture(s) "
-                    f"adopted for unresolved channels.",
-                    source=_SOURCE,
-                )
-            show_result_banner(
-                summary["failed"], summary["with_issues"],
-                ok_message=ok_message,
-            )
-            self.last_build_report = {
-                "built": summary["built"],
-                "failed": summary["failed"],
-                "with_issues": summary["with_issues"],
-                "adopted_recommended": adopted_count,
-                "skipped_conflicts": (list(plan.skipped_conflicts)
+                self.last_build_report = {
+                    "built": summary["built"],
+                    "failed": summary["failed"],
+                    "with_issues": summary["with_issues"],
+                    "adopted_recommended": adopted_count,
+                    "skipped_conflicts": (list(plan.skipped_conflicts)
+                                          if plan is not None else []),
+                    "skipped_missing": (list(plan.skipped_missing)
+                                        if plan is not None else []),
+                    "skipped_empty": (list(plan.skipped_empty)
                                       if plan is not None else []),
-                "skipped_missing": (list(plan.skipped_missing)
-                                    if plan is not None else []),
-                "skipped_empty": (list(plan.skipped_empty)
-                                  if plan is not None else []),
-                "missing_files": ([item.path for item in plan.missing_files]
-                                  if plan is not None else []),
-            }
+                    "missing_files": ([item.path for item in plan.missing_files]
+                                      if plan is not None else []),
+                }
+            except BaseException as exc:
+                finish_operation(session, error=exc)
+                raise
+            else:
+                finish_operation(session)
             return results
         finally:
+            finish_operation(session)
             self.guard.end()
             try:
                 self.progress_bar.setVisible(False)

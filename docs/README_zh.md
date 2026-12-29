@@ -4,9 +4,11 @@
 
 在 Maya 中转换 Arnold、Redshift、RenderMan 与 V-Ray 的 PBR 材质。也可以从贴图创建单个或批量材质，检查贴图色彩空间，管理场景节点。
 
+每次显式操作还会在安装目录的 `logs/` 下保存包含结构化正文与原始 `Detailed Log` 的 Markdown 报告；Converter 标签页的 **Copy Report** 菜单可复制最近一次转换的正文或完整日志。详见 [Copy Report](guide/USER_GUIDE_zh.md#copy-report) 与 [Log 标签页与历史日志](guide/USER_GUIDE_zh.md#log)。
+
 ## 快速开始
 
-1. 下载 `materialConvert_v1.1.1.zip` 及同名 `.sha256` 校验文件。
+1. 下载 `materialConvert_v1.1.2.zip` 及同名 `.sha256` 校验文件。
 2. 校验压缩包哈希，并解压完整的顶层 `materialConvert/` 文件夹。
 3. 在 Maya 中把 `materialConvert/install.py` 拖入视口，按安装窗口提示操作。
 

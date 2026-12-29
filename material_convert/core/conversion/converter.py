@@ -95,6 +95,16 @@ class MaterialConverter:
                 f"Failed to rollback CC edges for {source_mat}: "
                 f"{'; '.join(failures)}",
                 nodes=(source_mat,),
+                event="cc_rollback",
+                details={
+                    "category": "color_correction",
+                    "action": "rollback",
+                    "node": source_mat,
+                    "material": source_mat,
+                    "restored": False,
+                    "failures": list(failures),
+                    "impact_uncertain": True,
+                },
             )
             if result.reason:
                 result.reason = f"{result.reason}; CC edge rollback failed"
@@ -132,6 +142,16 @@ class MaterialConverter:
                 f"Converting: {source_mat} ({self.config.get_display_name(source_node_type)}) "
                 f"-> {self.config.get_display_name(target_node_type)}",
                 nodes=(source_mat,),
+                event="material_start",
+                details={
+                    "material": source_mat,
+                    "source_type": source_node_type,
+                    "source_display": self.config.get_display_name(source_node_type),
+                    "target_type": target_node_type,
+                    "target_display": self.config.get_display_name(target_node_type),
+                    "source_renderer": source_renderer,
+                    "target_renderer": target_renderer,
+                },
             )
             self.logger.debug(f"Renderer path: {source_renderer} -> {target_renderer}")
 
@@ -160,6 +180,13 @@ class MaterialConverter:
                 self.logger.error(
                     f"Failed to enumerate shading engines for {source_mat}; conversion aborted",
                     nodes=(source_mat,),
+                    event="diagnostic",
+                    details={
+                        "reason_code": "shading_engine_query_failed",
+                        "critical": True,
+                        "material": source_mat,
+                        "channel": "shading_engine",
+                    },
                 )
                 result.reason = "failed to enumerate shading engines"
                 return result
@@ -170,17 +197,49 @@ class MaterialConverter:
             try:
                 new_mat = node_utils.create_target_material(target_node_type, base_name, logger=self.logger)
             except Exception as exc:
-                self.logger.error(f"Failed to create target material {target_node_type} ({base_name}): {exc}", nodes=(source_mat,))
+                self.logger.error(
+                    f"Failed to create target material {target_node_type} ({base_name}): {exc}",
+                    nodes=(source_mat,),
+                    event="diagnostic",
+                    details={
+                        "reason_code": "material_create_failed",
+                        "critical": True,
+                        "material": source_mat,
+                        "channel": "material",
+                        "target_type": target_node_type,
+                    },
+                )
                 result.reason = f"failed to create target material: {exc}"
                 return result
             result.new_material = new_mat
             result.created = True
-            self.logger.info(f"Created: {new_mat}", nodes=(new_mat,))
+            self.logger.info(
+                f"Created: {new_mat}",
+                nodes=(new_mat,),
+                event="material_creation",
+                details={
+                    "category": "material",
+                    "action": "create",
+                    "node": new_mat,
+                    "material": source_mat,
+                    "source_type": source_node_type,
+                    "target_type": target_node_type,
+                    "target_renderer": target_renderer,
+                },
+            )
 
             if not apply_prerequisites(new_mat, target_config, logger=self.logger):
                 self.logger.error(
                     f"Failed to apply prerequisites to {new_mat}; conversion aborted",
                     nodes=(new_mat,),
+                    event="diagnostic",
+                    details={
+                        "reason_code": "prerequisite_failed",
+                        "critical": True,
+                        "material": source_mat,
+                        "node": new_mat,
+                        "channel": "material",
+                    },
                 )
                 result.reason = "failed to apply prerequisites"
                 return result
@@ -204,6 +263,15 @@ class MaterialConverter:
                         f"Bump/Normal conversion failed for {source_mat}: "
                         f"{'; '.join(bump_outcome.critical) or 'unknown cause'}",
                         nodes=(source_mat, new_mat),
+                        event="diagnostic",
+                        details={
+                            "reason_code": "bump_normal_conversion_failed",
+                            "critical": True,
+                            "material": source_mat,
+                            "node": new_mat,
+                            "channel": "normal_bump",
+                            "critical_details": list(bump_outcome.critical),
+                        },
                     )
                     result.reason = "bump/normal conversion failed"
                     return result
@@ -219,6 +287,15 @@ class MaterialConverter:
                         f"Critical attribute transfer failure for {source_mat}: "
                         f"{'; '.join(report.critical)}",
                         nodes=(new_mat,),
+                        event="diagnostic",
+                        details={
+                            "reason_code": "attribute_transfer_critical",
+                            "critical": True,
+                            "material": source_mat,
+                            "node": new_mat,
+                            "channel": "attributes",
+                            "critical_details": list(report.critical),
+                        },
                     )
                     result.reason = "critical attribute transfer failure"
                     return result
@@ -237,11 +314,31 @@ class MaterialConverter:
                             f"Displacement preparation failed for {source_mat}: "
                             f"{'; '.join(disp_plan.critical) or 'unknown cause'}",
                             nodes=(source_mat, new_mat),
+                            event="diagnostic",
+                            details={
+                                "reason_code": "displacement_conversion_failed",
+                                "critical": True,
+                                "material": source_mat,
+                                "node": new_mat,
+                                "channel": "displacement",
+                                "critical_details": list(disp_plan.critical),
+                            },
                         )
                         result.reason = "displacement conversion failed"
                         return result
             except Exception as exc:
-                self.logger.error(f"Conversion failed for {source_mat}: {exc}", nodes=(source_mat,))
+                self.logger.error(
+                    f"Conversion failed for {source_mat}: {exc}",
+                    nodes=(source_mat,),
+                    event="diagnostic",
+                    details={
+                        "reason_code": "conversion_exception",
+                        "critical": True,
+                        "material": source_mat,
+                        "node": new_mat,
+                        "channel": "conversion",
+                    },
+                )
                 result.reason = f"conversion failed: {exc}"
                 return result
 
@@ -414,6 +511,17 @@ class MaterialConverter:
                 f"snapshotted, so a failed commit could not be rolled back; nothing was rewired: "
                 f"{'; '.join(item['reason'] for item in result.sg_failures)}",
                 nodes=(source_mat, new_mat, *[sg for sg, _attr, _exc in unreadable]),
+                event="sg_commit",
+                details={
+                    "category": "sg",
+                    "action": "abort",
+                    "reason_code": "snapshot_failed",
+                    "material": source_mat,
+                    "new_material": new_mat,
+                    "node": new_mat,
+                    "total_sgs": len(sgs),
+                    "failures": list(result.sg_failures),
+                },
             )
             return result
 
@@ -428,6 +536,17 @@ class MaterialConverter:
                 f"belonging to other networks would be overwritten; nothing was rewired: "
                 f"{'; '.join(item['reason'] for item in conflicts)}",
                 nodes=(source_mat, new_mat, *[item["sg"] for item in conflicts]),
+                event="sg_commit",
+                details={
+                    "category": "sg",
+                    "action": "abort",
+                    "reason_code": "wiring_conflict",
+                    "material": source_mat,
+                    "new_material": new_mat,
+                    "node": new_mat,
+                    "total_sgs": len(sgs),
+                    "failures": list(conflicts),
+                },
             )
             return result
 
@@ -443,9 +562,29 @@ class MaterialConverter:
                 cmds.connectAttr(f"{new_mat}.{output_attr}", target_plug, force=True)
                 wired_nodes.append(sg)
                 touched_slots.add((sg, target_surface))
+                connection_details = {
+                    "category": "sg",
+                    "action": "commit",
+                    "node": sg,
+                    "sg": sg,
+                    "slot": target_surface,
+                    "plug": target_plug,
+                    "material": source_mat,
+                    "source_material": source_mat,
+                    "target_material": new_mat,
+                }
+                replaced_connection = snapshot.get(sg, {}).get(target_surface)
+                if replaced_connection and \
+                        node_utils.node_name_from_plug(replaced_connection) != new_mat:
+                    connection_details["replaced_connection"] = replaced_connection
+                    connection_details["old_node"] = node_utils.node_name_from_plug(
+                        replaced_connection)
+                    connection_details["secondary_action"] = "replace"
                 self.logger.info(
                     f"Reconnected shading engine: {new_mat}.{output_attr} -> {target_plug}",
-                    nodes=(new_mat, sg))
+                    nodes=(new_mat, sg),
+                    event="sg_connection",
+                    details=connection_details)
             except Exception as exc:
                 reason = f"failed to connect {new_mat}.{output_attr} -> {target_plug}: {exc}"
                 self.logger.error(reason, nodes=(new_mat, sg))
@@ -467,7 +606,19 @@ class MaterialConverter:
                     touched_slots.add((sg, slot))
                     self.logger.info(
                         f"Disconnected old material connection: {original} -> {sg}.{slot}",
-                        nodes=(new_mat, source_mat, sg))
+                        nodes=(new_mat, source_mat, sg),
+                        event="sg_connection",
+                        details={
+                            "category": "sg",
+                            "action": "replace",
+                            "node": sg,
+                            "sg": sg,
+                            "slot": slot,
+                            "old_connection": original,
+                            "material": source_mat,
+                            "source_material": source_mat,
+                            "target_material": new_mat,
+                        })
                 except Exception as exc:
                     reason = (
                         f"failed to disconnect old material {original} -> {sg}.{slot}: {exc}")
@@ -501,6 +652,21 @@ class MaterialConverter:
                 f"{'were' if restored else 'were NOT fully'} restored: "
                 f"{'; '.join(item['reason'] for item in failures)}",
                 nodes=(source_mat, new_mat, *[item["sg"] for item in failures]),
+                event="sg_commit",
+                details={
+                    "category": "sg",
+                    "action": "rollback",
+                    "reason_code": "sg_commit_failed",
+                    "material": source_mat,
+                    "source_material": source_mat,
+                    "new_material": new_mat,
+                    "node": new_mat,
+                    "restored": bool(restored),
+                    "wired_before_rollback": len(wired_nodes),
+                    "total_sgs": result.total_sgs,
+                    "failures": list(failures),
+                    "sgs": list(sgs),
+                },
             )
             return result
 
@@ -510,16 +676,52 @@ class MaterialConverter:
             self.logger.info(
                 f"Reconnected {result.wired} shading engine(s); old material disconnected: {source_mat}",
                 nodes=(source_mat, new_mat, *wired_nodes),
+                event="sg_commit",
+                details={
+                    "category": "sg",
+                    "action": "commit",
+                    "material": source_mat,
+                    "source_material": source_mat,
+                    "new_material": new_mat,
+                    "node": new_mat,
+                    "wired": result.wired,
+                    "total_sgs": result.total_sgs,
+                    "sgs": list(wired_nodes),
+                },
             )
         elif result.total_sgs:
             self.logger.error(
                 f"No shading engine reconnected for {new_mat}: {result.total_sgs} shading engine(s) "
                 f"of {source_mat} still reference the old material",
                 nodes=(source_mat, new_mat),
+                event="sg_commit",
+                details={
+                    "category": "sg",
+                    "action": "abort",
+                    "reason_code": "no_sg_reconnected",
+                    "material": source_mat,
+                    "new_material": new_mat,
+                    "node": new_mat,
+                    "total_sgs": result.total_sgs,
+                },
             )
             result.reason = "shading engine reconnection failed"
         else:
-            self.logger.warn(f"No shading engine connected for {new_mat}", nodes=(new_mat,))
+            self.logger.warn(
+                f"No shading engine connected for {new_mat}",
+                nodes=(new_mat,),
+                event="sg_commit",
+                details={
+                    "category": "sg",
+                    "action": "commit",
+                    "material": source_mat,
+                    "new_material": new_mat,
+                    "node": new_mat,
+                    "wired": 0,
+                    "total_sgs": 0,
+                    "floating": True,
+                },
+            )
 
         return result
 
@@ -691,12 +893,33 @@ class MaterialConverter:
                 except Exception as exc:
                     restored_all = False
                     self.logger.error(
-                        f"Failed to restore {sg}.{attr}: {exc}", nodes=(sg,),
+                        f"Failed to restore {sg}.{attr}: {exc}",
+                        nodes=(sg,),
+                        event="sg_restore_failure",
+                        details={
+                            "category": "sg",
+                            "action": "rollback",
+                            "node": sg,
+                            "sg": sg,
+                            "slot": attr,
+                            "restored": False,
+                            "impact_uncertain": True,
+                            "failure": str(exc),
+                        },
                     )
         if restored_nodes:
+            unique_restored = list(dict.fromkeys(restored_nodes))
             self.logger.info(
                 f"Restored {len(set(restored_nodes))} shading engine(s) to their pre-conversion wiring",
-                nodes=tuple(dict.fromkeys(restored_nodes)),
+                nodes=tuple(unique_restored),
+                event="sg_restore",
+                details={
+                    "category": "sg",
+                    "action": "rollback",
+                    "restored": bool(restored_all),
+                    "restored_sgs": unique_restored,
+                    "nodes": unique_restored,
+                },
             )
         return restored_all
 
@@ -787,18 +1010,41 @@ class MaterialConverter:
             source_type = node_utils.identify_node_type(mat, logger=self.logger)
         except Exception as exc:
             message = f"Skipped {mat}: failed to identify node type: {exc}"
-            self.logger.warn(message, nodes=(mat,))
+            self.logger.warn(
+                message,
+                nodes=(mat,),
+                event="material_skipped",
+                details={"material": mat, "reason_code": "identify_failed",
+                         "reason": message, "target_type": target_node_type},
+            )
             return ConversionResult(material=mat, skipped=True, reason=message)
 
         if source_type == target_node_type:
             message = f"Skipped {mat}: already {self.config.get_display_name(target_node_type)}"
-            self.logger.skip(message, nodes=(mat,))
+            self.logger.skip(
+                message,
+                nodes=(mat,),
+                event="material_skipped",
+                details={"material": mat, "source_type": source_type,
+                         "target_type": target_node_type,
+                         "reason_code": "already_target", "reason": message},
+            )
             return ConversionResult(material=mat, skipped=True, reason=message)
 
         try:
             return self.convert(mat, target_node_type)
         except Exception as exc:
-            self.logger.error(f"Conversion raised for {mat}: {exc}", nodes=(mat,))
+            self.logger.error(
+                f"Conversion raised for {mat}: {exc}",
+                nodes=(mat,),
+                event="diagnostic",
+                details={
+                    "reason_code": "conversion_exception",
+                    "critical": True,
+                    "material": mat,
+                    "channel": "conversion",
+                },
+            )
             return ConversionResult(material=mat, reason=f"conversion raised: {exc}")
 
     @texture_stats_scope
@@ -861,6 +1107,14 @@ class MaterialConverter:
             f"{summary['skipped']} skipped, {summary['failed']} failed "
             f"in {elapsed:.3f}s ({avg_ms:.2f} ms/material) ===",
             source=_SOURCE,
+            event="batch_summary",
+            details={
+                "category": "conversion_batch",
+                "target_type": target_node_type,
+                "total": total,
+                "summary": dict(summary),
+                "elapsed_seconds": elapsed,
+            },
         )
         if summary["unwired"]:
             self.logger.warn(

@@ -2,7 +2,7 @@
 
 [English](COMPATIBILITY.md) | **简体中文** · [首页](../README_zh.md)
 
-本指南说明 materialConvert 当前配置支持的全部渲染器、材质、节点链和纹理功能的兼容性与已知限制，对应版本标识 `v1.1.1`。内容依据仓库内 `config/` 中的实际配置、转换与构建代码，以及当前已有的验证记录；验证记录只证明其明确列出的条件、资产和组合，不代表所有未被测组合的外观或像素等价。本指南没有新增或重新执行渲染。
+本指南说明 materialConvert 当前配置支持的全部渲染器、材质、节点链和纹理功能的兼容性与已知限制，对应版本标识 `v1.1.2`。内容依据仓库内 `config/` 中的实际配置、转换与构建代码，以及当前已有的验证记录；验证记录只证明其明确列出的条件、资产和组合，不代表所有未被测组合的外观或像素等价。本指南没有新增或重新执行渲染。
 
 ## 一、范围与图例
 
@@ -24,7 +24,7 @@
 
 ### 2.1 运行环境
 
-- **工具版本：** `VERSION` 为 `v1.1.1`；主窗口标题显示 `Material Builder & Converter v1.1.1`。
+- **工具版本：** `VERSION` 为 `v1.1.2`；主窗口标题显示 `Material Builder & Converter v1.1.2`。
 - **Maya：** Windows 上的 Maya 2024 及更高版本，使用 Maya 自带 PySide。工具运行时零外部依赖，只使用 `maya.cmds`。
 - **RenderMan：** `PxrSurface` 的转换与构建仅面向 **Maya 2027 上的 RenderMan for Maya 28.0**（插件 `RenderMan_for_Maya`）；`PxrColorCorrect`、`PxrBump`、`PxrNormalMap`、`PxrDisplace` 使用同一环境。其他 RenderMan 材质（例如 Radiance 或 PxrLayer 材质）未配置，其他 RenderMan 版本未验证。
 - **渲染器插件：** 转换或构建到某渲染器时需要该渲染器插件已安装且可加载。转换需要使用目标材质/节点类型；配置校验对未安装插件整组标为 SKIP，不误报拼写错误。

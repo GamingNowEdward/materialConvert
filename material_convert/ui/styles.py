@@ -40,6 +40,12 @@ QPushButton#setLocBtn:hover { background-color: #5D4D3E; color: white; border: 1
 QPushButton#execModifyBtn { background-color: #2b5c46; color: #8de8b8; }
 QPushButton#execModifyBtn:hover { background-color: #3b7c5e; color: white; border: 1px solid #00FFAD; }
 
+QToolButton#copyReportBtn {
+    background-color: #2E3D4D; color: #8DBAE8; border: 1px solid #3A4A5A;
+    border-radius: 4px; padding: 6px 10px; font-weight: bold; font-family: 'Segoe UI';
+}
+QToolButton#copyReportBtn:hover { background-color: #3E4D5D; color: white; border: 1px solid #00AFFF; }
+QToolButton#copyReportBtn:disabled { background-color: #30353b; color: #878f99; }
 QPushButton#convertBtn { background-color: #2b5c46; color: #8de8b8; }
 QPushButton#convertBtn:hover { background-color: #3b7c5e; color: white; border: 1px solid #00FFAD; }
 QPushButton#convertBtn:disabled { background-color: #30353b; color: #878f99; }

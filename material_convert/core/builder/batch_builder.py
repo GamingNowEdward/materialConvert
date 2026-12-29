@@ -67,18 +67,37 @@ class BatchBuilder:
             )
         except Exception as exc:
             failures = list(getattr(self.builder, "last_build_issues", []))
-            self.log.error(f"Failed to build {name}: {exc}", source=_SOURCE)
+            self.log.error(
+                f"Failed to build {name}: {exc}", source=_SOURCE,
+                event="build_result",
+                details={"material": name, "built": False, "reason": str(exc),
+                         "failures": failures},
+            )
             if failures:
                 self.log.warn(
                     f"{name}: failure detail(s): {'; '.join(failures)}",
                     source=_SOURCE,
+                    event="build_result_failures",
+                    details={"material": name, "failures": failures},
                 )
             return BuildResult(material=name, reason=str(exc), failures=failures)
 
         issues = list(getattr(self.builder, "last_build_issues", []))
         if issues:
-            self.log.warn(f"Built {name} with issue(s): {'; '.join(issues)}", source=_SOURCE, nodes=(new_mat,))
-        self.log.info(f"Built {name} -> {new_mat}", source=_SOURCE, nodes=(new_mat,))
+            self.log.warn(
+                f"Built {name} with issue(s): {'; '.join(issues)}",
+                source=_SOURCE, nodes=(new_mat,),
+                event="build_result",
+                details={"material": name, "new_material": new_mat, "built": True,
+                         "issues": issues},
+            )
+        self.log.info(
+            f"Built {name} -> {new_mat}",
+            source=_SOURCE, nodes=(new_mat,),
+            event="build_result",
+            details={"material": name, "new_material": new_mat, "built": True,
+                     "issues": issues},
+        )
         return BuildResult(material=name, new_material=new_mat, built=True, issues=issues)
 
     @texture_stats_scope
@@ -138,6 +157,14 @@ class BatchBuilder:
             f"{summary['failed']} failed in {elapsed:.3f}s "
             f"({avg_ms:.2f} ms/material) ===",
             source=_SOURCE,
+            event="batch_summary",
+            details={
+                "category": "build_batch",
+                "target_type": node_type,
+                "total": total,
+                "summary": dict(summary),
+                "elapsed_seconds": elapsed,
+            },
         )
         if summary["failed"]:
             self.log.warn(

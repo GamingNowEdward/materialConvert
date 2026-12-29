@@ -5,6 +5,8 @@ from ..operation_state import OperationGuard
 from ...core.builder.context import BuilderContext
 from ...core.logger import get_logger
 from ...core.builder.material_builder import MaterialBuilder
+from ...core.builder.results import BuildResult
+from ..operation_report import begin_operation, finish_operation
 
 _SOURCE = "BuilderTab"
 
@@ -171,14 +173,40 @@ class BuilderTab:
 
         if not self.guard.try_begin():
             return None
+        session = begin_operation(
+            self.log,
+            "MaterialBuild",
+            config=self.config,
+            target_node_type=node_type,
+            scope="%s | %d channel(s)" % (mat_base, len(input_paths)),
+        )
         try:
-            new_mat = self.builder.build(
-                node_type, mat_base, input_paths,
-                use_qss=self.cb_qss.isChecked(),
-                use_full_chain=self.cb_full_chain.isChecked(),
-                channel_options=channel_options,
-            )
-            self._last_operation_warnings = len(getattr(self.builder, "last_build_issues", []))
-            return new_mat
+            try:
+                new_mat = self.builder.build(
+                    node_type, mat_base, input_paths,
+                    use_qss=self.cb_qss.isChecked(),
+                    use_full_chain=self.cb_full_chain.isChecked(),
+                    channel_options=channel_options,
+                )
+                issues = list(getattr(self.builder, "last_build_issues", []))
+                self._last_operation_warnings = len(issues)
+                session.record_build_results([BuildResult(
+                    material=mat_base,
+                    new_material=new_mat,
+                    built=True,
+                    issues=issues,
+                )])
+                finish_operation(session)
+                return new_mat
+            except BaseException as exc:
+                failures = list(getattr(self.builder, "last_build_issues", []))
+                session.record_build_results([BuildResult(
+                    material=mat_base,
+                    reason=str(exc),
+                    failures=failures,
+                )])
+                finish_operation(session, error=exc)
+                raise
         finally:
+            finish_operation(session)
             self.guard.end()

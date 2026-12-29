@@ -32,6 +32,8 @@ class LogRecord:
     context: dict = field(default_factory=dict)
     message: str = ""
     nodes: tuple[str, ...] = ()
+    event: str = ""
+    details: dict = field(default_factory=dict)
 
 
 
@@ -97,6 +99,18 @@ _MAX_NODES_SUFFIX = "...(+{} more)"
 _CRITICAL_LEVELS = {LogLevel.ERROR, LogLevel.WARN}
 
 
+def _normalize_details(details):
+    """Return a shallow copy of optional structured event details."""
+    if details is None:
+        return {}
+    if isinstance(details, dict):
+        return dict(details)
+    try:
+        return {"value": details}
+    except Exception as exc:  # noqa: silent-fallback malformed details are kept as text
+        return {"text": str(exc)}
+
+
 class Logger:
     """Thread-safe bounded in-memory log store."""
 
@@ -113,10 +127,30 @@ class Logger:
         #: non-critical scan in ``_evict_for`` never re-walks it.
         self._scan_cursor = 0
         self._lock = threading.RLock()
+        self._sinks = []
 
-    def log(self, level: str, message: str, source: str = "", nodes=(), **context):
+    def add_sink(self, sink):
+        """Register a synchronous observer called with every new LogRecord.
+
+        Sinks are intentionally independent from the bounded ring buffer and
+        from the single-consumer ``drain()`` cursor used by the Log Viewer.
+        """
+        if not callable(sink):
+            raise TypeError("log sink must be callable")
+        with self._lock:
+            if sink not in self._sinks:
+                self._sinks.append(sink)
+
+    def remove_sink(self, sink):
+        with self._lock:
+            if sink in self._sinks:
+                self._sinks.remove(sink)
+
+    def log(self, level: str, message: str, source: str = "", nodes=(),
+            event=None, details=None, **context):
         level = str(level).upper()
         normalized_nodes = _normalize_nodes(nodes)
+        normalized_event = str(event).strip() if event else ""
         record = LogRecord(
             seq=0,
             ts=time.time(),
@@ -125,6 +159,8 @@ class Logger:
             context=self._merged_context(context),
             message=str(message),
             nodes=normalized_nodes,
+            event=normalized_event,
+            details=_normalize_details(details),
         )
 
         with self._lock:
@@ -142,27 +178,46 @@ class Logger:
                 context=record.context,
                 message=record.message,
                 nodes=record.nodes,
+                event=record.event,
+                details=record.details,
             )
             self._records.append(record)
+            sinks = list(self._sinks)
+        for sink in sinks:
+            try:
+                sink(record)
+            except Exception as exc:  # noqa: silent-fallback sink errors must not re-enter logger
+                try:
+                    import sys
+                    sys.stderr.write(
+                        "[materialConvert] log sink failed: %r\n" % (exc,))
+                except Exception as stderr_exc:  # noqa: silent-fallback terminal fallback failed
+                    del stderr_exc
         return record
 
-    def debug(self, message, source="", nodes=(), **context):
-        return self.log(LogLevel.DEBUG, message, source, nodes, **context)
+    def debug(self, message, source="", nodes=(), event=None, details=None, **context):
+        return self.log(LogLevel.DEBUG, message, source, nodes,
+                        event=event, details=details, **context)
 
-    def info(self, message, source="", nodes=(), **context):
-        return self.log(LogLevel.INFO, message, source, nodes, **context)
+    def info(self, message, source="", nodes=(), event=None, details=None, **context):
+        return self.log(LogLevel.INFO, message, source, nodes,
+                        event=event, details=details, **context)
 
-    def skip(self, message, source="", nodes=(), **context):
-        return self.log(LogLevel.SKIP, message, source, nodes, **context)
+    def skip(self, message, source="", nodes=(), event=None, details=None, **context):
+        return self.log(LogLevel.SKIP, message, source, nodes,
+                        event=event, details=details, **context)
 
-    def warn(self, message, source="", nodes=(), **context):
-        return self.log(LogLevel.WARN, message, source, nodes, **context)
+    def warn(self, message, source="", nodes=(), event=None, details=None, **context):
+        return self.log(LogLevel.WARN, message, source, nodes,
+                        event=event, details=details, **context)
 
-    def error(self, message, source="", nodes=(), **context):
-        return self.log(LogLevel.ERROR, message, source, nodes, **context)
+    def error(self, message, source="", nodes=(), event=None, details=None, **context):
+        return self.log(LogLevel.ERROR, message, source, nodes,
+                        event=event, details=details, **context)
 
-    def ok(self, message, source="", nodes=(), **context):
-        return self.log(LogLevel.OK, message, source, nodes, **context)
+    def ok(self, message, source="", nodes=(), event=None, details=None, **context):
+        return self.log(LogLevel.OK, message, source, nodes,
+                        event=event, details=details, **context)
 
     @contextmanager
     def scope(self, source: str = "", **context):

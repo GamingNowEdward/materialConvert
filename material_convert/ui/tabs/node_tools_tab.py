@@ -3,7 +3,9 @@ from ...core.builder.context import BuilderContext, DEFAULT_MATERIALS
 from ...core.config.loader import ConfigLoader
 from ...core.logger import get_logger
 from ...core.builder.material_builder import MaterialBuilder
+from ...core.reporting.session import active_session
 from ..operation_state import OperationGuard
+from ..operation_report import begin_operation, finish_operation
 
 _SOURCE = "NodeToolsTab"
 
@@ -29,9 +31,20 @@ class NodeToolsTab:
         """Run a scene-modifying action under the busy guard."""
         if not self.guard.try_begin():
             return
+        parts = [part for part in action.__name__.strip("_").split("_") if part]
+        operation = "NodeTools" + "".join(part[:1].upper() + part[1:] for part in parts)
+        session = begin_operation(self.log, operation, scope=action.__name__)
         try:
-            return action()
+            try:
+                result = action()
+            except BaseException as exc:
+                finish_operation(session, error=exc)
+                raise
+            else:
+                finish_operation(session)
+                return result
         finally:
+            finish_operation(session)
             self.guard.end()
 
     def build_ui(self):
@@ -125,12 +138,15 @@ class NodeToolsTab:
                 continue
             if materials:
                 all_materials.extend([m for m in materials if m not in DEFAULT_MATERIALS])
+        session = active_session(self.log)
         if all_materials:
             cmds.select(all_materials, replace=True)
             self.log.info(f"Selected {len(all_materials)} material node(s).", source=_SOURCE)
         else:
             cmds.select(clear=True)
             self.log.warn("No material nodes found to select.", source=_SOURCE)
+        if session is not None:
+            session.set_summary({"Selected nodes": len(all_materials)})
 
     def _select_all_file_nodes(self):
         try:
@@ -144,6 +160,9 @@ class NodeToolsTab:
         else:
             cmds.select(clear=True)
             self.log.warn("No file nodes found to select.", source=_SOURCE)
+        session = active_session(self.log)
+        if session is not None:
+            session.set_summary({"Selected nodes": len(nodes)})
 
     def _select_all_bump_nodes(self):
         bn_types = self.config.get_all_bn_types()
@@ -162,6 +181,9 @@ class NodeToolsTab:
         else:
             cmds.select(clear=True)
             self.log.warn("No bump/normal nodes found to select.", source=_SOURCE)
+        session = active_session(self.log)
+        if session is not None:
+            session.set_summary({"Selected nodes": len(nodes)})
 
     def _select_all_layer_textures(self):
         try:
@@ -175,6 +197,9 @@ class NodeToolsTab:
         else:
             cmds.select(clear=True)
             self.log.warn("No layeredTexture nodes found to select.", source=_SOURCE)
+        session = active_session(self.log)
+        if session is not None:
+            session.set_summary({"Selected nodes": len(nodes)})
 
     def _select_all_color_corrections(self):
         cc_types = self.config.get_all_cc_types()
@@ -193,6 +218,9 @@ class NodeToolsTab:
         else:
             cmds.select(clear=True)
             self.log.warn("No color correction nodes found to select.", source=_SOURCE)
+        session = active_session(self.log)
+        if session is not None:
+            session.set_summary({"Selected nodes": len(nodes)})
 
     def _rename_selected_sg(self):
         mats = cmds.ls(selection=True, materials=True)
@@ -202,6 +230,9 @@ class NodeToolsTab:
         for m in mats:
             self._rename_sg(m)
         self.log.info(f"Processed {len(mats)} material(s) SG rename.", source=_SOURCE)
+        session = active_session(self.log)
+        if session is not None:
+            session.set_summary({"Materials processed": len(mats)})
 
     def _rename_all_sg(self):
         all_mats = cmds.ls(materials=True)
@@ -209,6 +240,9 @@ class NodeToolsTab:
         for m in mats:
             self._rename_sg(m)
         self.log.info(f"Processed {len(mats)} material(s) SG rename.", source=_SOURCE)
+        session = active_session(self.log)
+        if session is not None:
+            session.set_summary({"Materials processed": len(mats)})
 
     def _rename_sg(self, mat):
         connections = cmds.listConnections(mat, type="shadingEngine") or []
@@ -255,3 +289,6 @@ class NodeToolsTab:
             source=_SOURCE,
             nodes=(f_node, p2d),
         )
+        session = active_session(self.log)
+        if session is not None:
+            session.set_summary({"Created file node": f_node, "From p2d": p2d})

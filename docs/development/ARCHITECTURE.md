@@ -34,7 +34,7 @@ The core has no renderer-specific branches or dedicated renderer modules. All re
 
 ## Core domains and dependency rules
 
-`material_convert.core` is split into six domains plus the root logger. Internal imports inside core are relative, and no legacy flat modules or forwarding shims remain.
+`material_convert.core` is split into seven domains plus the root logger. Internal imports inside core are relative, and no legacy flat modules or forwarding shims remain.
 
 | Domain | Responsibility | Allowed core dependencies |
 |---|---|---|
@@ -44,13 +44,14 @@ The core has no renderer-specific branches or dedicated renderer modules. All re
 | `conversion` | Material conversion orchestration, attributes, bump/normal, CC, displacement, shared rules, result models and pure CC encoding/mapping/parameter logic | `config`, `scene` |
 | `builder` | Material Builder, Batch Builder, shared builder context, build result models | `config`, `scene` |
 | `colorspace` | Name driver (pure), downstream channel BFS driver, color-space resolver and matching orchestrator | `config`, `scene`, `texture` |
+| `reporting` | Operation report sessions, structured event consumption, Markdown formatting, privacy redaction and history persistence | `conversion`, `builder` (result models only) |
 | root `logger` | Structured, bounded in-process logging | None |
 
 Additional dependency rules:
 
 - Any domain may use the root `logger`.
 - Core never imports the UI layer (`material_convert.ui`), never uses top-level imports such as `core`, `ui`, `main` or `material_convert`, and never resolves dynamic/relative imports outside `material_convert.core`.
-- Pure modules (`colorspace/models.py`, `colorspace/name_driver.py`, `config/schema.py`, `config/renderer_registry.py`, `config/cc_encoding.py`, `conversion/results.py`, `conversion/cc_mapping.py`, `conversion/cc_parameters.py`, `conversion/cc_algorithms.py`, `conversion/rules.py`, `builder/results.py`) work without Maya or Qt. Offline tests verify this in a clean subprocess that blocks `maya` and PySide imports, and verify that the root `config/` directory is resolved from the package location.
+- Pure modules (`colorspace/models.py`, `colorspace/name_driver.py`, `config/schema.py`, `config/renderer_registry.py`, `config/cc_encoding.py`, `conversion/results.py`, `conversion/cc_mapping.py`, `conversion/cc_parameters.py`, `conversion/cc_algorithms.py`, `conversion/rules.py`, `builder/results.py`, `reporting/*`) work without Maya or Qt. Offline tests verify this in a clean subprocess that blocks `maya` and PySide imports, and verify that the root `config/` directory is resolved from the package location.
 - `tests/test_core_architecture.py` enforces these boundaries with AST checks. Changing a dependency direction requires changing the architecture test and is treated as a deliberate design decision.
 
 ## Configuration and validation
@@ -178,7 +179,8 @@ All scene queries stay fresh across independent operations because node renames,
 | `filename_match` | Pure-function `lru_cache` for normalized stems and underscore regex patterns | Process lifetime; inputs are pure strings and config aliases, never Maya state |
 | `ColorSpaceMatcher` / `ChannelDriver` / `ColorSpaceResolver` | Material-node lookup cache, shader-type cache and available OCIO colorspace set | Cleared by `reset()` on every scan/revalidation; name driver is rebuilt from the shared loader before a scan; resolver OCIO cache is not dropped by a name-driver rebuild |
 | `ConfigValidator` | `_plugin_cache` of plugin load status | One `validate_all()` run; reset at the start |
-| `Logger` | Bounded ring buffer of structured records | Process-wide singleton; bounded, eviction tracked separately; not a scene cache |
+| `Logger` | Bounded ring buffer of structured records, optional event ids/details and synchronous sink subscriptions | Process-wide singleton; bounded, eviction tracked separately; not a scene cache |
+| `OperationSession` | Current operation's raw record list, structured event/diagnostic/network summaries, incremental report handle and completion snapshot | One explicit operation; nested starts share the session, finish/exception finalizes and releases it; never shared across operations |
 
 No cross-operation long-term cache of Maya nodes, connections or graph topology is allowed.
 
@@ -193,12 +195,13 @@ No cross-operation long-term cache of Maya nodes, connections or graph topology 
 | Batch Builder | Directory scan options, Include Subfolders, Separate by Directory, Group Resolution Variants, standalone bit-depth tokens, session-only Custom Channel Names editor, editable table/actions/undo edits, conflict-skip option, Build Selected / Build All via `BatchBuilder` |
 | Colorspace | Read-only Refresh table with match diagnostics, Apply Selected / Apply All Matched with revalidation, manual colorspace assignment, row selection sync and ignore-rules helper |
 | Node Tools | Config-driven node-type selections, shading-engine renaming, `file` creation from `place2dTexture` with attribute and UV/filter transfer |
-| Log | Config Validation controls plus the embedded global `LogViewer` |
+| Log | Config Validation controls, embedded global `LogViewer`, Open Log Folder and Clear Log (live log only); Config Validation also writes an operation report |
 
 Operation state and safety:
 
 - `OperationGuard` (Qt-free) implements `try_begin()` / `end()`; rejected re-entry logs a WARN and returns False. `end()` is called in a `finally` path and notifies the main window.
-- `MainWindow._set_busy` disables the registered submission widgets across all six tabs while any operation is running, preventing a second submission from another tab during `processEvents()` repaints. All Maya scene commands remain on the main thread; batches do not introduce background scene threads.
+- `MainWindow._set_busy` disables the registered submission widgets across all six tabs while any operation is running, preventing a second submission from another tab during `processEvents()` repaints. Unlocking calls each tab's `restore_action_states()` (for example Converter restores Copy Report availability from its latest snapshot). All Maya scene commands remain on the main thread; batches do not introduce background scene threads.
+- `ui/operation_report.py` is the UI adapter: after the guard accepts a submission it queries scene name/Maya version, starts an `OperationSession`, and finishes it on success, failure or exception; query/report/clipboard failures must never alter business results or mask original exceptions. Converter adds a split Copy Report button beside **Convert All Materials** (main button and menu Copy Report / Copy Full Report / Open Report / Open Log Folder); the snapshot lives in tab memory independent of disk files and live-log clearing, and stores body/full-text boundaries without parsing headings. The body is always copyable; full text is available only when capture completed, otherwise the related action is disabled and explained. Log's Open Log Folder opens the current scene log directory, while Clear Log clears only the shared live buffer and table.
 - Batch progress callbacks in the UI call `processEvents()` only every five materials and always on the final material, balancing responsiveness against overhead.
 - `ui/feedback.py` provides best-effort operation feedback: START/success banners, warning banners, error dialogs and `show_result_banner`. The severity order is failed > partial (wiring reached only some SGs) > with_issues > success. Logger failures fall back to the logger-independent stderr channel `report_terminal`; dialog/banner failures are logged and never alter business control flow; original exceptions are always re-raised.
 - Core never imports UI; feedback wrappers exist only in the UI layer.
@@ -208,7 +211,8 @@ Operation state and safety:
 `core/logger.py` implements a UI-agnostic `Logger` singleton:
 
 - Structured levels: `ERROR`, `WARN`, `SKIP`, `INFO`, `DEBUG`, `OK`.
-- `LogRecord` carries monotonic `seq`, timestamp, level, source, context, message and normalized `nodes` snapshot. `Logger.scope(source=..., **context)` is lexical: explicit source overrides the outer scope, empty source inherits, per-record `source=` overrides both, and context merges; both restore on exit.
+- `LogRecord` carries monotonic `seq`, timestamp, level, source, context, message, normalized `nodes` snapshot, and optional `event` and `details` dictionary. `Logger.add_sink()` / `remove_sink()` provide synchronous observers independent of the `drain()` cursor and bounded ring buffer; sink errors never affect the logging caller. Converter, Builder, colorspace and validator attach structured events to key records (preserving material, channel, reason code, parameter values, slots and nodes), and the report session aggregates diagnostics, network operations and business results as records arrive without parsing message text. `Logger.scope(source=..., **context)` is lexical: explicit source overrides the outer scope, empty source inherits, per-record `source=` overrides both, and context merges; both restore on exit.
+- `core/reporting/` is the pure-Python reporting domain: `session.py` starts recording after an explicit operation is accepted by the guard, exclusively creates `logs/<scene stem>/YYYY-MM-DD_HH-MM-SS_<operation>[_<renderer>].md` and incrementally appends raw logs at every level. Non-DEBUG records flush immediately; DEBUG records flush only when at least 0.25 seconds have elapsed since the previous flush; on completion it flushes and closes the file, writes the body plus `Detailed Log` to a same-directory temporary file and atomically replaces the report; there is no background timer or thread. Nested starts share one session; retries are independent. Finalization failure or force-interruption preserves flushed records (unflushed DEBUG text may be lost); an exception finalized normally is recorded as an error and still produces a report. Write failures warn once without falling back to another directory; the structured body stays in memory, while full text is available only when record capture completed and unavailable full-copy actions are disabled and explained rather than treating a truncated file as complete. An active session retains all records of that operation in memory for the full report, unaffected by eviction from the 20,000-record `Logger` ring buffer, so memory grows with log volume. `sanitize.py` applies best-effort redaction to exported text (paths, current username, machine name) and sanitizes filename components without rewriting live logger records; `formatting.py` centralizes raw-log lines and Markdown table/node/code-fence escaping; `report.py` builds Overview, Summary, Issues & Failures, Material Results, Network Changes and Diagnostics from `ConversionResult`/`summarize_results()` and structured events (empty sections omitted), with detailed raw logs appended only in the full document. `build_full_report()` preserves body boundaries; `ReportSnapshot` stores body and full text separately.
 - The buffer is a thread-safe bounded deque of `DEFAULT_MAX_RECORDS` (20,000) records. When full, an incoming ERROR/WARN evicts the oldest non-critical record when one exists (continuing from a scan cursor), otherwise the oldest record and increments `dropped_critical`; a non-critical record evicts the oldest record. `dropped` and `dropped_critical` expose eviction counts.
 - UI consumes logs through the single-consumer `drain(after_seq)` API, which returns new records, evicted sequence numbers and a `reset` signal when the caller is more than one full buffer behind or eviction history is no longer available. `poll(after_seq)` is available for simple readers.
 - `LogViewer` polls every 150 ms only while the Log tab is visible; hiding pauses polling, and showing drains immediately with reset/catch-up. `LogModel` uses the same 20,000 limit, removes evicted rows by sequence and supports level/source/text filters, presets, clear/copy and selecting nodes from a row.

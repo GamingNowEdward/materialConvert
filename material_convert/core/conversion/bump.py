@@ -127,6 +127,22 @@ class BumpConverter:
                 f"Bump/Normal: reconnected existing {src_node} -> {new_mat}.{new_bump_attr}",
                 source=_SOURCE,
                 nodes=(src_node, new_mat),
+                event="bump_normal",
+                details={
+                    "category": "bump_normal",
+                    "action": "reuse",
+                    "kind": "unknown",
+                    "node": src_node,
+                    "material": new_mat,
+                    "source_material": source_mat,
+                    "target_material": new_mat,
+                    "shared": True,
+                    "impact_uncertain": True,
+                    "impact": (
+                        "Reused existing bump/normal node; the source and converted "
+                        "materials share this node and its exact downstream scope "
+                        "was not re-inspected."),
+                },
             )
             return TransferOutcome()
         except Exception as exc:
@@ -285,6 +301,15 @@ class BumpConverter:
             self.log.debug(
                 f"Reusing existing file node {existing} for {bn_node}",
                 source=_SOURCE, nodes=(bn_node, existing),
+                event="node_create",
+                details={
+                    "category": "bump_normal",
+                    "action": "reuse",
+                    "node": existing,
+                    "helper": "file",
+                    "shared": True,
+                    "impact": "Existing materialized normal texture file node reused.",
+                },
             )
             return existing, True
 
@@ -309,7 +334,17 @@ class BumpConverter:
                 source=_SOURCE, nodes=(bn_node,),
             )
             return None, False
-        self.log.debug(f"Created file node {file_node} for {bn_node}", source=_SOURCE, nodes=(file_node,))
+        self.log.debug(
+            f"Created file node {file_node} for {bn_node}",
+            source=_SOURCE, nodes=(file_node,),
+            event="node_create",
+            details={
+                "category": "bump_normal",
+                "action": "create",
+                "node": file_node,
+                "helper": "file",
+            },
+        )
         self._tag_embedded_file(file_node, bn_node)
         if self._file_index is not None and file_node not in self._file_index:
             # Keep the batch-scoped index fresh: the same legacy node is collected
@@ -506,6 +541,14 @@ class BumpConverter:
                     self.log.debug(
                         f"Reusing existing place2dTexture {node} from {bn_node}",
                         source=_SOURCE, nodes=(bn_node, node),
+                        event="node_create",
+                        details={
+                            "category": "bump_normal",
+                            "action": "reuse",
+                            "node": node,
+                            "helper": "place2dTexture",
+                            "shared": True,
+                        },
                     )
                     return node
             except Exception as exc:
@@ -524,7 +567,17 @@ class BumpConverter:
                 source=_SOURCE, nodes=(bn_node,),
             )
             return None
-        self.log.debug(f"Created place2dTexture {p2d} for {bn_node}", source=_SOURCE, nodes=(bn_node, p2d))
+        self.log.debug(
+            f"Created place2dTexture {p2d} for {bn_node}",
+            source=_SOURCE, nodes=(bn_node, p2d),
+            event="node_create",
+            details={
+                "category": "bump_normal",
+                "action": "create",
+                "node": p2d,
+                "helper": "place2dTexture",
+            },
+        )
         return p2d
 
     def _find_bn_node(self, material):
@@ -574,7 +627,19 @@ class BumpConverter:
         input_plug = bn_info.get("input_plug")
         if not input_plug:
             message = "Bump/Normal conversion skipped: no input connection; check embedded texture paths"
-            self.log.warn(message, source=_SOURCE, nodes=(target_mat,))
+            self.log.warn(
+                message,
+                source=_SOURCE,
+                nodes=(target_mat,),
+                event="diagnostic",
+                details={
+                    "reason_code": "bump_input_missing",
+                    "critical": False,
+                    "material": target_mat,
+                    "channel": "normal" if is_normal else "bump",
+                    "detail": message,
+                },
+            )
             outcome.issues.append(message)
             return outcome
 
@@ -587,11 +652,20 @@ class BumpConverter:
                 f"Target {target_renderer} cannot express object-space normals; "
                 f"the map will be interpreted in the renderer default space",
                 source=_SOURCE, nodes=(target_mat,),
+                event="diagnostic",
+                details={
+                    "reason_code": "normal_space_unsupported",
+                    "critical": False,
+                    "material": target_mat,
+                    "channel": "normal",
+                    "source_space": source_space,
+                    "target_renderer": target_renderer,
+                },
             )
 
         if tgt_mapping.is_material_attribute:
             self._convert_to_material(bn_info, target_mat, tgt_mapping, input_plug,
-                                      outcome, source_space)
+                                      outcome, source_space, is_normal=is_normal)
         else:
             self._convert_to_node(bn_info, target_mat, tgt_mapping,
                                   target_renderer, is_normal, source_name, input_plug,
@@ -624,7 +698,7 @@ class BumpConverter:
             self.log.warn(f"Failed to set is_normal on {node}: {exc}", source=_SOURCE, nodes=(node,))
 
     def _convert_to_material(self, bn_info, target_mat, tgt_mapping, input_plug,
-                             outcome, source_space):
+                             outcome, source_space, is_normal=False):
         scale_attr = tgt_mapping.scale
         input_attr = tgt_mapping.input
 
@@ -648,9 +722,32 @@ class BumpConverter:
         self._apply_normal_mode(target_mat, tgt_mapping, source_space, outcome)
 
         if outcome.ok:
-            self.log.info("Bump/Normal: converted to material attributes", source=_SOURCE, nodes=(target_mat,))
+            self.log.info(
+                "Bump/Normal: converted to material attributes",
+                source=_SOURCE, nodes=(target_mat,),
+                event="bump_normal",
+                details={
+                    "category": "normal" if is_normal else "bump",
+                    "action": "create",
+                    "kind": "normal" if is_normal else "bump",
+                    "node": target_mat,
+                    "material": target_mat,
+                    "channel": "normal_bump",
+                    "mode": "material_attribute",
+                },
+            )
         else:
-            self.log.warn("Bump/Normal: material-attribute conversion incomplete", source=_SOURCE, nodes=(target_mat,))
+            self.log.warn(
+                "Bump/Normal: material-attribute conversion incomplete",
+                source=_SOURCE, nodes=(target_mat,),
+                event="diagnostic",
+                details={
+                    "reason_code": "bump_normal_incomplete",
+                    "critical": True,
+                    "material": target_mat,
+                    "channel": "normal" if is_normal else "bump",
+                },
+            )
 
     def _convert_to_node(self, bn_info, target_mat, tgt_mapping,
                          target_renderer, is_normal, source_name, input_plug,
@@ -719,6 +816,32 @@ class BumpConverter:
                     self.log.warn(f"Failed to connect {bn_node} -> {target_mat}.{bump_attr}: {exc}", source=_SOURCE, nodes=(bn_node, target_mat))
 
         if outcome.ok:
-            self.log.info(f"Bump/Normal: converted to {tgt_mapping.node_type} node", source=_SOURCE, nodes=(bn_node, target_mat))
+            self.log.info(
+                f"Bump/Normal: converted to {tgt_mapping.node_type} node",
+                source=_SOURCE, nodes=(bn_node, target_mat),
+                event="bump_normal",
+                details={
+                    "category": "normal" if is_normal else "bump",
+                    "action": "create",
+                    "kind": "normal" if is_normal else "bump",
+                    "node": bn_node,
+                    "material": target_mat,
+                    "channel": "normal_bump",
+                    "mode": "node",
+                    "node_type": tgt_mapping.node_type,
+                    "normal_space": source_space,
+                },
+            )
         else:
-            self.log.warn(f"Bump/Normal: conversion to {tgt_mapping.node_type} node incomplete", source=_SOURCE, nodes=(bn_node, target_mat))
+            self.log.warn(
+                f"Bump/Normal: conversion to {tgt_mapping.node_type} node incomplete",
+                source=_SOURCE, nodes=(bn_node, target_mat),
+                event="diagnostic",
+                details={
+                    "reason_code": "bump_normal_incomplete",
+                    "critical": True,
+                    "material": target_mat,
+                    "node": bn_node,
+                    "channel": "normal" if is_normal else "bump",
+                },
+            )

@@ -108,7 +108,8 @@ CI 没有多平台矩阵，不运行 mayapy 套件，也不打包或上传发行
 | 构建器与贴图 | `test_builder_context.py`、`test_material_builder.py`、`test_batch_builder.py`、`test_batch_builder_editing.py`、`test_batch_builder_tab.py`、`test_texture_candidates.py`、`test_texture_scanner.py`、`test_filename_match.py` | 命名/连接、构建链路与 issue、批量构建调度、可编辑扫描模型与 offscreen Qt 表格操作、候选项/分组/构建计划、扫描解析与共用文件名匹配 |
 | 色彩空间 | `test_colorspace.py`、`test_colorspace_tab.py` | Name/channel driver、角色解析、匹配状态、证据完整性、应用/重新验证、offscreen Colorspace 标签页行为 |
 | 节点工具、日志、UI 与启动 | `test_node_utils.py`、`test_prerequisites.py`、`test_logger.py`、`test_log_model.py`、`test_feedback.py`、`test_busy_guard.py`、`test_main_entry.py` | stub 下的节点工具、前置条件字典、有界 logger 与镜像 UI 模型、best-effort 反馈、重入守卫、真实启动器隔离 |
-| 安装器与发行 | `test_installer.py`、`test_release_build.py` | 拖拽安装器对话框、Shelf 标记/更新/保存、部分更新回滚、复制/原地模式与备份、严格白名单 ZIP 与 SHA256 sidecar、更新日志、工作流断言 |
+| 操作报告与历史日志 | `test_operation_report.py`、`test_operation_report_ui.py` | Logger 可选事件/详情与独立 sink、嵌套/重试与会话边界、文件名冲突/未保存与同名场景/目录删除重建、增量写入与刷新（非 DEBUG 立即刷新、DEBUG 0.25 秒节流、无后台定时器）与最终化失败保留部分文件、写入失败单次告警与内存回退、导出文本脱敏、Markdown 表格/节点/围栏转义、混合/全成功/全失败/回滚失败/浮动材质报告、超过 20000 条日志的完整采集、Copy Report/Copy Full Report 菜单与按钮状态、剪贴板失败重试、跨场景/清空实时日志快照隔离、文件删除与写入失败回退、显示过滤不影响报告、Open Log Folder 与 Clear Log 保留磁盘历史、窗口/切换标签不产生文件 |
+| 安装器与发行 | `test_installer.py`、`test_release_build.py` | 拖拽安装器对话框、Shelf 标记/更新/保存、部分更新回滚、复制/原地模式与备份、复制更新保留 `logs/` 历史、发行包排除日志与 `.gitignore`、严格白名单 ZIP 与 SHA256 sidecar、更新日志、工作流断言 |
 
 `test_core_architecture.py` 编码 [ARCHITECTURE_zh.md](ARCHITECTURE_zh.md)（[English](ARCHITECTURE.md)）中的域依赖规则，并验证 core 没有导入 UI、没有使用绝对或顶层内部导入。
 
@@ -175,7 +176,7 @@ python scripts/isolated_render_threads.py run --report <report.json> --render-ex
 ```
 python scripts/build_release.py --validate-only
 python scripts/build_release.py --output dist
-python scripts/verify_release_package.py --archive dist/materialConvert_v1.1.1.zip
+python scripts/verify_release_package.py --archive dist/materialConvert_v1.1.2.zip
 ```
 
 `build_release.py --validate-only` 只审计不写文件：
@@ -204,7 +205,8 @@ python scripts/verify_release_package.py --archive dist/materialConvert_v1.1.1.z
 6. 批次进行中重复点击、切换标签页并提交、关闭窗口以及注入异常：不发生重入，按钮与进度恢复。
 7. 启动场景：缺失 `__file__`、外来 `__file__`、残留 `main` 模块、已有其他工具导入 `core`/`ui`，以及忙碌时重载——正确根目录加载且忙碌窗口不被重载。
 8. Colorspace：重新验证时跳过过期建议；不完整的仅通道证据降级为 `AMBIGUOUS`；打开 Log 不改变 Maya 选择，右键 Select Node 只选择记录的节点。
-9. Log 标签页：隐藏时暂停轮询、显示时补齐；被淘汰的行从表格移除；Config Validation 将不可用插件记为 SKIP 而非 ERROR。
+9. Log 标签页：隐藏时暂停轮询、显示时补齐；被淘汰的行从表格移除；Config Validation 将不可用插件记为 SKIP 而非 ERROR；Clear Log 不删除历史报告，Open Log Folder 打开当前场景目录。
+10. Converter 的 Copy Report：首次转换前/转换中禁用，完成后主按钮复制正文并与文件正文一致，Copy Full Report 含完整 DEBUG，Open Report/Open Log Folder 打开报告文件和本次报告目录；文件被删除或写入失败时从内存复制正文，剪贴板失败提示并可重试。
 
 ## 开发工作流
 

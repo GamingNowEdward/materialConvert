@@ -217,6 +217,21 @@ class DisplacementConverter:
 
                 entry = {"node": node, "output": output}
                 disp_by_source[key] = entry
+            else:
+                self.log.debug(
+                    f"Reusing shared displacement node {entry['node']} for {sg}",
+                    source=_SOURCE,
+                    nodes=(entry["node"], sg),
+                    event="displacement",
+                    details={
+                        "category": "displacement",
+                        "action": "reuse",
+                        "node": entry["node"],
+                        "sg": sg,
+                        "shared": True,
+                        "impact": "Shared source displacement reused one target node across shading engines.",
+                    },
+                )
 
             plan.entries.append({"sg": sg, "node": entry["node"], "output": entry["output"]})
             plan.slots[sg] = target_slot
@@ -232,6 +247,14 @@ class DisplacementConverter:
             f"ready, {skipped} skipped, {failed} failed",
             source=_SOURCE,
             nodes=(source_mat,),
+            event="displacement_prepare",
+            details={
+                "material": source_mat,
+                "converted": converted,
+                "skipped": skipped,
+                "failed": failed,
+                "target_renderer": target_renderer,
+            },
         )
         return plan
 
@@ -264,10 +287,34 @@ class DisplacementConverter:
                     f"Connected displacement {node}.{attr} -> {sg}.{slot}",
                     source=_SOURCE,
                     nodes=(node, sg),
+                    event="displacement",
+                    details={
+                        "category": "displacement",
+                        "action": "commit",
+                        "node": node,
+                        "sg": sg,
+                        "slot": slot,
+                        "output": attr,
+                        "plug": f"{sg}.{slot}",
+                    },
                 )
             except Exception as exc:
                 reason = f"failed to connect {node}.{attr} -> {sg}.{slot}: {exc}"
-                self.log.error(reason, source=_SOURCE, nodes=(node, sg))
+                self.log.error(
+                    reason,
+                    source=_SOURCE,
+                    nodes=(node, sg),
+                    event="diagnostic",
+                    details={
+                        "reason_code": "displacement_commit_failed",
+                        "critical": True,
+                        "channel": "displacement",
+                        "node": node,
+                        "sg": sg,
+                        "slot": slot,
+                        "detail": reason,
+                    },
+                )
                 failures.append({"sg": sg, "reason": reason})
                 continue
 
@@ -285,7 +332,21 @@ class DisplacementConverter:
                 reason = (
                     f"failed to query old displacement connection on "
                     f"{sg}.{source_slot}: {exc}")
-                self.log.error(reason, source=_SOURCE, nodes=(source_node, sg))
+                self.log.error(
+                    reason,
+                    source=_SOURCE,
+                    nodes=(source_node, sg),
+                    event="diagnostic",
+                    details={
+                        "reason_code": "displacement_disconnect_failed",
+                        "critical": True,
+                        "channel": "displacement",
+                        "node": source_node,
+                        "sg": sg,
+                        "slot": source_slot,
+                        "detail": reason,
+                    },
+                )
                 failures.append({"sg": sg, "reason": reason})
                 continue
             owned = [
@@ -302,12 +363,35 @@ class DisplacementConverter:
                         f"Disconnected old displacement {plug} -> {sg}.{source_slot}",
                         source=_SOURCE,
                         nodes=(source_node, sg),
+                        event="displacement",
+                        details={
+                            "category": "displacement",
+                            "action": "replace",
+                            "node": source_node,
+                            "sg": sg,
+                            "slot": source_slot,
+                            "old_plug": plug,
+                        },
                     )
             except Exception as exc:
                 reason = (
                     f"failed to disconnect old displacement on "
                     f"{sg}.{source_slot}: {exc}")
-                self.log.error(reason, source=_SOURCE, nodes=(source_node, sg))
+                self.log.error(
+                    reason,
+                    source=_SOURCE,
+                    nodes=(source_node, sg),
+                    event="diagnostic",
+                    details={
+                        "reason_code": "displacement_disconnect_failed",
+                        "critical": True,
+                        "channel": "displacement",
+                        "node": source_node,
+                        "sg": sg,
+                        "slot": source_slot,
+                        "detail": reason,
+                    },
+                )
                 failures.append({"sg": sg, "reason": reason})
         return failures
 
@@ -417,7 +501,20 @@ class DisplacementConverter:
                 message = (
                     f"{sg}: valid source displacement was not converted: {reason}")
                 plan.issues.append(message)
-                self.log.warn(message, source=_SOURCE, nodes=(source_mat, sg))
+                self.log.warn(
+                    message,
+                    source=_SOURCE,
+                    nodes=(source_mat, sg),
+                    event="diagnostic",
+                    details={
+                        "reason_code": "displacement_not_converted",
+                        "critical": False,
+                        "material": source_mat,
+                        "channel": "displacement",
+                        "sg": sg,
+                        "detail": message,
+                    },
+                )
 
     def _report_native_slot_mismatch(self, plan, source_mat, sgs,
                                      source_config, source_pref_slot,
@@ -450,7 +547,22 @@ class DisplacementConverter:
                 f"{sg}: valid native displacement remains on {wired_slot or 'the source material'}; "
                 f"target displacement slot is {sg}.{target_slot}")
             plan.issues.append(message)
-            self.log.warn(message, source=_SOURCE, nodes=(source_mat, sg))
+            self.log.warn(
+                message,
+                source=_SOURCE,
+                nodes=(source_mat, sg),
+                event="diagnostic",
+                details={
+                    "reason_code": "native_displacement_slot_mismatch",
+                    "critical": False,
+                    "material": source_mat,
+                    "channel": "displacement",
+                    "sg": sg,
+                    "source_slot": wired_slot,
+                    "target_slot": target_slot,
+                    "detail": message,
+                },
+            )
 
     def _create_node(self, disp_type, disp_in, disp_scale, base_name, src_disp_data, source_mat):
         """Create one displacement node.
@@ -463,9 +575,33 @@ class DisplacementConverter:
         try:
             disp_node = cmds.shadingNode(disp_type, asUtility=True, name=base_name)
         except Exception as exc:
-            self.log.error(f"Failed to create {disp_type}: {exc}", source=_SOURCE, nodes=(source_mat,))
+            message = f"Failed to create {disp_type}: {exc}"
+            self.log.error(
+                message,
+                source=_SOURCE,
+                nodes=(source_mat,),
+                event="diagnostic",
+                details={
+                    "reason_code": "displacement_create_failed",
+                    "critical": True,
+                    "material": source_mat,
+                    "channel": "displacement",
+                    "node_type": disp_type,
+                    "detail": message,
+                },
+            )
             return None, [], f"failed to create {disp_type}: {exc}"
-        self.log.debug(f"Created displacement node {disp_node}", source=_SOURCE, nodes=(disp_node,))
+        self.log.debug(
+            f"Created displacement node {disp_node}",
+            source=_SOURCE, nodes=(disp_node,),
+            event="displacement",
+            details={
+                "category": "displacement",
+                "action": "create",
+                "node": disp_node,
+                "node_type": disp_type,
+            },
+        )
 
         issues = []
         texture_plug = src_disp_data.get("texture_plug")
@@ -494,7 +630,19 @@ class DisplacementConverter:
                 # Non-critical: the node and its texture are valid, only the
                 # strength falls back to the node default.
                 issues.append(f"{disp_node}: displacement scale not set ({exc})")
-                self.log.warn(f"Failed to set displacement scale on {disp_node}: {exc}", source=_SOURCE, nodes=(disp_node,))
+                message = f"Failed to set displacement scale on {disp_node}: {exc}"
+                self.log.warn(
+                    message,
+                    source=_SOURCE, nodes=(disp_node,),
+                    event="diagnostic",
+                    details={
+                        "reason_code": "displacement_scale_not_set",
+                        "critical": False,
+                        "channel": "displacement",
+                        "node": disp_node,
+                        "detail": message,
+                    },
+                )
         return disp_node, issues, ""
 
     def _pick_output(self, disp_node, configured_attr):
@@ -618,7 +766,18 @@ class DisplacementConverter:
                     value = value[0]
                 if driven or not isinstance(value, (list, tuple)) or any(value):
                     message = f"{vector}: vector displacement omitted; only scalar displacement is supported"
-                    self.log.warn(message, source=_SOURCE, nodes=(disp_node,))
+                    self.log.warn(
+                        message,
+                        source=_SOURCE, nodes=(disp_node,),
+                        event="diagnostic",
+                        details={
+                            "reason_code": "vector_displacement_omitted",
+                            "critical": False,
+                            "channel": "displacement",
+                            "node": disp_node,
+                            "detail": message,
+                        },
+                    )
                     issues.append(message)
             except Exception as exc:
                 self.log.error(f"Failed to inspect {vector}: {exc}", source=_SOURCE, nodes=(disp_node,))

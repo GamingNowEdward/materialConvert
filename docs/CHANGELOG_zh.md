@@ -2,6 +2,14 @@
 
 [返回首页](README_zh.md) | [English changelog](CHANGELOG.md)
 
+## v1.1.2 - 2026-12-29
+
+### 新增
+- **统一 Markdown 操作报告：** Converter、Material Builder、Batch Builder（扫描与构建）、Colorspace、Node Tools 和配置校验的每次显式操作自动保存 `logs/<场景>/YYYY-MM-DD_HH-MM-SS_<操作>[_<渲染器>].md`，包含结构化正文和末尾 `Detailed Log` 原始日志（含 DEBUG）。操作中增量追加：非 DEBUG 记录立即刷新，DEBUG 记录距上次刷新满 0.25 秒时刷新，结束时收尾刷新，无后台定时器；结束后写入同目录临时文件再原子替换。写入失败只告警一次且不改存目录，内存正文仍可复制。
+- **Converter Copy Report：** **Convert All Materials** 旁新增分体按钮与菜单，支持复制默认正文（与文件正文一致）、复制含完整 DEBUG 的全文、打开报告和打开报告目录；成功后按钮短暂显示 `Copied!`，剪贴板失败提示并可重试；文件删除或写入失败时仍可从内存复制正文，全文仅在记录采集完整时可用，不可用时明确提示。正文包含 Overview、Summary、Issues & Failures、Material Results、Network Changes、Diagnostics，报告成功率分母、正常/带问题成功分列、失败与回滚证据、按原因码的处理建议、逐材质状态、去重后的网络操作统计与诊断汇总。
+- **日志历史管理：** Log 标签页新增 **Open Log Folder**，**Clear Log** 只清空实时日志。根目录 `logs/` 加入 `.gitignore`，发行包排除日志，复制安装升级会保留并合并旧安装的 `logs/` 历史。
+- **Logger 结构化事件：** `LogRecord` 增加可选 `event`/`details` 与独立于 `drain()` 的同步 sink；转换、构建、色彩空间和校验器在关键日志附带材质、通道、原因码、参数值、插槽与节点快照。导出的报告正文、全文及 Log 页 Copy 文本做尽力而为的脱敏（路径、当前用户名和机器名，不修改实时日志记录），并统一处理 Markdown 表格、节点名、多行错误与代码围栏。
+
 ## v1.1.1 - 2026-12-29
 
 ### 自发光转换

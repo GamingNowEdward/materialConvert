@@ -75,7 +75,7 @@ class InstallerError(Exception):
 
 
 def read_version(root):
-    """Return the validated VERSION token (for example ``v1.1.1``)."""
+    """Return the validated VERSION token (for example ``v1.1.2``)."""
     path = os.path.join(root, "VERSION")
     try:
         with open(path, "r", encoding="utf-8-sig") as handle:
@@ -549,6 +549,50 @@ def _safe_remove_tree(path):
         shutil.rmtree(path)
 
 
+def _preserve_history_logs(backup_dest, copy_target):
+    """Copy the previous installation's logs/ history into the new copy."""
+    source_logs = os.path.join(backup_dest, "logs")
+    if not os.path.lexists(source_logs):
+        return
+    if path_is_link(source_logs):
+        raise InstallerError(
+            "Refusing to preserve linked history logs: %s" % (source_logs,))
+    if not os.path.isdir(source_logs):
+        raise InstallerError(
+            "Previous history logs path is not a folder: %s" % (source_logs,))
+    target_logs = os.path.join(copy_target, "logs")
+    if path_is_link(target_logs):
+        raise InstallerError(
+            "Refusing to write history logs through a link: %s" % (target_logs,))
+    _merge_history_tree(source_logs, target_logs)
+
+
+def _merge_history_tree(source_dir, target_dir):
+    if path_is_link(target_dir):
+        raise InstallerError(
+            "Refusing to write history logs through a link: %s" % (target_dir,))
+    if not os.path.isdir(target_dir):
+        os.mkdir(target_dir)
+    for entry in sorted(os.listdir(source_dir)):
+        source_item = os.path.join(source_dir, entry)
+        target_item = os.path.join(target_dir, entry)
+        if path_is_link(source_item):
+            raise InstallerError(
+                "Refusing to preserve linked history log entry: %s" % (source_item,))
+        info = os.lstat(source_item)
+        if stat.S_ISDIR(info.st_mode):
+            _merge_history_tree(source_item, target_item)
+        elif stat.S_ISREG(info.st_mode):
+            if os.path.lexists(target_item) and path_is_link(target_item):
+                raise InstallerError(
+                    "Refusing to overwrite linked history log: %s" % (target_item,))
+            shutil.copy2(source_item, target_item)
+        else:
+            raise InstallerError(
+                "Refusing to preserve unsupported history log entry: %s"
+                % (source_item,))
+
+
 class InstallResult:
     """Successful installation summary."""
 
@@ -669,6 +713,8 @@ def perform_install(source_root, mode, backend, copy_target=None, backup_root=No
                 "Could not place the new installation at %s: %s" % (copy_target, exc)
             )
         target_created = True
+        if existing_project and backup_dest:
+            _preserve_history_logs(backup_dest, copy_target)
         target_main = os.path.join(copy_target, "main.py")
         target_image = os.path.join(copy_target, *ICON_RELATIVE)
         shelf_change = _apply_shelf_change(

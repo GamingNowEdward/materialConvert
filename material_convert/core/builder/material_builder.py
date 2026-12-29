@@ -174,6 +174,16 @@ class MaterialBuilder:
             f"Created shading engine {sg_node} "
             f"({m_node}.{output_attr} -> {sg_node}.{surface_attr})",
             source=_SOURCE, nodes=(sg_node,),
+            event="sg_connection",
+            details={
+                "category": "sg",
+                "action": "commit",
+                "node": sg_node,
+                "slot": surface_attr,
+                "plug": f"{sg_node}.{surface_attr}",
+                "material": m_node,
+                "target_material": m_node,
+            },
         )
 
         prereq_outcome = self._apply_material_prereqs(m_node, mat_config)
@@ -204,6 +214,17 @@ class MaterialBuilder:
                 cmds.setAttr(f"{f}.alphaIsLuminance", 1)
             if invert and cmds.attributeQuery("invert", node=f, exists=True):
                 cmds.setAttr(f"{f}.invert", 1)
+                self.log.debug(
+                    f"Enabled texture invert on {f}",
+                    source=_SOURCE, nodes=(f,),
+                    event="builder_invert",
+                    details={
+                        "category": "invert",
+                        "action": "enable",
+                        "node": f,
+                        "channel": common_attr,
+                    },
+                )
             for src_attr, dst_attr in node_utils.P2D_CONNECTIONS:
                 self.ctx.connect(p2d, src_attr, f, dst_attr, quiet=True)
             self.log.debug(
@@ -310,7 +331,17 @@ class MaterialBuilder:
             self._create_qss(m_node, qss_nodes)
 
         cmds.select(m_node)
-        self.log.info(f"Built {len(built_channels)} channel(s): {', '.join(built_channels)}", source=_SOURCE, nodes=(m_node,))
+        self.log.info(
+            f"Built {len(built_channels)} channel(s): {', '.join(built_channels)}",
+            source=_SOURCE, nodes=(m_node,),
+            event="build_channels",
+            details={
+                "material": m_node,
+                "channels": list(built_channels),
+                "renderer": renderer,
+                "target_type": node_type,
+            },
+        )
         return m_node
 
     def _create_qss(self, m_node, nodes):
@@ -563,7 +594,20 @@ class MaterialBuilder:
                     f"Set {m_node}.{mapping.is_normal} = {mode_val!r}",
                     source=_SOURCE, nodes=(m_node,),
                 )
-            self.log.info(f"Built bump/normal as material attribute: {m_node}.{mapping.input}", source=_SOURCE, nodes=(m_node,))
+            self.log.info(
+                f"Built bump/normal as material attribute: {m_node}.{mapping.input}",
+                source=_SOURCE, nodes=(m_node,),
+                event="bump_normal",
+                details={
+                    "category": "normal" if is_normal else "bump",
+                    "action": "create",
+                    "kind": "normal" if is_normal else "bump",
+                    "node": m_node,
+                    "material": m_node,
+                    "channel": "normal_bump",
+                    "mode": "material_attribute",
+                },
+            )
             return True
 
         bn_node = self.ctx.create_node(mapping.node_type, nb_key, base_name)
@@ -617,5 +661,15 @@ class MaterialBuilder:
         self.log.info(
             f"Built displacement: {d_node} -> {sg_node}.{displacement_slot}",
             source=_SOURCE, nodes=(d_node, sg_node),
+            event="displacement",
+            details={
+                "category": "displacement",
+                "action": "commit",
+                "node": d_node,
+                "sg": sg_node,
+                "slot": displacement_slot,
+                "material": m_node,
+                "plug": f"{sg_node}.{displacement_slot}",
+            },
         )
         return True

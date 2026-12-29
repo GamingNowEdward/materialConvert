@@ -41,7 +41,11 @@ class ConfigValidator:
 
     def _add(self, level, scope, detail, nodes=()):
         self._results.append(CheckResult(level=level, scope=scope, detail=detail))
-        self.log.log(level, detail, source="ConfigValidator", scope=scope, nodes=nodes)
+        self.log.log(
+            level, detail, source="ConfigValidator", scope=scope, nodes=nodes,
+            event="validation_check",
+            details={"level": level, "scope": scope, "detail": detail},
+        )
 
     def _make_name(self):
         self._counter += 1
@@ -150,6 +154,8 @@ class ConfigValidator:
             f"{summary['warn']} WARN, {summary['skip']} SKIP, {summary['info']} INFO "
             f"({summary['total']} checks)",
             source="ConfigValidator",
+            event="validation_summary",
+            details=dict(summary),
         )
         return list(self._results), summary
 

@@ -1,7 +1,9 @@
 from .. import QtWidgets, QtCore, QtGui, cmds
 from ...core.colorspace import ColorSpaceMatcher, MatchState
 from ...core.logger import get_logger
+from ...core.reporting.session import active_session
 from ..operation_state import OperationGuard
+from ..operation_report import begin_operation, finish_operation
 
 _SOURCE = "ColorspaceTab"
 
@@ -68,7 +70,7 @@ class ColorspaceTab:
     def on_busy_change(self, callback):
         self.guard.on_change = callback
 
-    def _guarded(self, action):
+    def _guarded(self, action, operation=None, scope=""):
         """Run a scene-modifying action under the busy guard.
 
         Rejects re-entry and reports the busy state window-wide, so a batch on
@@ -76,9 +78,19 @@ class ColorspaceTab:
         """
         if not self.guard.try_begin():
             return
+        operation_name = operation or "ColorspaceAction"
+        session = begin_operation(self.log, operation_name, scope=scope)
         try:
-            return action()
+            try:
+                result = action()
+            except BaseException as exc:
+                finish_operation(session, error=exc)
+                raise
+            else:
+                finish_operation(session)
+                return result
         finally:
+            finish_operation(session)
             self.guard.end()
 
     def build_ui(self):
@@ -98,12 +110,17 @@ class ColorspaceTab:
         self.refresh_btn = QtWidgets.QPushButton("Refresh")
         self.refresh_btn.setObjectName("refreshBtn")
         self.refresh_btn.setMinimumHeight(32)
-        self.refresh_btn.clicked.connect(lambda: self._guarded(self._refresh))
+        self.refresh_btn.clicked.connect(
+            lambda: self._guarded(self._refresh, "ColorspaceRefresh",
+                                  "Scene file node colorspace scan"))
         btn_row.addWidget(self.refresh_btn)
 
         btn_ignore = QtWidgets.QPushButton("Set ignoreColorSpaceFileRules on All File Nodes")
         btn_ignore.setMinimumHeight(32)
-        btn_ignore.clicked.connect(lambda: self._guarded(self._ignore_color_space_rules))
+        btn_ignore.clicked.connect(
+            lambda: self._guarded(self._ignore_color_space_rules,
+                                  "ColorspaceIgnoreRules",
+                                  "Set ignoreColorSpaceFileRules on all file nodes"))
         btn_row.addWidget(btn_ignore)
 
         btn_row.addStretch()
@@ -145,7 +162,9 @@ class ColorspaceTab:
         btn_apply_manual = QtWidgets.QPushButton("Apply to Selected File Nodes")
         btn_apply_manual.setObjectName("applyCsBtn")
         btn_apply_manual.setMinimumHeight(32)
-        btn_apply_manual.clicked.connect(lambda: self._guarded(self._apply_manual))
+        btn_apply_manual.clicked.connect(
+            lambda: self._guarded(self._apply_manual, "ColorspaceManual",
+                                  "Manual colorspace assignment to selected file nodes"))
         manual_layout.addWidget(btn_apply_manual)
         layout.addWidget(manual_group)
 
@@ -157,13 +176,17 @@ class ColorspaceTab:
         btn_apply_selected = QtWidgets.QPushButton("Apply Selected")
         btn_apply_selected.setObjectName("convertBtn")
         btn_apply_selected.setMinimumHeight(32)
-        btn_apply_selected.clicked.connect(lambda: self._guarded(self._apply_selected))
+        btn_apply_selected.clicked.connect(
+            lambda: self._guarded(self._apply_selected, "ColorspaceApplySelected",
+                                  "Apply automatic colorspace match to selected rows"))
         apply_layout.addWidget(btn_apply_selected)
 
         btn_apply_all = QtWidgets.QPushButton("Apply All Matched")
         btn_apply_all.setObjectName("convertBtn")
         btn_apply_all.setMinimumHeight(32)
-        btn_apply_all.clicked.connect(lambda: self._guarded(self._apply_all_matched))
+        btn_apply_all.clicked.connect(
+            lambda: self._guarded(self._apply_all_matched, "ColorspaceApplyAll",
+                                  "Apply automatic colorspace match to all matched rows"))
         apply_layout.addWidget(btn_apply_all)
 
         apply_layout.addStretch()
@@ -196,6 +219,16 @@ class ColorspaceTab:
         self._results = results
         self._populate_manual_combo()
         self._populate_table(results)
+        session = active_session(self.log)
+        if session is not None:
+            counts = {}
+            for result in results:
+                key = result.state.value
+                counts[key] = counts.get(key, 0) + 1
+            summary = {"File nodes": len(results)}
+            for key in ("MATCHED", "CONFLICT", "AMBIGUOUS", "UNMATCHED", "INVALID"):
+                summary[key] = counts.get(key, 0)
+            session.set_summary(summary)
 
     def _populate_table(self, results):
         self._loading = True
@@ -310,6 +343,17 @@ class ColorspaceTab:
                 source=_SOURCE,
                 nodes=tuple(stale),
             )
+        session = active_session(self.log)
+        if session is not None:
+            failed = len(outcome["failed"])
+            session.set_summary({
+                "Applied": len(outcome["applied"]),
+                "Skipped": outcome["skipped"],
+                "Stale": len(stale),
+                "Failed": failed,
+            })
+            if failed or stale:
+                session.set_status("Completed with issues")
 
     def _apply_manual(self):
         cs = self.manual_combo.currentText().strip()
@@ -333,6 +377,16 @@ class ColorspaceTab:
             f"failed {len(outcome['failed'])}.",
             source=_SOURCE,
         )
+        session = active_session(self.log)
+        if session is not None:
+            failed = len(outcome["failed"])
+            session.set_summary({
+                "Selected file nodes": len(results),
+                "Applied": len(outcome["applied"]),
+                "Failed": failed,
+            })
+            if failed:
+                session.set_status("Completed with issues")
 
     def _set_colorspace_column(self, node, value):
         for row in range(self.table.rowCount()):
@@ -360,3 +414,13 @@ class ColorspaceTab:
             f"{len(outcome['applied'])}/{len(file_nodes)} file nodes.",
             source=_SOURCE,
         )
+        session = active_session(self.log)
+        if session is not None:
+            failed = len(outcome["failed"])
+            session.set_summary({
+                "File nodes": len(file_nodes),
+                "Applied": len(outcome["applied"]),
+                "Failed": failed,
+            })
+            if failed:
+                session.set_status("Completed with issues")

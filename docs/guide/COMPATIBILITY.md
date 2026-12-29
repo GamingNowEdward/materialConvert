@@ -2,7 +2,7 @@
 
 **English** · [简体中文](COMPATIBILITY_zh.md) · [Home](../../README.md)
 
-This guide describes compatibility and known limitations for all renderers, material types, node chains, and texture behaviors supported by materialConvert's current configuration. It corresponds to version identifier `v1.1.1`. The content is derived from the actual files in `config/`, the conversion and building code, and the existing validation records; those records prove only the conditions, assets, and combinations they explicitly list, not appearance or pixel equivalence for untested combinations. No render was newly executed for this guide.
+This guide describes compatibility and known limitations for all renderers, material types, node chains, and texture behaviors supported by materialConvert's current configuration. It corresponds to version identifier `v1.1.2`. The content is derived from the actual files in `config/`, the conversion and building code, and the existing validation records; those records prove only the conditions, assets, and combinations they explicitly list, not appearance or pixel equivalence for untested combinations. No render was newly executed for this guide.
 
 ## 1. Scope and Legend
 
@@ -24,7 +24,7 @@ An `issue` (warning) differs from `critical` (critical failure): unless a sectio
 
 ### 2.1 Runtime Requirements
 
-- **Tool version:** `VERSION` is `v1.1.1`; the main window title shows `Material Builder & Converter v1.1.1`.
+- **Tool version:** `VERSION` is `v1.1.2`; the main window title shows `Material Builder & Converter v1.1.2`.
 - **Maya:** Maya 2024 and later on Windows, using the PySide bundled with Maya. The tool has zero external runtime dependencies and uses only `maya.cmds`.
 - **RenderMan:** `PxrSurface` conversion and building target only **RenderMan for Maya 28.0 on Maya 2027** (plug-in `RenderMan_for_Maya`); `PxrColorCorrect`, `PxrBump`, `PxrNormalMap`, and `PxrDisplace` use the same environment. Other RenderMan materials (for example Radiance or PxrLayer materials) are not configured, and other RenderMan versions are unverified.
 - **Renderer plug-ins:** Converting or building into a renderer requires its plug-in to be installed and loadable, because it creates the target material and node types. Config Validation marks an entire group SKIP when its plug-in is unavailable instead of falsely reporting spelling errors.

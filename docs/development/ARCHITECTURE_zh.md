@@ -34,7 +34,7 @@
 
 ## 核心域与依赖规则
 
-`material_convert.core` 分为六个域加根 `logger`。core 内部一律使用相对导入，不保留旧扁平模块或转发 shim。
+`material_convert.core` 分为七个域加根 `logger`。core 内部一律使用相对导入，不保留旧扁平模块或转发 shim。
 
 | 域 | 职责 | 允许依赖的 core 域 |
 |---|---|---|
@@ -44,13 +44,14 @@
 | `conversion` | 材质转换调度、属性、凹凸/法线、CC、置换、共用规则、结果模型及纯 CC 编解码/映射/参数逻辑 | `config`、`scene` |
 | `builder` | Material Builder、Batch Builder、共享构建上下文、构建结果模型 | `config`、`scene` |
 | `colorspace` | Name Driver（纯 Python）、下游通道 BFS Driver、色彩空间解析器、匹配调度器 | `config`、`scene`、`texture` |
+| `reporting` | 操作报告会话、结构化事件消费、Markdown 格式化、隐私脱敏与历史文件持久化 | `conversion`、`builder`（仅结果模型） |
 | 根 `logger` | 结构化有界进程内日志 | 无 |
 
 附加依赖规则：
 
 - 任意域都可使用根 `logger`。
 - core 永不导入 UI 层（`material_convert.ui`），不使用 `core`、`ui`、`main`、`material_convert` 等顶层或绝对内部导入，也不解析到 `material_convert.core` 之外的动态/相对导入。
-- 纯模块（`colorspace/models.py`、`colorspace/name_driver.py`、`config/schema.py`、`config/renderer_registry.py`、`config/cc_encoding.py`、`conversion/results.py`、`conversion/cc_mapping.py`、`conversion/cc_parameters.py`、`conversion/cc_algorithms.py`、`conversion/rules.py`、`builder/results.py`）不依赖 Maya 或 Qt。离线测试会在阻止导入 `maya` 和 PySide 的干净子进程中验证这一点，并验证根 `config/` 能按包位置解析。
+- 纯模块（`colorspace/models.py`、`colorspace/name_driver.py`、`config/schema.py`、`config/renderer_registry.py`、`config/cc_encoding.py`、`conversion/results.py`、`conversion/cc_mapping.py`、`conversion/cc_parameters.py`、`conversion/cc_algorithms.py`、`conversion/rules.py`、`builder/results.py`、`reporting/*`）不依赖 Maya 或 Qt。离线测试会在阻止导入 `maya` 和 PySide 的干净子进程中验证这一点，并验证根 `config/` 能按包位置解析。
 - `tests/test_core_architecture.py` 以 AST 检查守护这些边界。改变依赖方向必须同步修改架构测试，并作为有意的设计决策。
 
 ## 配置与校验
@@ -178,7 +179,8 @@ Batch Builder 界面中的会话级通道名覆盖经 `set_session_overrides` �
 | `filename_match` | 纯函数 `lru_cache`，缓存规范化 stem 与下划线正则模式 | 进程生命周期；输入是纯字符串与配置别名，不含 Maya 状态 |
 | `ColorSpaceMatcher` / `ChannelDriver` / `ColorSpaceResolver` | 材质节点查询缓存、shader 类型缓存和可用 OCIO 色彩空间集合 | 每次扫描/重新验证时 `reset()` 清空；扫描前从共享 loader 重建 Name Driver；重建 Name Driver 不丢弃解析器的 OCIO 缓存 |
 | `ConfigValidator` | 插件加载状态 `_plugin_cache` | 单次 `validate_all()` 运行；开始时重置 |
-| `Logger` | 有界结构化记录环形缓冲 | 进程级单例；有界并单独追踪淘汰；不是场景缓存 |
+| `Logger` | 有界结构化记录环形缓冲、可选事件标识/详情与同步 sink 订阅 | 进程级单例；有界并单独追踪淘汰；不是场景缓存 |
+| `OperationSession` | 当前操作的原始日志列表、结构化事件/诊断/网络汇总、增量报告文件句柄与完成快照 | 一次显式操作；嵌套开始共用会话，结束或异常时收尾并释放；不跨操作保留 |
 
 禁止跨操作长期缓存 Maya 节点、连接或图拓扑。
 
@@ -193,12 +195,13 @@ Batch Builder 界面中的会话级通道名覆盖经 `set_session_overrides` �
 | Batch Builder | 目录扫描选项、Include Subfolders、Separate by Directory、Group Resolution Variants、独立位深 token、仅会话生效的 Custom Channel Names 编辑器、可编辑表格/操作/撤销编辑、跳过冲突选项、经 `BatchBuilder` 执行 Build Selected / Build All |
 | Colorspace | 只读 Refresh 表格与诊断、带重新验证的 Apply Selected / Apply All Matched、手动色彩空间指派、行选择同步、忽略规则辅助 |
 | Node Tools | 配置驱动的节点类型选择、着色引擎重命名、从 `place2dTexture` 创建 `file` 并复制属性与 UV/Filter 连接 |
-| Log | Config Validation 控件及嵌入式全局 `LogViewer` |
+| Log | Config Validation 控件、嵌入式全局 `LogViewer`、Open Log Folder 与仅清空实时日志的 Clear Log；Config Validation 同样记录操作报告 |
 
 操作状态与安全：
 
 - `OperationGuard`（无 Qt 依赖）实现 `try_begin()` / `end()`；拒绝重入时记录 WARN 并返回 False。`end()` 在 `finally` 路径调用并通知主窗口。
-- `MainWindow._set_busy` 在任一操作运行期间禁用全部六个标签页注册的提交控件，防止 `processEvents()` 重绘期间从其他标签页发起第二个提交。所有 Maya 场景命令仍在主线程执行，批量处理不引入后台场景线程。
+- `MainWindow._set_busy` 在任一操作运行期间禁用全部六个标签页注册的提交控件，防止 `processEvents()` 重绘期间从其他标签页发起第二个提交。解锁时调用各标签页的 `restore_action_states()`（例如 Converter 按最近一次报告快照恢复 Copy Report 按钮状态）。所有 Maya 场景命令仍在主线程执行，批量处理不引入后台场景线程。
+- `ui/operation_report.py` 只做 UI 适配：在守卫接受提交后查询场景文件名/Maya 版本，创建 `OperationSession`，并在成功、失败或异常结束时收尾；场景查询/报告/剪贴板失败均不得改变业务结果或掩盖原始异常。Converter 在 **Convert All Materials** 旁提供分体 Copy Report 按钮（主按钮及菜单 Copy Report / Copy Full Report / Open Report / Open Log Folder），快照保存在标签页内存中，与磁盘文件或实时日志清空相互独立；快照只保存正文与完整文本边界，不需要解析标题；正文始终可复制，完整全文仅在采集完整时可用，否则对应操作禁用并提示。Log 标签页的 Open Log Folder 打开当前场景日志目录，Clear Log 只清空共享实时缓冲与表格。
 - UI 批量进度回调只在每 5 个材质及最后一项时调用 `processEvents()`，兼顾响应性与开销。
 - `ui/feedback.py` 提供 best-effort 操作反馈：START/成功横幅、警告横幅、错误弹窗和 `show_result_banner`。严重级别顺序为 failed > partial（仅部分 SG 接线）> with_issues > success。logger 失败回退到不依赖 logger 的 stderr 通道 `report_terminal`；弹窗/横幅失败会记录日志且不改变业务控制流；原始异常始终重新抛出。
 - core 永不导入 UI；反馈装饰器只存在于 UI 层。
@@ -208,7 +211,8 @@ Batch Builder 界面中的会话级通道名覆盖经 `set_session_overrides` �
 `core/logger.py` 实现与 UI 无关的 `Logger` 单例：
 
 - 结构化级别：`ERROR`、`WARN`、`SKIP`、`INFO`、`DEBUG`、`OK`。
-- `LogRecord` 携带单调递增 `seq`、时间戳、级别、来源、上下文、消息和规范化 `nodes` 快照。`Logger.scope(source=..., **context)` 是词法作用域：显式 source 覆盖外层，空 source 继承，单条日志 `source=` 覆盖两者；context 合并；退出时恢复。
+- `LogRecord` 携带单调递增 `seq`、时间戳、级别、来源、上下文、消息、规范化 `nodes` 快照，以及可选 `event` 事件标识和 `details` 详情字典；`Logger.add_sink()` / `remove_sink()` 提供同步观察者，独立于 `drain()` 消费游标和有界环形缓冲，sink 异常不会影响日志调用方。转换、构建、色彩空间与校验器在关键日志上附带结构化事件（保留材质、通道、原因码、参数值、插槽与节点），报告会话在记录产生时同步汇总诊断、网络操作和业务结果，不解析消息文本。`Logger.scope(source=..., **context)` 是词法作用域：显式 source 覆盖外层，空 source 继承，单条日志 `source=` 覆盖两者；context 合并；退出时恢复。
+- `core/reporting/` 包含纯 Python 报告域：`session.py` 在显式操作被守卫接受后开始记录，向 `logs/<场景茎>/YYYY-MM-DD_HH-MM-SS_<操作>[_<渲染器>].md` 独占创建文件并按时间增量写入全部级别原始日志。非 DEBUG 记录写入后立即刷新；DEBUG 记录写入时仅在距上次刷新至少 0.25 秒时刷新；结束时刷新并关闭原文件，再把正文与 `Detailed Log` 写入同目录临时文件并原子替换；没有后台定时器或线程。嵌套开始共用同一会话，重试独立。最终化失败或强制中断保留已经刷新的记录（尚未刷新的 DEBUG 缓冲可能丢失）；被正常收尾的异常会记为错误并完成报告。写入失败只告警一次、不改存其他目录；结构化正文始终保留在内存，完整全文仅在记录采集完整时可用，不可用时复制全文入口禁用并提示，绝不把截断文件当作全文。活动会话为生成完整报告在内存中保留本次全部记录，不受 `Logger` 20,000 条环形缓冲淘汰影响，内存占用随日志量增长。`sanitize.py` 对导出文本做尽力而为的脱敏（路径、当前用户名和机器名，并清理文件名），不修改实时日志记录；`formatting.py` 统一原始日志与 Markdown 表格/节点/代码围栏转义；`report.py` 依据 `ConversionResult`/`summarize_results()` 与结构化事件生成 Overview、Summary、Issues & Failures、Material Results、Network Changes、Diagnostics 正文（空章节省略），详细日志单独附在全文末尾。`build_full_report()` 保留正文边界，`ReportSnapshot` 同时保存正文与完整文本。
 - 缓冲区是线程安全的有界 deque，容量 `DEFAULT_MAX_RECORDS`（20,000）条。满时，新 ERROR/WARN 优先淘汰最旧非关键记录（用扫描游标避免重复扫描）；若全为关键记录则淘汰最旧记录并增加 `dropped_critical`。非关键记录淘汰最旧记录。`dropped` 与 `dropped_critical` 暴露淘汰计数。
 - UI 通过单消费者 `drain(after_seq)` API 消费日志，返回新记录、被淘汰的 sequence 与调用方落后超过整个缓冲区或淘汰历史不可用时的 `reset` 信号。`poll(after_seq)` 可用于简单读取。
 - `LogViewer` 仅在 Log 标签页可见时每 150 ms 拉取；隐藏时暂停，切回时立即拉取并支持 reset/补齐。`LogModel` 使用同样 20,000 上限，按 sequence 移除被淘汰行，并支持级别/来源/文本过滤、预设、清空/复制与从行选择节点。

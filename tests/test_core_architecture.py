@@ -22,7 +22,8 @@ PACKAGE_DIR = ROOT / "material_convert"
 CORE_DIR = PACKAGE_DIR / "core"
 CORE_MODULE = "material_convert.core"
 
-DOMAINS = ("config", "scene", "texture", "conversion", "builder", "colorspace")
+DOMAINS = ("config", "scene", "texture", "conversion", "builder", "colorspace",
+           "reporting")
 ALLOWED_DOMAIN_DEPENDENCIES = {
     "config": frozenset(),
     "scene": frozenset({"config"}),
@@ -30,6 +31,7 @@ ALLOWED_DOMAIN_DEPENDENCIES = {
     "conversion": frozenset({"config", "scene"}),
     "builder": frozenset({"config", "scene"}),
     "colorspace": frozenset({"config", "scene", "texture"}),
+    "reporting": frozenset({"conversion", "builder"}),
 }
 #: Legacy flat layout names: no forwarding modules may remain at these paths.
 LEGACY_MODULES = (
@@ -232,6 +234,8 @@ from material_convert.core.conversion.results import ConversionResult
 from material_convert.core.conversion import cc_mapping, cc_parameters
 from material_convert.core.builder.results import BuildResult
 from material_convert.core.conversion import rules
+from material_convert.core.reporting.session import OperationSession
+from material_convert.core.reporting.report import build_report_body
 
 assert NameDriver is DirectNameDriver
 assert not any(name == "maya" or name.startswith("maya.") for name in sys.modules)

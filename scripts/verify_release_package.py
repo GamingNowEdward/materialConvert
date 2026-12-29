@@ -22,7 +22,7 @@ import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_ARCHIVE = REPO_ROOT / "dist" / "materialConvert_v1.1.1.zip"
+DEFAULT_ARCHIVE = REPO_ROOT / "dist" / "materialConvert_v1.1.2.zip"
 PROFILE_PREFIX = "materialConvert-release-profile-"
 MARKER_ENV = "MATERIALCONVERT_RELEASE_PROFILE"
 USER_SCRIPTS_ENV = "MATERIALCONVERT_RELEASE_USER_SCRIPTS"
@@ -126,7 +126,7 @@ def _inspect_loaded(root: Path):
         "material_count": len(material_configs),
         "cc_types": sorted(loader.get_all_cc_configs()),
         "cc_targets": sorted(
-            renderer for renderer in ("arnold", "redshift", "vray")
+            renderer for renderer in ("arnold", "redshift", "renderman", "vray")
             if loader.get_cc_target_config(renderer) is not None
         ),
         "builder_naming": bool(loader.get_builder_naming()),
@@ -320,18 +320,18 @@ def _parent_main(args) -> int:
         loaded_source = report["source_process"]["loaded"]
         _check(loaded_source["version"] == version, "source process package version differs from VERSION", errors)
         _check(loaded_source["version_file"] == version, "source process VERSION file mismatch", errors)
-        _check(loaded_source["renderers"] == ["arnold", "redshift", "vray"], "source process renderers differ: %r" % (loaded_source["renderers"],), errors)
-        _check(loaded_source["material_count"] == 6, "source process expected 6 material configs, got %r" % (loaded_source["material_count"],), errors)
+        _check(loaded_source["renderers"] == ["arnold", "redshift", "renderman", "vray"], "source process renderers differ: %r" % (loaded_source["renderers"],), errors)
+        _check(loaded_source["material_count"] == 7, "source process expected 7 material configs, got %r" % (loaded_source["material_count"],), errors)
         _check(
             loaded_source["material_types"] == [
-                "RedshiftMaterial", "RedshiftOpenPBRMaterial", "RedshiftStandardMaterial",
+                "PxrSurface", "RedshiftMaterial", "RedshiftOpenPBRMaterial", "RedshiftStandardMaterial",
                 "VRayMtl", "aiOpenPBRSurface", "aiStandardSurface",
             ],
             "source process material types differ: %r" % (loaded_source["material_types"],),
             errors,
         )
-        _check(loaded_source["cc_types"] == ["RedshiftColorCorrection", "VRayColorCorrection", "aiColorCorrect", "colorCorrect"], "source process CC types differ: %r" % (loaded_source["cc_types"],), errors)
-        _check(loaded_source["cc_targets"] == ["arnold", "redshift", "vray"], "source process CC targets differ: %r" % (loaded_source["cc_targets"],), errors)
+        _check(loaded_source["cc_types"] == ["PxrColorCorrect", "RedshiftColorCorrection", "VRayColorCorrection", "aiColorCorrect", "colorCorrect"], "source process CC types differ: %r" % (loaded_source["cc_types"],), errors)
+        _check(loaded_source["cc_targets"] == ["arnold", "redshift", "renderman", "vray"], "source process CC targets differ: %r" % (loaded_source["cc_targets"],), errors)
         _check(loaded_source["builder_naming"] is True, "source process builder naming config missing", errors)
         _check(loaded_source["texture_channels"] is True, "source process texture channel config missing", errors)
         _check(
@@ -393,10 +393,10 @@ def _parent_main(args) -> int:
         _check(report["installed_copy_process"].get("icon_exists") is True, "installed-copy process icon missing", errors)
         _check(loaded_copy["version"] == version, "installed-copy process package version differs from VERSION", errors)
         _check(loaded_copy["version_file"] == version, "installed-copy process VERSION file mismatch", errors)
-        _check(loaded_copy["renderers"] == ["arnold", "redshift", "vray"], "installed-copy process renderers differ: %r" % (loaded_copy["renderers"],), errors)
-        _check(loaded_copy["material_count"] == 6, "installed-copy process expected 6 material configs, got %r" % (loaded_copy["material_count"],), errors)
-        _check(loaded_copy["cc_types"] == ["RedshiftColorCorrection", "VRayColorCorrection", "aiColorCorrect", "colorCorrect"], "installed-copy process CC types differ: %r" % (loaded_copy["cc_types"],), errors)
-        _check(loaded_copy["cc_targets"] == ["arnold", "redshift", "vray"], "installed-copy process CC targets differ: %r" % (loaded_copy["cc_targets"],), errors)
+        _check(loaded_copy["renderers"] == ["arnold", "redshift", "renderman", "vray"], "installed-copy process renderers differ: %r" % (loaded_copy["renderers"],), errors)
+        _check(loaded_copy["material_count"] == 7, "installed-copy process expected 7 material configs, got %r" % (loaded_copy["material_count"],), errors)
+        _check(loaded_copy["cc_types"] == ["PxrColorCorrect", "RedshiftColorCorrection", "VRayColorCorrection", "aiColorCorrect", "colorCorrect"], "installed-copy process CC types differ: %r" % (loaded_copy["cc_types"],), errors)
+        _check(loaded_copy["cc_targets"] == ["arnold", "redshift", "renderman", "vray"], "installed-copy process CC targets differ: %r" % (loaded_copy["cc_targets"],), errors)
         _check(
             os.path.normcase(os.path.realpath(loaded_copy["config_dir"]))
             == os.path.normcase(os.path.realpath(str(installed_root / "config"))),

@@ -2,7 +2,7 @@
 
 [English](INSTALL.md) | **简体中文** · [首页](README_zh.md)
 
-materialConvert v1.1.1 是独立的 Maya 工具包，支持 Windows 上的 Maya 2024 及更高版本，使用 Maya 自带的 PySide。发行压缩包为 `materialConvert_v1.1.1.zip`，解压后只有一个顶层 `materialConvert/` 文件夹，并附带 `materialConvert_v1.1.1.zip.sha256` 校验文件。本项目没有独立卸载器。
+materialConvert v1.1.2 是独立的 Maya 工具包，支持 Windows 上的 Maya 2024 及更高版本，使用 Maya 自带的 PySide。发行压缩包为 `materialConvert_v1.1.2.zip`，解压后只有一个顶层 `materialConvert/` 文件夹，并附带 `materialConvert_v1.1.2.zip.sha256` 校验文件。本项目没有独立卸载器。
 
 ## 环境要求与限制
 
@@ -22,29 +22,29 @@ materialConvert v1.1.1 是独立的 Maya 工具包，支持 Windows 上的 Maya 
 - `docs/`：中英文指南、参考、开发与验证文档、安装指南和更新日志。
 - `VERSION`、`README.md` 与 `LICENSE`。
 
-测试、仓库脚本、工作流定义和本地工具等开发文件不包含在发行包中，只存在于源码仓库。
+测试、仓库脚本、工作流定义和本地工具等开发文件不包含在发行包中，只存在于源码仓库。运行期生成的 `logs/` 目录也不包含在发行包中；它位于安装根目录（`materialConvert/`）下，用于保存每次显式操作的 Markdown 报告及原始日志。
 
 ## 校验与解压
 
-1. 下载 `materialConvert_v1.1.1.zip` 及同名 `.sha256` 文件，并校验压缩包哈希，例如在 PowerShell 中运行：
+1. 下载 `materialConvert_v1.1.2.zip` 及同名 `.sha256` 文件，并校验压缩包哈希，例如在 PowerShell 中运行：
 
    ```powershell
-   Get-FileHash .\materialConvert_v1.1.1.zip -Algorithm SHA256
+   Get-FileHash .\materialConvert_v1.1.2.zip -Algorithm SHA256
    ```
 
-   将输出与 `materialConvert_v1.1.1.zip.sha256` 中的哈希比对；校验文件内容为 `<哈希>  <文件名>`。哈希不一致说明下载损坏或被改动，请重新获取。
+   将输出与 `materialConvert_v1.1.2.zip.sha256` 中的哈希比对；校验文件内容为 `<哈希>  <文件名>`。哈希不一致说明下载损坏或被改动，请重新获取。
 
 2. 解压压缩包并保留完整的顶层 `materialConvert/` 文件夹，不要删除其中的文件。
 
 ## 从发行包安装
 
 1. 在 Maya 中把 `materialConvert/install.py` 拖入视口；必要时也可在 Maya 的 Python 环境中执行该文件。
-2. 查看英文暗色安装窗口（`materialConvert Installer v1.1.1`，样式来自 `material_convert/ui/styles.py`）。**Package and current installation** 区域显示发行包版本、安装包所在位置、已有复制安装状态和 Shelf 状态。窗口不预选任何安装方式，选择前 **Install** 按钮保持禁用。确认前不会向安装包目录、Maya 用户脚本目录或 Shelf 写入任何内容；点击 **Cancel** 或关闭窗口不会产生改动。
+2. 查看英文暗色安装窗口（`materialConvert Installer v1.1.2`，样式来自 `material_convert/ui/styles.py`）。**Package and current installation** 区域显示发行包版本、安装包所在位置、已有复制安装状态和 Shelf 状态。窗口不预选任何安装方式，选择前 **Install** 按钮保持禁用。确认前不会向安装包目录、Maya 用户脚本目录或 Shelf 写入任何内容；点击 **Cancel** 或关闭窗口不会产生改动。
 3. 选择一种方式并点击 **Install**：
    - **原地引用（不复制文件，In-place reference）：** Shelf 按钮直接启动解压目录中的 `main.py`。请保留该目录；如果移动或重命名目录，请从新位置再次把 `install.py` 拖入 Maya 以修复 Shelf 按钮。窗口会显示按钮实际使用的启动路径。
    - **复制安装（Copy installation）：** 把发行文件复制到 Maya 用户脚本目录（`cmds.internalVar(userScriptDir=True)`）下的 `materialConvert/`。Shelf 按钮启动该副本；复制安装成功后可以删除解压源目录，工具仍能运行。如果目标位置不允许安装，窗口会禁用该选项并显示原因。
 4. 复制安装的目标位置已有受管理副本时，点击 **Install** 后、写入任何内容前会先弹出覆盖确认。提示会显示检测到的旧版本、位置和备份目录，默认按钮为 **No**。确认 **Yes** 后，完整旧文件夹（包括 `config/` 下用户添加的自定义 JSON 配置）会被移动到唯一的备份目录，然后在目标位置启用新发行包配置。
-5. 安装成功后，如果覆盖过旧副本，信息窗口会显示准确的备份路径。随后安装器会自动打开已安装的 `main.py`，主窗口标题显示 `Material Builder & Converter v1.1.1`。首次安装会在当前 Shelf 使用随包材质球图标创建一个 `materialConvert` 按钮；重复安装会原位更新已有的受管理按钮。
+5. 安装成功后，如果覆盖过旧副本，信息窗口会显示准确的备份路径。随后安装器会自动打开已安装的 `main.py`，主窗口标题显示 `Material Builder & Converter v1.1.2`。首次安装会在当前 Shelf 使用随包材质球图标创建一个 `materialConvert` 按钮；重复安装会原位更新已有的受管理按钮。
 6. 安装失败时，错误窗口会说明原因。安装器会尽可能恢复目标文件夹和 Shelf 按钮，并报告任何回滚失败，不会静默吞掉。若安装已成功但主窗口无法打开，窗口会说明安装已完成，并提示使用 Shelf 按钮或手动启动。
 
 ### 不用 Shelf 按钮的手动启动
@@ -87,8 +87,9 @@ runpy.run_path(r"<install-folder>/materialConvert/main.py", run_name="__main__")
 
 1. 把新发行包解压到新的文件夹，并在 Maya 中拖入新的 `install.py`。
 2. 复制安装时，窗口会显示已安装副本的版本和位置。确认覆盖提示后，完整旧目录会移动到 `materialConvert_backups/`，并启用新发行包配置。如仍需要旧的自定义 JSON 配置，请从成功提示给出的备份路径复制。
-3. 原地引用时，用新解压目录替换旧包目录，或把新包解压到新目录，然后再次把新的 `install.py` 拖入 Maya。已有受管理 Shelf 按钮会更新到新路径和版本。原地引用不会删除旧的复制安装；不再需要时请手动删除。
-4. 成功后安装器会自动打开更新后的主窗口。可在安装窗口和主窗口标题（`Material Builder & Converter v1.1.1`）中核对版本。
+   复制安装覆盖更新时，安装器会把旧安装的 `logs/` 历史目录保留并合并到新安装中（旧目录仍保留在备份里）；复制、保留或放置失败时按原有回滚流程恢复旧目录与 Shelf。
+3. 原地引用时，用新解压目录替换旧包目录，或把新包解压到新目录，然后再次把新的 `install.py` 拖入 Maya。已有受管理 Shelf 按钮会更新到新路径和版本。原地引用不会删除旧的复制安装；不再需要时请手动删除。原地替换旧包目录前，如要保留其中的 `logs/` 历史，请先手动将 `logs/` 复制或移动到新包目录。
+4. 成功后安装器会自动打开更新后的主窗口。可在安装窗口和主窗口标题（`Material Builder & Converter v1.1.2`）中核对版本。
 
 ## 手动卸载
 

@@ -108,7 +108,8 @@ CI has no multi-platform matrix, does not run the mayapy suite, and does not pac
 | Builder and texture | `test_builder_context.py`, `test_material_builder.py`, `test_batch_builder.py`, `test_batch_builder_editing.py`, `test_batch_builder_tab.py`, `test_texture_candidates.py`, `test_texture_scanner.py`, `test_filename_match.py` | Naming/connections, builder chains and issues, batch build orchestration, editable scan model and offscreen Qt table actions, candidates/grouping/build plans, scanner parsing and shared filename matching |
 | Colorspace | `test_colorspace.py`, `test_colorspace_tab.py` | Name/channel drivers, role resolution, match states, evidence completeness, apply/revalidation, offscreen Colorspace tab behavior |
 | Node tools, logging, UI and startup | `test_node_utils.py`, `test_prerequisites.py`, `test_logger.py`, `test_log_model.py`, `test_feedback.py`, `test_busy_guard.py`, `test_main_entry.py` | Node helpers on stubs, prerequisite dictionaries, bounded logger and UI mirrored model, best-effort feedback, re-entrancy guard, real launcher isolation |
-| Installer and release | `test_installer.py`, `test_release_build.py` | Drag-and-drop installer dialog, Shelf marker/update/save, partial-update rollback, copy/in-place modes and backups, strict-whitelist ZIP and SHA256 sidecar, release notes, workflow assertions |
+| Operation reports and history logs | `test_operation_report.py`, `test_operation_report_ui.py` | Logger optional events/details and independent sinks, nested/retry session boundaries, filename conflicts/unsaved and same-name scenes/directory delete-recreate, incremental writes/flush policy (non-DEBUG immediate, DEBUG 0.25 s throttle, no background timer) and finalization-failure partial preservation, single warning on write failure with memory fallback, export text redaction, Markdown table/node/fence escaping, mixed/all-success/all-failed/rollback-failure/floating reports, complete capture beyond 20,000 records, Copy Report / Copy Full Report menus and button state, clipboard retry, cross-scene/clear-live-log snapshot isolation, file deletion/write-failure fallback, display filter independence, Open Log Folder and Clear Log preserving disk history, no files on window open/tab switch |
+| Installer and release | `test_installer.py`, `test_release_build.py` | Drag-and-drop installer dialog, Shelf marker/update/save, partial-update rollback, copy/in-place modes and backups, copy-update preservation of `logs/` history, release exclusion of logs and `.gitignore`, strict-whitelist ZIP and SHA256 sidecar, release notes, workflow assertions |
 
 `test_core_architecture.py` encodes the domain dependency rules from [ARCHITECTURE.md](ARCHITECTURE.md) ([简体中文](ARCHITECTURE_zh.md)) and verifies no core file imports UI or uses absolute/top-level internal imports.
 
@@ -175,7 +176,7 @@ Build and verify the strict-whitelist release package locally (requires no rende
 ```
 python scripts/build_release.py --validate-only
 python scripts/build_release.py --output dist
-python scripts/verify_release_package.py --archive dist/materialConvert_v1.1.1.zip
+python scripts/verify_release_package.py --archive dist/materialConvert_v1.1.2.zip
 ```
 
 `build_release.py --validate-only` audits without writing files:
@@ -204,7 +205,8 @@ Run these in Maya after changes touching UI or scene wiring:
 6. During a batch: click again, switch tabs and submit, close the window, and interrupt with an injected exception: no re-entry occurs and buttons/progress recover.
 7. Startup scenarios: missing `__file__`, foreign `__file__`, leftover `main` module, another tool already imported `core`/`ui`, and reload while busy — the correct root loads and a busy window is not reloaded.
 8. Colorspace: stale suggestions are skipped on revalidation; incomplete channel-only evidence is downgraded to `AMBIGUOUS`; opening Log does not change the Maya selection, and right-click Select Node selects the recorded nodes only.
-9. Log tab: hidden-tab polling pauses and catches up on show; evicted rows are removed from the table; Config Validation marks unavailable plugins SKIP rather than ERROR.
+9. Log tab: hidden-tab polling pauses and catches up on show; evicted rows are removed from the table; Config Validation marks unavailable plugins SKIP rather than ERROR; Clear Log keeps history files and Open Log Folder opens the current scene directory.
+10. Converter Copy Report: disabled before and during the first conversion; after completion the main button copies the body matching the file body, Copy Full Report includes complete DEBUG, Open Report/Open Log Folder open the current report file and folder; when the file is deleted or writing failed the body still copies from memory; clipboard failure prompts and allows retry.
 
 ## Development workflow
 

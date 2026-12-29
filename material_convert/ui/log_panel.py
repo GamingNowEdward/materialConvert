@@ -1,9 +1,12 @@
+import os
 import time
 from collections import deque
 
 from . import QtCore, QtGui, QtWidgets, cmds
 
 from ..core.logger import DEFAULT_MAX_RECORDS, LogLevel, get_logger
+from ..core.reporting.formatting import format_record_line
+from .operation_report import current_log_directory
 
 _LEVEL_UI = {
     LogLevel.ERROR: {"label": "Error", "color": "#E06C75", "default_checked": True},
@@ -288,7 +291,7 @@ class LogViewer(QtWidgets.QWidget):
         self.auto_scroll.setChecked(True)
         tool_row.addWidget(self.auto_scroll)
 
-        self.clear_btn = QtWidgets.QPushButton("Clear")
+        self.clear_btn = QtWidgets.QPushButton("Clear Log")
         self.clear_btn.setObjectName("closeBtn")
         self.clear_btn.clicked.connect(self.clear_logs)
         tool_row.addWidget(self.clear_btn)
@@ -296,6 +299,10 @@ class LogViewer(QtWidgets.QWidget):
         self.copy_btn = QtWidgets.QPushButton("Copy")
         self.copy_btn.clicked.connect(self.copy_visible_logs)
         tool_row.addWidget(self.copy_btn)
+
+        self.open_folder_btn = QtWidgets.QPushButton("Open Log Folder")
+        self.open_folder_btn.clicked.connect(self.open_log_folder)
+        tool_row.addWidget(self.open_folder_btn)
         root.addLayout(tool_row)
 
         self.model = LogModel(self)
@@ -501,11 +508,53 @@ class LogViewer(QtWidgets.QWidget):
             src = self.proxy.mapToSource(self.proxy.index(row, 0))
             record = self.model.record_at(src.row())
             if record:
-                local = time.localtime(record.ts)
-                ts = time.strftime("%Y-%m-%d %H:%M:%S", local) + f".{int(record.ts % 1 * 1000):03d}"
-                context = " ".join(f"{k}={v}" for k, v in record.context.items())
-                records.append(f"{ts} [{record.level}] {record.source} {context} {record.message}".strip())
-        QtWidgets.QApplication.clipboard().setText("\n".join(records))
+                records.append(format_record_line(record))
+        try:
+            clipboard = QtWidgets.QApplication.clipboard()
+            if clipboard is None:
+                raise RuntimeError("Clipboard is unavailable.")
+            clipboard.setText("\n".join(records))
+        except Exception as exc:  # noqa: silent-fallback clipboard failure is logged
+            self.logger.warn(f"Copy log rows failed: {exc}", source="LogViewer")
+            try:
+                QtWidgets.QMessageBox.warning(
+                    self, "Copy Log", "Could not copy the visible log rows:\n%s" % (exc,))
+            except Exception as dialog_exc:  # noqa: silent-fallback warning dialog failure logged
+                self.logger.warn(
+                    f"Copy Log warning dialog failed: {dialog_exc}",
+                    source="LogViewer")
+
+    def open_log_folder(self):
+        directory = current_log_directory(self.logger)
+        try:
+            os.makedirs(directory, exist_ok=True)
+            opened = QtGui.QDesktopServices.openUrl(
+                QtCore.QUrl.fromLocalFile(directory))
+        except Exception as exc:  # noqa: silent-fallback open failure is reported
+            self.logger.warn(
+                f"Could not open log folder: {exc}", source="LogViewer")
+            try:
+                QtWidgets.QMessageBox.warning(
+                    self, "Open Log Folder",
+                    "Could not open the log folder:\n%s" % (exc,))
+            except Exception as dialog_exc:  # noqa: silent-fallback warning dialog failure logged
+                self.logger.warn(
+                    f"Open Log Folder dialog failed: {dialog_exc}",
+                    source="LogViewer")
+            return False
+        if not opened:
+            self.logger.warn(
+                "The system could not open the log folder.", source="LogViewer")
+            try:
+                QtWidgets.QMessageBox.warning(
+                    self, "Open Log Folder",
+                    "The system could not open the log folder.")
+            except Exception as dialog_exc:  # noqa: silent-fallback warning dialog failure logged
+                self.logger.warn(
+                    f"Open Log Folder dialog failed: {dialog_exc}",
+                    source="LogViewer")
+            return False
+        return True
 
     def showEvent(self, event):
         super().showEvent(event)

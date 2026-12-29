@@ -75,7 +75,17 @@ class MainWindow(QtWidgets.QMainWindow):
             self.logger.debug("Operation in progress: cross-tab actions locked",
                               source="MainWindow")
         else:
-            self.batch_builder_tab.restore_action_states()
+            for tab in (self.converter_tab, self.builder_tab,
+                        self.batch_builder_tab, self.colorspace_tab,
+                        self.node_tools_tab, self.log_tab):
+                restore = getattr(tab, "restore_action_states", None)
+                if callable(restore):
+                    try:
+                        restore()
+                    except Exception as exc:
+                        self.logger.warn(
+                            f"Failed to restore tab action state: {exc}",
+                            source="MainWindow")
             self.logger.debug("Operation finished: cross-tab actions unlocked",
                               source="MainWindow")
 

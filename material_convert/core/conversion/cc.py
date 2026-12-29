@@ -388,11 +388,28 @@ class CCConverter:
                             self._node_from_plug(change.get("dst")),
                         ) if node
                     ),
+                    event="cc_rollback",
+                    details={
+                        "category": "color_correction",
+                        "action": "rollback",
+                        "node": "",
+                        "restored": False,
+                        "failures": list(failures),
+                        "impact_uncertain": True,
+                    },
                 )
         elif transaction["changes"]:
             self.log.info(
                 f"Rolled back {len(transaction['changes'])} CC edge change(s)",
                 source=_SOURCE,
+                event="cc_rollback",
+                details={
+                    "category": "color_correction",
+                    "action": "rollback",
+                    "node": "",
+                    "restored": True,
+                    "changes": len(transaction["changes"]),
+                },
             )
         return failures
 
@@ -410,13 +427,30 @@ class CCConverter:
             return
         self._reported_issues.add(key)
         nodes = (issue.source_node,) if issue.source_node else ()
+        details = {
+            "reason_code": issue.reason_code,
+            "code": issue.reason_code,
+            "parameter": issue.parameter,
+            "channel": "color_correction",
+            "attribute": issue.attribute,
+            "source_node": issue.source_node,
+            "target_renderer": issue.target_renderer,
+            "critical": bool(issue.critical),
+            "raw": issue.raw,
+            "attempted": issue.attempted,
+            "detail": issue.detail,
+        }
         if issue.critical:
             outcome.ok = False
             outcome.critical.append(issue.message)
-            self.log.error(issue.message, source=_SOURCE, nodes=nodes)
+            self.log.error(
+                issue.message, source=_SOURCE, nodes=nodes,
+                event="diagnostic", details=details)
         else:
             outcome.issues.append(issue.message)
-            self.log.warn(issue.message, source=_SOURCE, nodes=nodes)
+            self.log.warn(
+                issue.message, source=_SOURCE, nodes=nodes,
+                event="diagnostic", details=details)
 
     def _query_node_type(self, node):
         try:
@@ -881,13 +915,22 @@ class CCConverter:
             source_name = cc_entry.get("cc_node", "") or "CC"
             if topology == "unsupported":
                 reason = plan.get("reason", "unsupported CC chain")
-                self.log.warn(
+                message = (
                     f"Color correction not converted for "
                     f"{cc_entry.get('cc_node', '')}: {reason}; "
-                    f"the source network is left untouched",
+                    f"the source network is left untouched")
+                self.log.warn(
+                    message,
                     source=_SOURCE,
                     nodes=tuple(
                         n for n in (cc_entry.get("cc_node"),) if n),
+                    event="diagnostic",
+                    details={
+                        "reason_code": "unsupported_cc_chain",
+                        "critical": False,
+                        "channel": "color_correction",
+                        "detail": reason,
+                    },
                 )
                 outcome.unsupported.append(reason)
                 return outcome
@@ -896,6 +939,15 @@ class CCConverter:
                 f"Target renderer {target_renderer} has no CC node config; "
                 f"connecting raw input {input_plug} -> {target_plug}",
                 source=_SOURCE,
+                event="cc_operation",
+                details={
+                    "category": "color_correction",
+                    "action": "bypass",
+                    "node": cc_entry.get("cc_node", ""),
+                    "target_renderer": target_renderer,
+                    "input_plug": input_plug,
+                    "target_plug": target_plug,
+                },
             )
             if input_plug:
                 try:
@@ -954,11 +1006,25 @@ class CCConverter:
             if not cc_node or cc_node in self._generated_targets:
                 continue
             if cc_node in self._converted:
+                reused_target = self._converted[cc_node]
                 self.log.debug(
-                    f"Reusing converted CC node {self._converted[cc_node]} "
+                    f"Reusing converted CC node {reused_target} "
                     f"for {cc_node}",
                     source=_SOURCE,
-                    nodes=(self._converted[cc_node],),
+                    nodes=(reused_target,),
+                    event="cc_operation",
+                    details={
+                        "category": "color_correction",
+                        "action": "reuse",
+                        "node": reused_target,
+                        "source_node": cc_node,
+                        "target_node": reused_target,
+                        "target_renderer": target_renderer,
+                        "shared": True,
+                        "impact": (
+                            "Cached target CC node reused across material "
+                            "conversions; downstream consumers are shared."),
+                    },
                 )
                 continue
             if cc_node in seen_new:
@@ -1035,7 +1101,17 @@ class CCConverter:
                 return outcome
             self.log.debug(
                 f"Created target CC node {cc_node}",
-                source=_SOURCE, nodes=(cc_node,))
+                source=_SOURCE, nodes=(cc_node,),
+                event="cc_operation",
+                details={
+                    "category": "color_correction",
+                    "action": "create",
+                    "node": cc_node,
+                    "source_node": source_name,
+                    "target_node": cc_node,
+                    "target_renderer": target_renderer,
+                    "node_type": target_config.node_type,
+                })
             if not self._apply_target_mode(
                     cc_node, source_name, target_plan.mode,
                     target_renderer, outcome):
@@ -1179,14 +1255,63 @@ class CCConverter:
                 nodes=(cc_node_for_log,
                        self.utils.node_name_from_plug(target_plug)),
             )
+            staged_targets = {cc_node for _entry, _plan, cc_node in staged}
+            snapshots_by_source = {
+                snapshot["cc_node"]: snapshot for snapshot in snapshots}
+            source_by_target = {}
+            for entry in entries:
+                source_node = entry.get("cc_node")
+                target = self._converted.get(source_node)
+                if target and target not in source_by_target:
+                    source_by_target[target] = source_node
+            target_material_node = self.utils.node_name_from_plug(target_plug)
             for target in converted_targets:
+                source_node = source_by_target.get(target, "")
+                snapshot = snapshots_by_source.get(source_node) or {}
+                consumers = []
+                for _old_src, dst in snapshot.get("output_edges") or ():
+                    node = self._node_from_plug(dst)
+                    if node and node not in consumers:
+                        consumers.append(node)
+                if target_material_node and target_material_node not in consumers:
+                    consumers.append(target_material_node)
+                shared = any(node != target_material_node for node in consumers)
+                is_new_target = target in staged_targets
+                action = "replace" if is_new_target else "commit"
+                details = {
+                    "category": "color_correction",
+                    "action": action,
+                    "node": target,
+                    "source_node": source_node,
+                    "target_node": target,
+                    "target_renderer": target_renderer,
+                    "target_plug": target_plug,
+                    "consumers": consumers,
+                    "shared": bool(shared),
+                    "redirected_edges": len(snapshot.get("output_edges") or ()),
+                    "impact_uncertain": False,
+                }
+                if is_new_target:
+                    details["secondary_action"] = "commit"
                 self.log.info(
                     f"Color correction converted: {target}",
-                    source=_SOURCE, nodes=(target,))
+                    source=_SOURCE, nodes=(target,),
+                    event="cc_operation",
+                    details=details,
+                )
         else:
             self.log.warn(
                 f"Color correction conversion incomplete: {cc_node_for_log}",
-                source=_SOURCE, nodes=(cc_node_for_log,))
+                source=_SOURCE, nodes=(cc_node_for_log,),
+                event="diagnostic",
+                details={
+                    "reason_code": "cc_conversion_incomplete",
+                    "critical": True,
+                    "channel": "color_correction",
+                    "node": cc_node_for_log,
+                    "target_renderer": target_renderer,
+                },
+            )
         return outcome
 
     def _apply_target_input(self, cc_node, source_name, cc_entry, cc_config,
@@ -1725,8 +1850,18 @@ class CCConverter:
         message = f"failed to connect CC {cc_node} -> {dest_plug}"
         outcome.ok = False
         outcome.critical.append(message)
-        self.log.warn(message, source=_SOURCE,
-                      nodes=(cc_node, self.utils.node_name_from_plug(dest_plug)))
+        self.log.warn(
+            message, source=_SOURCE,
+            nodes=(cc_node, self.utils.node_name_from_plug(dest_plug)),
+            event="diagnostic",
+            details={
+                "reason_code": "edge_redirect_failed",
+                "critical": True,
+                "node": cc_node,
+                "target_slot": dest_plug,
+                "channel": "color_correction",
+                "detail": message,
+            })
         return False
 
     def _plan_topology(self, cc_entry):

@@ -2,7 +2,7 @@
 
 **English** | [简体中文](INSTALL_zh.md) · [Home](../README.md)
 
-materialConvert v1.1.1 is a standalone Maya tool package for Maya 2024 or newer on Windows, using the PySide bundled with Maya. The release archive is `materialConvert_v1.1.1.zip` with one top-level `materialConvert/` folder, accompanied by a `materialConvert_v1.1.1.zip.sha256` sidecar. There is no separate uninstaller.
+materialConvert v1.1.2 is a standalone Maya tool package for Maya 2024 or newer on Windows, using the PySide bundled with Maya. The release archive is `materialConvert_v1.1.2.zip` with one top-level `materialConvert/` folder, accompanied by a `materialConvert_v1.1.2.zip.sha256` sidecar. There is no separate uninstaller.
 
 ## Requirements and limits
 
@@ -22,29 +22,29 @@ The extracted `materialConvert/` folder contains:
 - `docs/`: bilingual guides, reference, development and verification documents, installation guide and changelog.
 - `VERSION`, `README.md` and `LICENSE`.
 
-Development files such as tests, repository scripts, workflow definitions and local tooling are not part of the release package; they exist only in the source repository.
+Development files such as tests, repository scripts, workflow definitions and local tooling are not part of the release package; they exist only in the source repository. Runtime history under `logs/` is not included in the release package either; it is created under the installation root (`materialConvert/`) to store Markdown operation reports and raw logs.
 
 ## Verify and extract
 
-1. Download `materialConvert_v1.1.1.zip` and its `.sha256` sidecar. Verify the archive hash, for example in PowerShell:
+1. Download `materialConvert_v1.1.2.zip` and its `.sha256` sidecar. Verify the archive hash, for example in PowerShell:
 
    ```powershell
-   Get-FileHash .\materialConvert_v1.1.1.zip -Algorithm SHA256
+   Get-FileHash .\materialConvert_v1.1.2.zip -Algorithm SHA256
    ```
 
-   Compare the result with the hash in `materialConvert_v1.1.1.zip.sha256`. The sidecar contains `<hash>  <file name>`. A mismatch means the download is corrupted or was altered; obtain a fresh copy.
+   Compare the result with the hash in `materialConvert_v1.1.2.zip.sha256`. The sidecar contains `<hash>  <file name>`. A mismatch means the download is corrupted or was altered; obtain a fresh copy.
 
 2. Extract the archive and keep the complete top-level `materialConvert/` folder. Do not remove files inside it.
 
 ## Install from the release archive
 
 1. In Maya, drag `materialConvert/install.py` into the viewport. You can also execute that file from Maya's Python environment.
-2. Review the English dark-themed installer window (`materialConvert Installer v1.1.1`, styled from `material_convert/ui/styles.py`). The **Package and current installation** section shows the package version, installer package location, existing copy status and Shelf status. No installation mode is preselected, and **Install** stays disabled until you choose one. Nothing is written to the package folder, the Maya user scripts folder or the Shelf before you confirm; **Cancel** or closing the window leaves everything unchanged.
+2. Review the English dark-themed installer window (`materialConvert Installer v1.1.2`, styled from `material_convert/ui/styles.py`). The **Package and current installation** section shows the package version, installer package location, existing copy status and Shelf status. No installation mode is preselected, and **Install** stays disabled until you choose one. Nothing is written to the package folder, the Maya user scripts folder or the Shelf before you confirm; **Cancel** or closing the window leaves everything unchanged.
 3. Choose one mode and click **Install**:
    - **In-place reference (no files are copied):** the Shelf button launches `main.py` from the extracted package folder. Keep that folder in place; if you move or rename it, drag the new location's `install.py` into Maya again to repair the Shelf button. The dialog shows the exact launch path.
    - **Copy installation:** the release files are copied to `materialConvert/` inside Maya's user scripts folder (`cmds.internalVar(userScriptDir=True)`). The Shelf button launches that copy. After a successful copy installation, the extracted source folder can be deleted and the tool still runs. If the destination is not allowed, the dialog disables this option and shows the reason.
 4. For a copy installation over an existing managed copy, **Install** asks for overwrite confirmation before writing anything. The prompt shows the detected old version and location and the backup folder; **No** is the default. Confirm with **Yes** to move the complete old folder, including any custom JSON configuration under `config/`, into a unique backup directory and install the new package configuration there.
-5. On success, if an old copy was replaced, an information box reports the exact backup path. The installer then opens the installed `main.py` automatically; the main window title shows `Material Builder & Converter v1.1.1`. The first installation creates one `materialConvert` Shelf button on the current Shelf using the bundled material-sphere icon; reinstalling updates an existing managed button in place.
+5. On success, if an old copy was replaced, an information box reports the exact backup path. The installer then opens the installed `main.py` automatically; the main window title shows `Material Builder & Converter v1.1.2`. The first installation creates one `materialConvert` Shelf button on the current Shelf using the bundled material-sphere icon; reinstalling updates an existing managed button in place.
 6. If installation fails, an error dialog explains the failure. The installer restores the destination folder and the Shelf button where possible and reports any rollback failure instead of hiding it. If installation succeeded but the main window fails to open, a dialog reports that the install completed and tells you to use the Shelf button or launch manually.
 
 ### Manual launch without the Shelf button
@@ -87,8 +87,9 @@ Copy installation stages the new files in a temporary staging folder inside the 
 
 1. Extract the new release archive to a fresh folder and drag the new `install.py` into Maya.
 2. For a copy installation, the dialog shows the installed copy version and location. Confirm the overwrite prompt to move the complete old folder to `materialConvert_backups/` and enable the new package configuration. Copy any custom JSON configuration you still need from the backup path shown in the success message.
-3. For an in-place reference, replace the old package folder with the extracted new folder, or extract the new package to a new folder, then drag the new `install.py` into Maya. The existing managed Shelf button is updated to the new path and version. In-place installation does not remove an old copy installation; remove it manually if no longer wanted.
-4. After success the installer opens the updated main window automatically. Check the version in the installer dialog and the main window title (`Material Builder & Converter v1.1.1`).
+   For a copy update over an existing installation, the installer preserves and merges the old installation's `logs/` history into the new copy (the old directory also remains in the backup); a copy, preservation or placement failure follows the normal rollback of the old folder and Shelf.
+3. For an in-place reference, replace the old package folder with the extracted new folder, or extract the new package to a new folder, then drag the new `install.py` into Maya. The existing managed Shelf button is updated to the new path and version. In-place installation does not remove an old copy installation; remove it manually if no longer wanted. Before replacing an old package folder in place, manually copy or move its `logs/` directory into the new package folder if you want to keep that history.
+4. After success the installer opens the updated main window automatically. Check the version in the installer dialog and the main window title (`Material Builder & Converter v1.1.2`).
 
 ## Manual uninstall
 

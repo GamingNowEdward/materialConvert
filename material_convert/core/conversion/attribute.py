@@ -748,6 +748,14 @@ class AttributeConverter:
             f"{len(report.issues)} issue(s), {len(report.critical)} critical",
             source=_SOURCE,
             nodes=(target_mat,),
+            event="attribute_transfer_summary",
+            details={
+                "target_material": target_mat,
+                "transferred": transferred,
+                "skipped": skipped,
+                "issues": len(report.issues),
+                "critical": len(report.critical),
+            },
         )
         if report.critical:
             self.log.warn(
@@ -778,10 +786,38 @@ class AttributeConverter:
             # Keep the direct connection until the replacement input is ready.
             cmds.connectAttr(upstream, f"{node}.inputX")
             cmds.connectAttr(f"{node}.outputX", target, force=True)
+            self.log.debug(
+                f"{source_attr}: connected reverse node {node} -> {target}",
+                source=_SOURCE,
+                nodes=(node, target_mat),
+                event="invert",
+                details={
+                    "category": "invert",
+                    "action": "create",
+                    "node": node,
+                    "material": target_mat,
+                    "channel": source_attr,
+                    "attribute": target_attr,
+                    "mode": "reverse_node",
+                },
+            )
         except Exception as exc:
             message = f"{source_attr}: glossiness inversion failed on {target}: {exc}"
             report.issues.append(message)
-            self.log.warn(message, source=_SOURCE, nodes=(target_mat,))
+            self.log.warn(
+                message,
+                source=_SOURCE,
+                nodes=(target_mat,),
+                event="diagnostic",
+                details={
+                    "reason_code": "glossiness_invert_failed",
+                    "critical": False,
+                    "material": target_mat,
+                    "channel": source_attr,
+                    "attribute": target_attr,
+                    "detail": message,
+                },
+            )
 
     def _transfer_one(self, target_mat, target_attr, src_attr_name,
                       src_data, cc_cache, target_renderer, invert=False, report=None):
@@ -804,6 +840,16 @@ class AttributeConverter:
             self.log.debug(
                 f"{src_attr_name}: inverted scalar value -> {value}",
                 source=_SOURCE, nodes=(target_mat,),
+                event="invert",
+                details={
+                    "category": "invert",
+                    "action": "transform",
+                    "node": target_mat,
+                    "material": target_mat,
+                    "channel": src_attr_name,
+                    "attribute": target_attr,
+                    "mode": "constant",
+                },
             )
 
         if connection:
@@ -813,6 +859,20 @@ class AttributeConverter:
                     f"(no helper nodes allowed)")
                 if report is not None:
                     report.issues.append(message)
+                    self.log.debug(
+                        message,
+                        source=_SOURCE,
+                        nodes=(target_mat,),
+                        event="diagnostic",
+                        details={
+                            "reason_code": "connected_invert_unsupported",
+                            "critical": False,
+                            "material": target_mat,
+                            "channel": src_attr_name,
+                            "attribute": target_attr,
+                            "detail": message,
+                        },
+                    )
                 else:
                     self.log.warn(message, source=_SOURCE, nodes=(target_mat,))
             cc_entry = cc_cache.get(src_attr_name)

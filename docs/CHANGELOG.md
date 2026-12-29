@@ -2,6 +2,14 @@
 
 [Home](../README.md) | [Chinese changelog](CHANGELOG_zh.md)
 
+## v1.1.2 - 2026-12-29
+
+### Added
+- **Unified Markdown operation reports:** Every explicit Converter, Material Builder, Batch Builder (scan and build), Colorspace, Node Tools and configuration-validation operation now saves `logs/<scene>/YYYY-MM-DD_HH-MM-SS_<operation>[_<renderer>].md` with a structured body and a trailing `Detailed Log` raw log (including DEBUG). Logs are appended incrementally: non-DEBUG records flush immediately, DEBUG records flush when at least 0.25 seconds have elapsed since the previous flush, and completion flushes and finalizes, with no background timer; a same-directory temporary file then replaces the report atomically. Write failures warn once without redirecting to another directory, and the in-memory body remains copyable.
+- **Converter Copy Report:** A split button and menu beside **Convert All Materials** copies the default body (matching the file body), copies the full text with complete DEBUG logs, opens the report and opens the report folder. Success briefly shows `Copied!` without a dialog; clipboard failure prompts and allows retry. When the file is deleted or writing failed, the body still copies from memory; full text is available only when record capture completed, and unavailable full content prompts instead of copying truncated logs. The body includes Overview, Summary, Issues & Failures, Material Results, Network Changes and Diagnostics with success-rate denominators, separate clean/with-issue success counts, failure/rollback evidence, suggestions for known reason codes, per-material status, deduplicated network-operation statistics and aggregated diagnostics.
+- **History log management:** The Log tab adds **Open Log Folder**, while **Clear Log** clears only the live log. Root `logs/` is in `.gitignore`, the release package excludes logs, and copy-install upgrades preserve and merge the previous installation's `logs/` history.
+- **Logger structured events:** `LogRecord` adds optional `event`/`details` plus synchronous sinks independent of `drain()`; conversion, builder, colorspace and validator records carry structured material, channel, reason code, parameter values, slots and node snapshots. Exported report body, full text and Log-copy text receive best-effort redaction of paths, current usernames and machine names without rewriting live log records, with unified Markdown handling for tables, node names, multiline errors and code fences.
+
 ## v1.1.1 - 2026-12-29
 
 ### Emission conversion
