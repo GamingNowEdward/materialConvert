@@ -75,7 +75,7 @@ class InstallerError(Exception):
 
 
 def read_version(root):
-    """Return the validated VERSION token (for example ``v1.1.0``)."""
+    """Return the validated VERSION token (for example ``v1.1.1``)."""
     path = os.path.join(root, "VERSION")
     try:
         with open(path, "r", encoding="utf-8-sig") as handle:

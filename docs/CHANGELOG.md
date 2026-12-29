@@ -2,6 +2,19 @@
 
 [Home](../README.md) | [Chinese changelog](CHANGELOG_zh.md)
 
+## v1.1.1 - 2026-12-29
+
+### Emission conversion
+
+- Corrected emission intensity across materials. The converter scales constants using the scene's Arnold OpenPBR `nitsPerUnit` and Redshift OpenPBR unit setting.
+- Conversion to `VRayMtl` now combines constant colors and weights directly without adding multiplication nodes. When textures or animation from `PxrSurface` or other sources prevent exact scaling, the converter retains usable inputs and warns about lost adjustments. Check brightness in a test render.
+- When a driver connects to `RedshiftMaterial.emission_weight`, the converter warns that Redshift may ignore shader connections.
+
+### Known limitations
+
+- The new [guide by conversion direction](https://github.com/GamingNowEdward/materialConvert/blob/v1.1.1/docs/KNOWN_LIMITATIONS.md) lists losses, warnings and manual checks for subsurface scattering, color correction, metalness and other settings.
+- Of 25 emission render comparisons in Maya 2027, 17 met the accuracy thresholds, 5 showed expected differences with warnings, and 3 fell short. Review Redshift highlights, reflections and driven weights.
+
 ## v1.1.0 - 2026-12-27
 
 ### Added

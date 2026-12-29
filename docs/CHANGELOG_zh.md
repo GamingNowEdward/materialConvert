@@ -2,6 +2,19 @@
 
 [返回首页](README_zh.md) | [English changelog](CHANGELOG.md)
 
+## v1.1.1 - 2026-12-29
+
+### 自发光转换
+
+- 修正跨材质转换的发光强度。转换器读取 Arnold OpenPBR 的 `nitsPerUnit` 和 Redshift OpenPBR 的单位开关，按场景设置换算常量。
+- 转到 `VRayMtl` 时直接合并常量颜色与权重，不再创建乘法节点。`PxrSurface` 等源材质的发光贴图或动画无法按原权重换算时，转换器保留可用输入并告警。请试渲复核亮度。
+- 转到 `RedshiftMaterial` 时，若 `emission_weight` 接入上游驱动，转换器会提醒 Redshift 可能忽略着色器连接。
+
+### 已知限制
+
+- 新增[按转换方向查询的已知限制](KNOWN_LIMITATIONS_zh.md)，列出次表面散射、颜色校正、金属度等参数的损失、告警和手动检查项。
+- Maya 2027 的 25 组自发光实渲对比中，17 组达到精度要求，5 组出现预期的告警及偏差，3 组未达标。涉及 Redshift 的高光、反射和动态权重仍需复核。
+
 ## v1.1.0 - 2026-12-27
 
 ### 新增

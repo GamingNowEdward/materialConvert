@@ -199,6 +199,8 @@ Loader fallbacks when registry information is unavailable: node naming abbreviat
 | `builder_prerequisites` | object | no | `{}` | **Builder-only** per-channel prerequisite switches, `{common_attr: {"attribute": "...", "value": ...}}` |
 | `invert` | object | no | `{}` | Source attribute inversion declarations, see below |
 | `fold_weight` | array of string | no | `[]` | Declares which color attributes this material stores already multiplied by their weight (no separate weight attribute), see below |
+| `emission_scale` | positive number or object | no | `1` | Native emission divisor `D` declaration; fixed positive number, scene numeric attribute, or boolean switch selecting two divisors; omitted means fixed `1`, see below |
+| `emission_weight_connection_warning` | nonempty string | no | none | Records a WARN and an issue after connecting the target `emissionWeight`. Only `RedshiftMaterial` declares this warning: Redshift may ignore the shader input at render time. The connection is preserved. |
 | `limitations` | array of object | no | `[]` | Channel limitation declarations for explicit reporting of known mapping gaps, see below |
 | `metallic_model` | object | no | — | Joint metallic model, see [Joint Metallic Model](#metallic-model) |
 
@@ -262,8 +264,8 @@ Some source renderers store roughness as glossiness (the inverse) and use a togg
 
 - Only takes effect for common attributes with a non-empty mapping in the source material's attribute table; declarations for unmapped attributes log DEBUG and are ignored.
 - If reading the toggle attribute fails, conversion logs WARN and conservatively assumes inversion.
-- Constant numbers are computed as `1 - x`. Textures or CC connections get a Maya `reverse` node inserted on the edge into the target plug without modifying the source chain; the node name is `{target_material}_{source_attr or common_attr}_invert`.
-- The joint metallic model path does not insert a `reverse` node: connected inverted channels keep their original value and log a WARN issue.
+- Constant numbers are computed as `1 - x`.
+- With V-Ray `useRoughness=0`, reflection, coat and sheen glossiness constants use `1 - x`. Each connected channel gets a `reverse` immediately before its target plug. Roughness mode passes through, and diffuse roughness is never inverted.The final scalar from the transferred texture, ramp or CC goes through `inputX` and `outputX`. The converter leaves `file.invert` unchanged and reports creation or wiring failures via WARN and `issues`.
 
 ### `fold_weight`: Weight Folding Declaration
 
@@ -277,9 +279,33 @@ Declares that a material stores a color combined with its paired weight in the c
 
 | Source material representation | Target material representation | Conversion behavior |
 |---|---|---|
-| Separate color and weight | Folded | Computes and transfers color × weight; static constants multiply directly, zero weight outputs black; when dynamic multiplication is needed (such as a driven weight or connected color needing scaling), creates a `multiplyDivide` helper node for the product |
-| Folded | Separate color and weight | Color transfers normally; target weight derives from source color: no color data → `0`; connected color or non-constant non-black → `1`; static pure black → `0` |
-| Same on both sides | Same as source | Direct transfer through normal mapping |
+| Separate color and weight | Folded | Computes and transfers color × weight; static constants multiply directly, zero weight outputs black; no `multiplyDivide` or other helper node is created. A connected color passes through unchanged only when its effective weight (including any `emission_scale` multiplier) equals 1; otherwise the usable color is retained and a WARN issue reports the unfolded weight, multiplier, or lost dynamic driver |
+| Folded | Separate color and weight | Color transfers normally; target weight derives from source color: missing color data or static pure black → `0`; connected or constant non-black → `1`; emission channels also apply the `emission_scale` multiplier (see [conversion reference](CONVERSION.md#emission)) |
+| Same on both sides | Same as source | Direct transfer through normal mapping; emission multiplier `D_target / D_source` is still applied once |
+
+### `emission_scale`: Emission Divisor Declaration
+
+<a id="material-emission-scale"></a>
+
+`material.emission_scale` declares the native emission divisor `D` required to produce one unit of linear emitted intensity. An independent-weight material emits `E = C × W / D`; a folded material (`fold_weight`) emits `E = C / D`; conversion applies `f = D_target / D_source` once. Renderer-specific node names, attribute names, and numeric values stay in material JSON; Python contains no hardcoded renderer names or divisors. Omitting the field means fixed `1`.
+
+| Form | Required fields | Meaning |
+|---|---|---|
+| Positive number | — | Fixed positive finite divisor; omitted means `1` |
+| `{"kind": "number", ...}` | `node`, `node_type`, `attribute`, `default` | Reads a numeric attribute (`float`/`double`/`long`/`short`/`byte`); `default` is the validated default divisor when the settings node does not exist |
+| `{"kind": "switch", ...}` | Above fields plus `when_true`, `when_false` | Reads a boolean attribute and selects one of two positive divisors; `default` must equal `when_true` or `when_false` and is used only when the node does not exist |
+
+Offline structural validation rejects non-finite values, zero or negative divisors, booleans/strings, missing `node`/`node_type`/`attribute`/`default`, incomplete switch mappings (missing `when_true`, `when_false`, or `default`), a `default` outside the two switch divisors, and unknown fields. `ConfigValidator` checks attribute existence and type (numeric or boolean) on `node_type` via `attributeQuery(attribute, type=node_type, ...)` without requiring a settings node in the scene.
+
+Built-in declarations:
+
+| Material | Declaration | Scene read and validated default |
+|---|---|---|
+| `aiOpenPBRSurface` | `kind: "number"` | `defaultArnoldRenderOptions.nitsPerUnit` (`aiOptions`); default `1000` when the node is missing |
+| `RedshiftOpenPBRMaterial` | `kind: "switch"` | `redshiftOptions.enableUnits` (`RedshiftOptions`); `1000` off, `683` on; default `683` when the node is missing |
+| Other materials | Omitted | Fixed `1` |
+
+Conversion reads current scene values for source and target only as needed; a missing settings node uses the validated default and logs its source; an existing node whose query/read fails, is missing the attribute, or has an invalid value skips that material's unreliable emission writes with WARN and a material `issues` entry instead of passing through wrong values. The converter never initializes renderer settings nodes or switches global units. Each batch shares one lazy settings snapshot (each setting read once), standalone conversions read fresh, and the snapshot is cleared on completion or exception; see the [conversion reference](CONVERSION.md#emission).
 
 ### `limitations`: Limitation Declarations
 
@@ -337,6 +363,7 @@ Conversion compares source and target mappings: it emits a limitation notice onl
       "<commonAttr>": { "attribute": "<toggleAttr>", "value": 0 }
     },
     "fold_weight": ["<commonColorAttr>"],
+    "emission_scale": { "kind": "number", "node": "<settingsNode>", "node_type": "<settingsNodeType>", "attribute": "<divisorAttr>", "default": 1 },
     "limitations": [
       {
         "channel": "<group>",
@@ -463,7 +490,7 @@ Unknown fields report ERROR. Declaring `metallic_model` also requires mapping co
 - **As target**: writes model constants (mode, model, energy, white edge), writes `baseColor` into diffuse color, writes `B × (1 - m)` into target `baseColorWeight`, `f0 × (1 - m) + C × m` into `face`, and `dielectric_power + (metal_power - dielectric_power) × m` into `exponent`. `m` is clamped to `[0, 1]`. Only target material attributes are written; no helper, arithmetic, or compensation nodes are created, and source `file` nodes and shared upstream attributes are not modified; every approximation, fallback, or precision loss logs a WARN issue.
 - **Constant and textured inputs**: constant `metallic` is approximated directly by the formula. Metallic textures are read for a mean only when the PNG is static, non-interlaced, 1/8-bit grayscale or 8-bit RGB, the file and decoded scan lines are each at most 64 MiB, and total pixels do not exceed 4096×4096; sRGB is linearized before averaging with no color-space conversion. Only when the metallic plug is a verified Raw single-channel grayscale `file.outColorR` and `baseColorWeight` is constant 1 does the inverse-transparency path apply; otherwise it falls back to the constant mean formula and reports it. Modifying the texture requires reconversion to refresh statistics. The statistics cache belongs only to a single batch/conversion operation.
 - **As source (reverse inference)**: reads the source material's native switches, edge color, exponent, front reflection, base color, and weight controls. Mode/model/energy must be constants matching configuration and the edge color must be constant white; otherwise it logs WARN and rejects inference. The exponent must fall inside the two exponent endpoints, then the face-color formula, base color, diffuse gain, and texture mean are cross-checked to recover `m` and weight. When inference is rejected or ambiguous it does not guess metallic values and only reports WARN issues; at `m = 1` weight is unobservable because diffuse gain is zero, so it restores weight 1 and warns.
-- **Extra joint-path notices**: connected glossiness inversion in this path is kept as-is without a `reverse` node and logs WARN; non-neutral `opacity`, `transmissionWeight`, and `coatWeight` warn that they are not equivalent in the target model; an upstream CC on `baseColorWeight` or `metallic` prevents approximation and is reported.
+- **Extra joint-path notices**: non-neutral `opacity`, `transmissionWeight`, and `coatWeight` warn that they are not equivalent in the target model; an upstream CC on `baseColorWeight` or `metallic` prevents approximation and is reported.
 - **Builder**: when the material declares `metallic_model`, Builder builds `baseColor` and `metallic` textures and passes them to the same model; missing `metallic` input defaults to `m = 0`; the metallic texture drives the model through `file.outColorR`; channels consumed by the model skip ordinary direct mapping, and an unconsumed metallic texture is recorded as a build issue. When the model provides no separate `baseColorWeight` input, constant weight 1 is assumed.
 
 ---
@@ -1144,7 +1171,7 @@ The Batch Builder **Custom Channel Names** panel (collapsed by default, never pe
 | Scope | Checks |
 |---|---|
 | Renderer registry | File exists/JSON, top-level and field set, duplicate JSON keys, non-empty `renderers`, non-empty IDs not `common`, field types/defaults, non-empty `short_name`, strict booleans, slot identifiers and non-conflict, unique `native_patterns` identifiers; a broken registry does not cascade into unknown-renderer errors |
-| Material files | Top-level object, `material` object, non-empty string `node_type` / `uiPanel_display_name` / `renderer`, registered non-native renderer, string `plugin`, object `invert`, duplicate `node_type`, `material.metallic_model` field set/types/range/required mappings, unique valid identifiers in `displacement.vector_inputs`, `fold_weight` references and mapping constraints, `limitations` channel/attributes/active condition/message, attribute sections as objects with string values (`vector_inputs` exception), section `prerequisites` object and required `attribute`/`value` with non-empty attribute name |
+| Material files | Top-level object, `material` object, non-empty string `node_type` / `uiPanel_display_name` / `renderer`, registered non-native renderer, string `plugin`, object `invert`, duplicate `node_type`, `material.metallic_model` field set/types/range/required mappings, `material.emission_scale` fixed positive number / `number` / `switch` structure, non-finite or non-positive divisors and incomplete switch mappings, unique valid identifiers in `displacement.vector_inputs`, `fold_weight` references and mapping constraints, `limitations` channel/attributes/active condition/message, attribute sections as objects with string values (`vector_inputs` exception), section `prerequisites` object and required `attribute`/`value` with non-empty attribute name |
 | Material cross references | Non-empty common attribute keys in attribute sections not declared in `material/common.json` are WARN; every `texture_channels.json` channel must be an object with a non-empty `common_attr` present in the common attribute set; non-native renderers in `bumpNormal.json` and CC must have a matching material configuration |
 | `bumpNormal.json` | Top-level object, `common` object, renderer sections registered and objects, `bump`/`normal` section objects, boolean `is_material_attribute`, non-empty string `node_type`/`input`/`output` for standalone mode, optional string field types, `is_normal` and `is_normal_value` paired with non-empty value, `normal_space` non-empty object with values in switch value set, `extra_nodes` array of objects with non-empty `node_type`/`path` and optional `output`/`scale`/`file_source` strings |
 | `colorCorrection/common.json` | Only top-level `parameters` object; non-empty parameter names, strict field set, `type` `rgb`/`float`, `combine` compatible with type, shape/finiteness of `neutral`, only `contrast_pivot` may use `null`; unknown fields such as `period` are ERROR |
@@ -1202,7 +1229,7 @@ cmds.delete(node)
 Within existing generic conversion capabilities, adding a material type only requires adding `config/material/<NodeType>.json`:
 
 1. Confirm exact node type spelling and its plugin in Maya.
-2. Create the JSON with required `node_type`, `uiPanel_display_name`, and a registered non-native `renderer`; add `plugin`, `short_name`, `output`, `prerequisites`, `invert`, `fold_weight`, `limitations`, `builder_prerequisites`, `metallic_model`, and attribute mapping sections as needed.
+2. Create the JSON with required `node_type`, `uiPanel_display_name`, and a registered non-native `renderer`; add `plugin`, `short_name`, `output`, `prerequisites`, `invert`, `fold_weight`, `emission_scale`, `limitations`, `builder_prerequisites`, `metallic_model`, and attribute mapping sections as needed.
 3. No Python registration is required; Builder dropdowns automatically include the material type.
 4. If the material needs an ordinary Builder attribute channel strategy not implemented yet, Python changes and tests are still required; existing color/scalar/bump/displacement strategies can be reused directly.
 
@@ -1232,7 +1259,7 @@ Follow [Steps to Extend or Add a CC Node Configuration](#cc-node-config): confir
 ### Post-Edit Checklist
 
 - [ ] The target renderer is registered in `renderers.json` and not misused as a native group; slots, abbreviations, Alpha Is Luminance, and `native_patterns` are set as needed.
-- [ ] Material JSON required fields are complete; attribute section keys exactly match `common.json`; unsupported entries use `""` or are omitted; `invert`, `prerequisites`, `builder_prerequisites`, `fold_weight`, `limitations`, and `metallic_model` match actual semantics.
+- [ ] Material JSON required fields are complete; attribute section keys exactly match `common.json`; unsupported entries use `""` or are omitted; `invert`, `prerequisites`, `builder_prerequisites`, `fold_weight`, `emission_scale`, `limitations`, and `metallic_model` match actual semantics.
 - [ ] `displacement` `node_type`/`displacementTexture` and other fields match the target node; `vector_inputs` lists all vector inputs.
 - [ ] `bumpNormal.json` bump/normal mode discrimination, shared-type switches, `normal_space`, `extra_nodes`, `file_source`, and Builder `default_scale` are verified.
 - [ ] CC filename matches `node_type`; unique default target per renderer; modes mutually exclusive; encoding, algorithm, `range`, `accepts`, `derived`, `output_roles`, `input_mask` semantics verified; unsupported parameters explicitly marked with `writable: false` or `unsupported_reason`.

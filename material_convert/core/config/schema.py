@@ -60,6 +60,60 @@ def _require_string(filename, path, data, field, issues):
 # Material configs
 # --------------------------------------------------------------------------- #
 
+def _positive_finite(value):
+    return _finite_number(value) and float(value) > 0
+
+
+def _validate_emission_scale_spec(raw, error):
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        if not _positive_finite(raw):
+            error("emission_scale", "emission_scale must be a positive finite number")
+        return
+    if not isinstance(raw, dict):
+        error("emission_scale",
+              "emission_scale must be a positive finite number or an object")
+        return
+    kind = raw.get("kind")
+    if kind not in ("number", "switch"):
+        error("emission_scale.kind",
+              "emission_scale object must declare kind 'number' or 'switch'")
+        return
+    allowed = {"kind", "node", "node_type", "attribute", "default"}
+    if kind == "switch":
+        allowed.update(("when_true", "when_false"))
+    for key in raw:
+        if key not in allowed:
+            error(f"emission_scale.{key}",
+                  f"unknown field '{key}' for {kind} emission_scale")
+    for field in ("node", "node_type", "attribute"):
+        value = raw.get(field)
+        if not isinstance(value, str) or not value.strip():
+            error(f"emission_scale.{field}",
+                  f"emission_scale requires a non-empty '{field}' string")
+    if kind == "number":
+        if "default" not in raw:
+            error("emission_scale.default",
+                  "number emission_scale requires a validated default divisor")
+        elif not _positive_finite(raw["default"]):
+            error("emission_scale.default",
+                  "default must be a positive finite number")
+        return
+    for field in ("when_true", "when_false", "default"):
+        if field not in raw:
+            error(f"emission_scale.{field}",
+                  f"switch emission_scale requires '{field}'")
+        elif not _positive_finite(raw[field]):
+            error(f"emission_scale.{field}",
+                  f"{field} must be a positive finite number")
+    values = (raw.get("when_true"), raw.get("when_false"), raw.get("default"))
+    if all(_positive_finite(value) for value in values):
+        if not any(math.isclose(float(values[2]), float(value), rel_tol=0.0,
+                                abs_tol=1e-12)
+                   for value in values[:2]):
+            error("emission_scale.default",
+                  "switch emission_scale default must equal when_true or when_false")
+
+
 def validate_conversion_rules(filename, raw, common):
     """Check opt-in conversion rules both offline and before loading a material."""
     material = raw.get("material", {})
@@ -78,6 +132,9 @@ def validate_conversion_rules(filename, raw, common):
                 or len(set(vectors)) != len(vectors)):
             issues.append(ConfigIssue(filename, "displacement.vector_inputs", "ERROR",
                                       "expected unique vector input attribute names"))
+
+    if "emission_scale" in material:
+        _validate_emission_scale_spec(material["emission_scale"], error)
 
     def names(items, path):
         if not isinstance(items, list):
@@ -99,6 +156,12 @@ def validate_conversion_rules(filename, raw, common):
     mapped = {k for section, data in raw.items()
               if section != "material" and isinstance(data, dict)
               for k, v in data.items() if isinstance(v, str) and v.strip()}
+    warning_key = "emission_weight_connection_warning"
+    if warning_key in material:
+        if not isinstance(material[warning_key], str) or not material[warning_key].strip():
+            error(warning_key, "expected a nonempty warning message")
+        if "emissionWeight" not in mapped:
+            error(warning_key, "requires a mapped emissionWeight")
     if "metallic_model" in material:
         model = material["metallic_model"]
         plugs = {"mode_attr", "model_attr", "energy_attr", "face", "edge", "exponent"}

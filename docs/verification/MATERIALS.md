@@ -198,7 +198,70 @@ After conversion to an intermediate type and back, **1,109** of **1,320** cases 
 - The direct-conversion check covers the two Arnold material types with V-Ray; it does not by itself extend acceptance to arbitrary other directions or user networks.
 - All counts and directions are tied to the recorded scene, material configurations and software versions. Configuration or renderer changes require retesting.
 
-## 4. Cross-Topic Limitations and Non-Claims
+<a id="emission-conversion"></a>
+## 4. Emission Conversion Verification
+
+### 4.1 Scope, Conditions, and Evidence Classes
+
+- Validation date: 2026-12-29. Coverage includes emission scaling, folding, scene settings snapshots, warnings and the glossiness inversion exception.
+- 973 pure Python tests passed, including 69 in `tests/test_emission_scale.py` covering configuration, snapshots, scaling, folding and dynamic weight warnings.
+- Maya non-render integration suite: Maya 2027 `mayapy` (Python 3.13.9) `mayapy -m unittest discover -s tests/mayapy -t tests -v` **174 passed**; loaded plugins Arnold 7.5.4.0 / MtoA 5.6.4, Redshift 2027.1.0, V-Ray 7.50.02, RenderMan 28.0 / RfM 28.0, using the ACEScg rendering space and OCIO ACES configuration. No render was executed in this round; evidence covers converter behavior, attributes/connections/readback, warnings and undo only; see 4.5.
+
+### 4.2 Configuration Declarations, Scene Snapshots, and Read Errors
+
+| Material | Declaration | Scene attribute and validated default divisor |
+|---|---|---|
+| `aiOpenPBRSurface` | `kind: "number"` | `defaultArnoldRenderOptions.nitsPerUnit` (`aiOptions`), default `1000` when node missing |
+| `RedshiftOpenPBRMaterial` | `kind: "switch"` | `redshiftOptions.enableUnits` (`RedshiftOptions`), `683` on / `1000` off, default `683` when missing |
+| Other five materials | Omitted | Fixed `1`; `VRayMtl` keeps its existing `fold_weight` |
+
+- Structural validation rejects non-finite values, non-positive divisors, booleans/strings, missing fields, and incomplete switch mappings; `ConfigValidator` on Maya 2027 uses `attributeQuery(attr, type=node_type, ...)` to verify attribute existence and numeric/boolean type, and live config validation reports no ERROR/WARN.
+- Pure-Python and `mayapy` tests confirm that both OpenPBR settings nodes are absent in clean scenes, conversion uses validated defaults and does **not create** settings nodes, existing non-default values (such as Arnold `nitsPerUnit=250`) are read and applied, and unreadable nodes, missing attributes, zero/negative/`NaN`/string values, or non-boolean switches skip that material's emission writes with WARN plus `issues` instead of passing wrong values through. A batch shares a lazy settings snapshot read once per setting and cleared after success or exception; standalone conversions read fresh; `AttributeConverter._emission_snapshot is None` after completion or error.
+- End-to-end numeric sample: `aiStandardSurface` strength 5 → `aiOpenPBRSurface` (default divisor 1000) `emissionLuminance=5000` → `RedshiftOpenPBRMaterial` `3415` with units on / `5000` with units off → `aiStandardSurface` `5`; weight 6 and HDR colors write 6000 without clamping to 1; source/target direction follows `f = D_target / D_source`. Conversion does not switch `enableUnits`, set `nitsPerUnit`, or persist scene units/preferences.
+- Zero weights and static black colors follow existing zeroing; connected colors or animation whose current frame is zero keep their driver; folded `VRayMtl` color connections derive independent target weight from divisor `f` and retain the connection; shared `emissionColor` CC replacement keeps the old CC and redirects shared consumers to the new CC.
+
+### 4.3 Four Representation Combinations, Dynamic Inputs, and Loss Warnings
+
+- Independent → independent: color is preserved, static weight writes `W × f` (no clamp); dynamic weight keeps its connection and logs a per-material WARN issue for the unapplied multiplier when `f ≠ 1`.
+- Independent → folded: static `C × W × f` writes directly; static weight 0 outputs black even with a connected color; a connected color with effective weight `W × f = 1` passes exactly (including CC); other cases retain the usable color and report the unfolded weight, unapplied multiplier, or lost dynamic driver per material.
+- Folded → independent: color transfers unchanged, static pure black weight 0, other constants and connected weights `f`; folded → folded: constant `C × f`, connected color retained, WARN for unapplied multiplier when `f ≠ 1`.
+- The three `PxrSurface → VRayMtl` weight-loss cases (connected color + static weight 0.5, connected color + dynamic weight, static color + dynamic weight) in real Maya 2027 all retain the usable color and connection, emit the matching loss WARN, and create no `multiplyDivide` or other helper node.
+- With V-Ray `useRoughness=0`, reflection, coat and sheen glossiness constants use `1 - x`. Each connected channel gets a `reverse` immediately before its target plug. Roughness mode passes through, and diffuse roughness is never inverted.
+- The 42 cross-material direction matrix passes on Maya 2027 with all plugins loaded, covering static weights/colors and folded targets; no direction created `multiplyDivide`, `reverse`, `multDoubleLinear`, or other forbidden nodes. Structured warnings reach `result.issues` and WARN logs; critical CC/SG transaction and rollback semantics remain intact, and batch undo restores in one step.
+
+### 4.4 Five-Round Continuous Round Trips, Node Creation Recording, and Scene Differences
+
+Non-render `mayapy` tests ran five consecutive conversion rounds (five scenarios, 25 rounds total) for dynamic weight, two textures, V-Ray folding, and glossiness inversion. From the first conversion, wrappers recorded every `shadingNode`/`createNode`/`delete` call (including nodes created temporarily then deleted), and each round compared scene node differences, SG wiring, and shared upstream state:
+
+| Scenario | Result class | Five-round behavior |
+|---|---|---|
+| `aiStandardSurface ↔ aiOpenPBRSurface` dynamic weight connection | Warning compromise | Every round keeps the weight connection and static color; 1000 / 0.001 multipliers cannot be applied without nodes and each round logs WARN for the unapplied multiplier; source upstream and original material stay unchanged |
+| `aiStandardSurface ↔ RedshiftMaterial` two textures (one `file` each for color and weight) | Exact conversion | Both connections point to the original texture plugs every round with no emission-multiplier warning; both `file` node properties/original connections stay unchanged |
+| `VRayMtl ↔ aiOpenPBRSurface` folded color connection (both 1000 and 1/1000 multipliers) | Exact conversion | Connection and target weight keep the effective emission multiplier at 1 every round; no loss warning; shared texture unchanged |
+| `aiStandardSurface ↔ VRayMtl` static folded constants | Exact conversion | Effective emission `(0.2, 0.3, 0.4)` matches every round; folding cannot restore independent factors but emits no loss warning |
+| `VRayMtl ↔ aiStandardSurface` | Exact | An existing `multiplyDivide` supplies 0.2. One initial `reverse` outputs 0.8. Returning to V-Ray enables roughness mode and preserves that connection. |
+
+Each round checks the target material, SG wiring and original shared inputs. Only the first glossiness conversion may add one `reverse`. Other rounds allow only the target material. Creating and deleting temporary nodes is forbidden.
+
+### 4.5 End-to-end emission renders
+
+The production converter created target materials and committed shading group wiring. Source and target scenes were rendered separately and compared using linear EXR patches. One animated case used two frames, yielding 26 pairs (52 EXRs) across 25 cases. Exact passes required both nonzero RGB relative L2 ≤ 0.1% and maximum absolute zero-sample error ≤ 0.00001. Scoring used raw pixels without subtracting specular baselines.
+
+- **17 exact passes** included Arnold `nitsPerUnit` values of 1000 and 250, both Redshift OpenPBR unit states and static V-Ray emission folding.
+- **5 expected compromises** produced conversion warnings. Samples with weight 0.5 were about twice as bright in two textured V-Ray folding cases. Some samples fell to about 1/1000 brightness in two Arnold driven or animated cases. The Arnold OpenPBR to `RedshiftMaterial` case also showed ignored shader weights. These cases are excluded from exact passes.
+- **3 failures** are listed below with raw errors. Relative L2 is a ratio.
+
+| Direction | Relative L2 | Maximum absolute zero error | Observation |
+|---|---:|---:|---|
+| `PxrSurface → RedshiftOpenPBRMaterial` (units on) | 0.000631 | 0.001948 | Default specular response exceeded the zero tolerance |
+| `RedshiftOpenPBRMaterial → RedshiftMaterial` | 1.845 | 0.008719 | Nonzero baseline and attenuation associated with the reflection model |
+| `aiStandardSurface → RedshiftMaterial` (textured) | 0.5322 | 0.001956 | Static baseline and attenuation; ignored shader connections for dynamic weights |
+
+Redshift logs explicitly reported unsupported shader connections on `emission_weight`. The [configuration warning](../reference/CONFIGURATION.md) added after rendering passed Python tests. It preserves Maya wiring and does not correct pixels. Results cover the tested scenes only; arbitrary lighting, extreme inputs and complete material networks remain outside this scope.
+
+All 52 serial renders passed CPU thread checks. EXR metadata for Arnold (27) and V-Ray (7) and RenderMan logs (4) reported 20 render threads. All 14 Redshift CUDA logs reported a CPU support limit of 20. The exempt GPU initialization OptiX compilation pool reported 24 job threads with peak concurrency of 6–10.
+
+## 5. Cross-Topic Limitations and Non-Claims
 
 - Formal metallic renders are in-sample forward measurements. The return path in the 112-conversion run was checked for wiring only, not for rendered appearance.
 - Prototype reference results are not production-converter acceptance evidence and cannot be combined numerically with formal measurements. This includes the 28/28 reopen record and the five-round, ten-material check.
@@ -207,7 +270,7 @@ After conversion to an intermediate type and back, **1,109** of **1,320** cases 
 - The KB3D regression establishes conversion, wiring, parameter, normal, undo and stored-value round-trip behavior for the recorded scene; it does not establish pixel equivalence or complete coverage of native authoring patterns.
 - No result in this report establishes equivalence for arbitrary combinations, low-metalness input sets, animated maps, UDIM, arbitrary texture channels, signed or independently varying alpha, other lighting, or scenes and configurations outside those tested.
 
-## 5. Related Documents
+## 6. Related Documents
 
 - Project overview: [English](../../README.md) · [简体中文](../README_zh.md)
 - Conversion reference: [English](../reference/CONVERSION.md) · [简体中文](../reference/CONVERSION_zh.md)

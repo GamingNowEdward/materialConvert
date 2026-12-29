@@ -4,7 +4,14 @@
     "plugin": "mtoa",
     "short_name": "aiPBR",
     "uiPanel_display_name": "Arnold OpenPBR Surface",
-    "renderer": "arnold"
+    "renderer": "arnold",
+    "emission_scale": {
+      "kind": "number",
+      "node": "defaultArnoldRenderOptions",
+      "node_type": "aiOptions",
+      "attribute": "nitsPerUnit",
+      "default": 1000
+    }
   },
   "base": {
     "baseColor": "baseColor",

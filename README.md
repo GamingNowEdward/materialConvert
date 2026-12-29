@@ -6,7 +6,7 @@ Convert PBR materials between Arnold, Redshift, RenderMan and V-Ray in Maya. Bui
 
 ## Quick start
 
-1. Download `materialConvert_v1.1.0.zip` and its `.sha256` sidecar.
+1. Download `materialConvert_v1.1.1.zip` and its `.sha256` sidecar.
 2. Verify the archive hash and extract the complete top-level `materialConvert/` folder.
 3. In Maya, drag `materialConvert/install.py` into the viewport and follow the installer dialog.
 
@@ -20,6 +20,7 @@ Full release, backup, rollback and manual launch details are in [Installation, u
 
 - [User Guide](docs/guide/USER_GUIDE.md) — launching the tool, the six interface tabs and daily operations
 - [Compatibility](docs/guide/COMPATIBILITY.md) — supported Maya versions, renderers, material types and limits
+- [Known limitations](docs/KNOWN_LIMITATIONS.md) — conversion losses and warnings by source and target
 
 ### Reference
 

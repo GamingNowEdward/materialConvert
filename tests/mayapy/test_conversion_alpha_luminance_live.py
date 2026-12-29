@@ -23,7 +23,7 @@ class AlphaLuminanceLive(support.MayaTestCase):
         self.assertTrue(result.converted, result.reason)
         return result.new_material
 
-    def test_enabled_for_roughness_alpha_through_invert(self):
+    def test_enabled_for_roughness_alpha_through_reverse(self):
         if self.loader.get_material_config("VRayMtl") is None:
             self.skipTest("VRayMtl missing")
         cmds.file(new=True, force=True)
@@ -33,7 +33,10 @@ class AlphaLuminanceLive(support.MayaTestCase):
         cmds.setAttr(tex + ".fileTextureName", "C:/tex/alpha.png", type="string")
         cmds.connectAttr(tex + ".outAlpha", mat + ".reflectionGlossiness", force=True)
 
-        self._convert(mat, "aiStandardSurface")
+        target = self._convert(mat, "aiStandardSurface")
+        rev = support.upstream_plug(target + ".specularRoughness").split(".")[0]
+        self.assertEqual(cmds.nodeType(rev), "reverse")
+        self.assertEqual(support.upstream_plug(rev + ".inputX"), tex + ".outAlpha")
         self.assertTrue(cmds.getAttr(tex + ".alphaIsLuminance"))
 
     def test_failed_sg_commit_preserves_shared_file_luminance(self):
@@ -93,13 +96,18 @@ class AlphaLuminanceLive(support.MayaTestCase):
 
         from material_convert.core.conversion.converter import MaterialConverter
         converter = MaterialConverter(config=self.loader)
-        targets = [converter.convert(mat, "aiStandardSurface").new_material for mat in materials]
+        results = [converter.convert(mat, "aiStandardSurface") for mat in materials]
+        for result in results:
+            self.assertTrue(result.converted, result.reason)
+            self.assertFalse(any("inversion" in issue
+                                for issue in result.issues), result.issues)
 
-        for target, tex in zip(targets, textures):
+        for result, tex in zip(results, textures):
+            target = result.new_material
             up = support.upstream_plug(target + ".specularRoughness")
-            self.assertEqual(cmds.nodeType(up.split(".")[0]), "reverse")
-            self.assertEqual(support.upstream_plug(up.split(".")[0] + ".inputX"),
-                             tex + ".outAlpha")
+            rev = up.split(".")[0]
+            self.assertEqual(cmds.nodeType(rev), "reverse")
+            self.assertEqual(support.upstream_plug(rev + ".inputX"), tex + ".outAlpha")
             self.assertTrue(cmds.getAttr(tex + ".alphaIsLuminance"),
                             "%s alphaIsLuminance not enabled" % tex)
 

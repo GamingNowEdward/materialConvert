@@ -3,7 +3,7 @@
 For every available material pair, a ``file`` node drives a representative
 attribute of each kind (colour / scalar roughness / metallic / opacity); after
 conversion the target attribute must be connected and the source chain must stay
-intact. Inverted V-Ray glossiness channels are wired through a ``reverse`` node.
+intact. Connected V-Ray glossiness is reversed at the target edge.
 """
 
 from __future__ import annotations
@@ -70,7 +70,6 @@ class TextureConversionLive(support.MayaTestCase):
         return True
 
     def test_vray_texture_glossiness_inverted_on_target_edge(self):
-        # V-Ray source in glossiness mode -> roughness channel goes through reverse
         vray = self.loader.get_material_config("VRayMtl")
         arnold = self.loader.get_material_config("aiStandardSurface")
         if vray is None or arnold is None:
@@ -88,9 +87,8 @@ class TextureConversionLive(support.MayaTestCase):
         target = result.new_material
 
         up = support.upstream_plug(target + ".specularRoughness")
-        self.assertIsNotNone(up)
-        node = up.split(".")[0]
-        self.assertEqual(cmds.nodeType(node), "reverse")
-        self.assertEqual(support.upstream_plug(node + ".inputX"), tex + ".outAlpha")
+        rev = up.split(".")[0]
+        self.assertEqual(cmds.nodeType(rev), "reverse")
+        self.assertEqual(support.upstream_plug(rev + ".inputX"), tex + ".outAlpha")
         # source chain intact
         self.assertEqual(support.upstream_plug(mat + ".reflectionGlossiness"), tex + ".outAlpha")

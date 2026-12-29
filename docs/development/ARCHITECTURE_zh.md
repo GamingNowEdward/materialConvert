@@ -70,7 +70,7 @@
 ### 材质、凹凸/法线与颜色校正配置
 
 - `config/material/common.json` 定义通用 PBR 属性分组和关联颜色与权重属性的 `color_weight_pairs`。
-- `config/material/<NodeType>.json` 包含 `material` 元数据（`node_type`、`uiPanel_display_name`、`renderer`、可选 `plugin`、`short_name`、`output`、`prerequisites`、`builder_prerequisites`、`invert`、`fold_weight`、`limitations`、`metallic_model`），以及映射段和可选 `displacement` 段。未知或原生渲染器、非法转换规则都会拒绝该材质条目。
+- `config/material/<NodeType>.json` 包含 `material` 元数据（`node_type`、`uiPanel_display_name`、`renderer`、可选 `plugin`、`short_name`、`output`、`prerequisites`、`builder_prerequisites`、`invert`、`fold_weight`、`emission_scale`、`limitations`、`metallic_model`），以及映射段和可选 `displacement` 段。未知或原生渲染器、非法转换规则都会拒绝该材质条目。
 - `config/bumpNormal.json` 按渲染器定义凹凸和法线映射并支持 `common` 默认值。映射可声明模式开关值、`normal_space` 开关值和 `normal.extra_nodes`（继承 `file_source`）。每个声明的字段都在转换或构建代码中有消费方。
 - `config/colorCorrection/common.json` 定义通用 CC 参数。其余文件按 Maya `node_type` 命名，声明渲染器、插件、`default_target`、输入/输出属性、可选 `output_roles` 与 `input_mask`、`target_modes` 及模式（开关条件、参数映射、编码、算法、范围、`writable`、`accepts`、`derived`、`target_only`）。`ConfigLoader` 发布类型化配置及两个索引：`cc_by_node_type`（用于所有已配置 CC 节点类型的源识别）和 `cc_target_by_renderer`（用于转换与构建的每渲染器唯一默认目标）。
 - `config/builder_naming.json` 声明生成节点前缀/后缀、layeredTexture 默认值与完整链 ramp 停靠点。`config/colorSpace.json` 定义角色别名与通用源属性关键词。`config/texture_channels.json` 定义按通道类型分组的文件名别名、优先级、通用属性、忽略关键词与扩展名。
@@ -81,7 +81,7 @@
 
 `core/config/schema.py` 中的离线结构校验检查 JSON 结构、必需/未知字段、类型、重复节点类型、跨引用、转换规则、`normal_space` 值、CC 参数/模式/编码/算法组合、范围、`writable`、唯一默认目标和构建命名数组长度；返回带文件名与字段路径的 `ConfigIssue`，不依赖 Maya。
 
-`core/config/validator.py` 中的运行期校验先执行离线检查，再创建临时 Maya 节点核对节点类型、映射属性、前置条件、invert、置换以及 CC 属性/值/枚举/范围，结束后清理临时节点。插件通过 `pluginInfo` 查询并尽可能自动加载；插件不可用时整组标记 SKIP 并跳过，绝不产生 ERROR/WARN。SKIP 计数单独统计，不计入失败。
+`core/config/validator.py` 中的运行期校验先执行离线检查，再创建临时 Maya 节点核对节点类型、映射属性、前置条件、invert、`emission_scale`（通过节点类型属性查询核对存在与数值/布尔类型）、置换以及 CC 属性/值/枚举/范围，结束后清理临时节点。插件通过 `pluginInfo` 查询并尽可能自动加载；插件不可用时整组标记 SKIP 并跳过，绝不产生 ERROR/WARN。SKIP 计数单独统计，不计入失败。
 
 Batch Builder 界面中的会话级通道名覆盖经 `set_session_overrides` 保存到共享 `ConfigLoader`，永不写盘。扫描器会用覆盖重建；Colorspace 匹配器也从同一 loader 重建 Name Driver。
 
@@ -107,7 +107,7 @@ Batch Builder 界面中的会话级通道名覆盖经 `set_session_overrides` �
    - 凹凸/法线转换识别独立节点、共享类型节点及内嵌节点；不受支持的法线空间等仅作为 issue 上报；关键失败在 SG 提交前中止。
    - 跨渲染器 CC 链被收集并原地替换；同渲染器转换复用现有链。
    - 跨渲染器置换在改动任何 SG 之前完成准备。
-   - 属性传递复制通用值，处理颜色-权重对与折叠权重、向量/标量广播规则，转移贴图/CC 链，在目标插槽前用 Maya `reverse` 节点实现源反转（源链不动），并在目标材质声明 `metallic_model` 时调用配置驱动的金属度模型。
+   - 属性传递复制通用值，处理颜色-权重对、折叠权重与 `emission_scale` 除数倍率（每批次共享按需设置快照，独立转换重新读取，结束或异常清理），向量/标量广播规则，转移贴图/CC 链；除 Glossiness 连接使用 `reverse` 外，Converter 不创建换算、折叠或补偿节点：常量直接计算，动态连接保留可用上游并逐材质记录 WARN issue，既有上游节点原样保留；目标材质声明 `metallic_model` 时调用配置驱动的金属度模型。
 5. CC 转换把颜色校正图当作每个材质独立的事务。源 CC 节点通过 `listHistory` 在任意上游深度识别。纯 Python 映射解码源模式与参数、选择目标模式，并写入/回读目标开关和参数。跨渲染器替换会转移上游输入或常量 RGB（回读验证），把源 CC 的全部下游信号插槽（源材质、未选中的共享消费方、中间节点以及 alpha/分量等精确输出）重定向到目标 CC，断开被替换的旧链接并保留旧节点。目标缺少所需输出角色时以 `output_role_missing` 关键失败；目标渲染器没有 CC 配置时，直连且带上游输入的 CC 尽可能旁路，间接链报告为不支持。参数写入/回读问题通常仅记 WARN issue，但派生参数组恢复无法确认时属于关键失败（`recovery_failed`）。同一批次内成功的源 CC 会复用；失败的材质会回滚其已改写的 CC 边并上报回滚失败。
 6. 金属度模型近似只使用已有场景节点，并在配置允许时读取静态 PNG 统计：可设置常量或映射已验证的单通道灰度贴图，绝不创建辅助或补偿节点，绝不修改源 `file` 节点或共享贴图设置，每次近似或被拒绝的反向推断都记录 WARN issue。贴图统计只接受路径为绝对路径、尺寸受限、格式受支持的简单静态 PNG，只读取所需摘要数值。
 7. 把着色引擎接线作为事务提交：

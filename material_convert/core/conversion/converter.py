@@ -826,6 +826,7 @@ class MaterialConverter:
         self._limit_notices.clear()
         self.bump_converter.reset_index()
         self.cc_converter.begin_batch()
+        self.attr_converter.begin_emission_batch()
         try:
             cmds.undoInfo(openChunk=True)
         except Exception as exc:
@@ -844,6 +845,7 @@ class MaterialConverter:
         finally:
             self._in_batch = False
             self.cc_converter.end_batch()
+            self.attr_converter.end_emission_batch()
             self.bump_converter.reset_index()
             try:
                 cmds.undoInfo(closeChunk=True)

@@ -44,6 +44,7 @@ class ConversionSpecialLive(support.MayaTestCase):
         self.assertAlmostEqual(cmds.getAttr(target + ".coatRoughness"), 0.7, places=4)
         self.assertAlmostEqual(cmds.getAttr(target + ".sheenRoughness"), 0.6, places=4)
         self.assertAlmostEqual(cmds.getAttr(target + ".diffuseRoughness"), 0.5, places=4)
+        self.assertEqual(cmds.ls(type="reverse") or [], [])
 
     def test_vray_glossiness_not_inverted_in_roughness_mode(self):
         self._require("VRayMtl")
@@ -98,6 +99,7 @@ class ConversionSpecialLive(support.MayaTestCase):
 
     def test_weighted_emission_round_trip_through_vray(self):
         self._require("VRayMtl")
+        vray = self.loader.get_material_config("VRayMtl")
         from material_convert.core.conversion.converter import MaterialConverter
 
         for cfg in support.available_material_configs(self.loader):
@@ -105,6 +107,7 @@ class ConversionSpecialLive(support.MayaTestCase):
             if not weight:
                 continue
             color = cfg.get_maya_attr("emissionColor")
+            factor = support.emission_scale_factor(cfg, vray)
             for w in (0.0, 0.5, 1.0):
                 with self.subTest(src=cfg.node_type, weight=w):
                     cmds.file(new=True, force=True)
@@ -116,18 +119,21 @@ class ConversionSpecialLive(support.MayaTestCase):
                     vr = cv.convert(mat, "VRayMtl")
                     self.assertTrue(vr.converted, vr.reason)
                     expected = tuple(x * w for x in rgb)
+                    expected_vray = tuple(x * factor for x in expected)
                     support.assert_plug_equal(self, support.read_plug_value(
-                        vr.new_material + ".illumColor"), expected, "V-Ray emission")
+                        vr.new_material + ".illumColor"), expected_vray,
+                        "V-Ray emission", places=4)
                     back = cv.convert(vr.new_material, cfg.node_type)
                     self.assertTrue(back.converted, back.reason)
                     strength = cmds.getAttr(back.new_material + "." + weight)
                     returned = support.read_plug_value(back.new_material + "." + color)
-                    support.assert_plug_equal(self, tuple(x * strength for x in returned),
-                                              expected, "effective emission after return")
+                    support.assert_plug_equal(
+                        self, tuple(x * strength for x in returned),
+                        expected, "effective emission after return", places=4)
                     if not w:
                         self.assertEqual(strength, 0)
 
-    def test_driven_emission_stays_live_and_does_not_edit_the_source(self):
+    def test_driven_emission_keeps_color_and_reports_the_lost_weight_driver(self):
         self._require("VRayMtl")
         self._require("aiStandardSurface")
         from material_convert.core.conversion.converter import MaterialConverter
@@ -141,17 +147,35 @@ class ConversionSpecialLive(support.MayaTestCase):
         cmds.connectAttr(rgb + ".output", mat + ".emissionColor")
         cmds.connectAttr(driver + ".output", mat + ".emission")
         weight_plug = support.upstream_plug(mat + ".emission")
+        color_plug = support.upstream_plug(mat + ".emissionColor")
+        before_nodes = {
+            kind: set(cmds.ls(type=kind) or [])
+            for kind in ("multiplyDivide", "multDoubleLinear", "reverse",
+                         "multDoubleLinear", "addDoubleLinear")
+        }
         cv = MaterialConverter(config=self.loader)
         result = cv.convert(mat, "VRayMtl")
         self.assertTrue(result.converted, result.reason)
-        self.assertFalse(result.issues, result.issues)
-        for w in (0, 0.5, 1):
-            cmds.setAttr(driver + ".input1", w)
-            support.assert_plug_equal(self, support.read_plug_value(
-                result.new_material + ".illumColor"), (0.6*w, 0.4*w, 0.2*w),
-                "V-Ray must follow changes to the connected weight")
+        self.assertTrue(any("dynamic emissionWeight" in issue and "lost" in issue
+                            for issue in result.issues), result.issues)
+        target = result.new_material
+        self.assertEqual(support.upstream_plug(target + ".illumColor"),
+                         rgb + ".output")
+        for kind, existing in before_nodes.items():
+            self.assertEqual(set(cmds.ls(type=kind) or []), existing,
+                             "converter must not create %s nodes" % kind)
+
+        # The color driver stays live; the dynamic weight driver is not wired
+        # through an extra node and values are not scaled when f == 1.
+        for channel, value in ((0.5, (0.2, 0.3, 0.7)),
+                               (0.0, (0.6, 0.4, 0.2))):
+            cmds.setAttr(driver + ".input1", channel)
+            cmds.setAttr(rgb + ".input1", *value)
+            support.assert_plug_equal(
+                self, support.read_plug_value(target + ".illumColor"),
+                value, "retained unweighted V-Ray color")
         self.assertEqual(support.upstream_plug(mat + ".emission"), weight_plug)
-        self.assertEqual(support.upstream_plug(mat + ".emissionColor"), rgb + ".output")
+        self.assertEqual(support.upstream_plug(mat + ".emissionColor"), color_plug)
 
     def test_same_renderer_reuses_existing_bump_node(self):
         arnold = self.loader.get_material_config("aiStandardSurface")

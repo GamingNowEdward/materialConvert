@@ -144,7 +144,7 @@ class FakeShelfBackend:
         return found
 
 
-def make_package(root, version="v1.1.0"):
+def make_package(root, version="v1.1.1"):
     """Create a minimal complete installer package at *root*."""
     root = Path(root)
     (root / "material_convert" / "ui").mkdir(parents=True, exist_ok=True)
@@ -218,14 +218,14 @@ class InstallerFixture(unittest.TestCase):
 class PureInstallerTests(InstallerFixture):
 
     def test_version_icons_and_package_consistency(self):
-        self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(), "v1.1.0")
+        self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(), "v1.1.1")
         spec = importlib.util.spec_from_file_location(
             "mc_installer_pkg_check", ROOT / "material_convert" / "__init__.py"
         )
         package = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(package)
-        self.assertEqual(package.__version__, "v1.1.0")
-        self.assertEqual(install.read_version(str(ROOT)), "v1.1.0")
+        self.assertEqual(package.__version__, "v1.1.1")
+        self.assertEqual(install.read_version(str(ROOT)), "v1.1.1")
         icon32 = ROOT / "icons" / "materialConvert-32.png"
         icon48 = ROOT / "icons" / "materialConvert-48.png"
         svg = ROOT / "icons" / "materialConvert.svg"
@@ -276,7 +276,7 @@ class PureInstallerTests(InstallerFixture):
         self.assertEqual(result.mode, "in_place")
         self.assertEqual(result.main_path, str(self.source / "main.py"))
         self.assertEqual(result.installed_root, str(self.source))
-        self.assertEqual(result.version, "v1.1.0")
+        self.assertEqual(result.version, "v1.1.1")
         self.assertEqual(result.shelf_action, "created")
         self.assertFalse(self.target.exists())
         self.assertFalse(self.backups.exists())
@@ -425,7 +425,7 @@ class PureInstallerTests(InstallerFixture):
         self.assertEqual(self.backend.all_managed(), [])
 
     def test_same_path_and_nested_paths_are_refused(self):
-        same_source = make_package(self.target, version="v1.1.0")
+        same_source = make_package(self.target, version="v1.1.1")
         available, reason = install.check_copy_install(
             str(same_source), str(self.target), str(self.backups)
         )
@@ -446,7 +446,7 @@ class PureInstallerTests(InstallerFixture):
         self.assertFalse(available)
         self.assertIn("overlaps", reason)
         inside_source = self.target / "inner package"
-        make_package(inside_source, version="v1.1.0")
+        make_package(inside_source, version="v1.1.1")
         inside_backend = FakeShelfBackend(self.scripts)
         available, reason = install.check_copy_install(
             str(inside_source), str(self.target), str(self.backups)
@@ -460,7 +460,7 @@ class PureInstallerTests(InstallerFixture):
 
     def test_link_destination_and_link_backup_root_are_refused(self):
         external = self.tmp / "external installation"
-        make_package(external, version="v1.1.0")
+        make_package(external, version="v1.1.1")
         keep = external / "keep.txt"
         keep.write_text("external keep\n", encoding="utf-8")
         if not _make_directory_link(self.target, external):
@@ -713,7 +713,7 @@ class PureInstallerTests(InstallerFixture):
         self.assertEqual(state["current"], "Polygons")
         self.assertEqual(len(state["managed"]), 1)
         self.assertEqual(state["managed"][0]["main_path"], first.main_path)
-        self.assertEqual(state["managed"][0]["version"], "v1.1.0")
+        self.assertEqual(state["managed"][0]["version"], "v1.1.1")
         self.assertEqual(state["managed"][0]["shelf"], "Polygons")
 
     def test_dropped_callback_exists_and_releases_only_its_own_module_cache(self):
@@ -765,7 +765,7 @@ class InstallerDialogTests(InstallerFixture):
     def _new_dialog(self, **overrides):
         kwargs = {
             "source_root": str(self.source),
-            "version": "v1.1.0",
+            "version": "v1.1.1",
             "copy_target": str(self.target),
             "backup_root": str(self.backups),
             "copy_available": True,
@@ -783,14 +783,14 @@ class InstallerDialogTests(InstallerFixture):
     def test_dialog_is_english_unselected_and_uses_project_stylesheet(self):
         dialog = self._new_dialog()
         self.assertEqual(dialog.styleSheet(), self.full_stylesheet)
-        self.assertEqual(dialog.windowTitle(), "materialConvert Installer v1.1.0")
+        self.assertEqual(dialog.windowTitle(), "materialConvert Installer v1.1.1")
         self.assertFalse(dialog.in_place_radio.isChecked())
         self.assertFalse(dialog.copy_radio.isChecked())
         self.assertIsNone(dialog.selected_mode())
         self.assertFalse(dialog.install_button.isEnabled())
         self.assertTrue(dialog.copy_radio.isEnabled())
         labels = "\n".join(label.text() for label in dialog.findChildren(QtWidgets.QLabel))
-        self.assertIn("v1.1.0", labels)
+        self.assertIn("v1.1.1", labels)
         self.assertIn(str(self.source / "main.py"), labels)
         self.assertIn(str(self.target / "main.py"), labels)
         self.assertIn("Keep this folder in place", labels)
@@ -958,7 +958,7 @@ class InstallerDialogTests(InstallerFixture):
         title, text = asked[0]
         self.assertIn("overwrite", title.lower())
         self.assertIn(str(self.target), text)
-        self.assertIn("v1.1.0", text)
+        self.assertIn("v1.1.1", text)
         self.assertIn("custom JSON", text)
         self.assertTrue((self.target / "config" / "custom_user.json").is_file())
         self.assertFalse(self.backups.exists())

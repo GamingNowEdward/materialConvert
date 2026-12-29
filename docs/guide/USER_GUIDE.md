@@ -2,9 +2,9 @@
 
 **English** | [简体中文](USER_GUIDE_zh.md) · [Home](../../README.md)
 
-This guide covers Material Builder & Converter v1.1.0: launching the window, the six interface tabs and the operations available in each. Related documents: [Installation, upgrade and manual uninstall](../INSTALL.md) · [Compatibility](COMPATIBILITY.md) · [Conversion reference](../reference/CONVERSION.md) · [Color Correction reference](../reference/COLOR_CORRECTION.md) · [Configuration reference](../reference/CONFIGURATION.md).
+This guide covers Material Builder & Converter v1.1.1: launching the window, the six interface tabs and the operations available in each. Related documents: [Installation, upgrade and manual uninstall](../INSTALL.md) · [Compatibility](COMPATIBILITY.md) · [Conversion reference](../reference/CONVERSION.md) · [Color Correction reference](../reference/COLOR_CORRECTION.md) · [Configuration reference](../reference/CONFIGURATION.md).
 
-Open the tool from the `materialConvert` Shelf button, or start it manually as described in the [installation guide](../INSTALL.md). The main window title is `Material Builder & Converter v1.1.0`. A dark theme is applied and the tab strip contains, from left to right: **Converter**, **Material Builder**, **Batch Builder**, **Colorspace**, **Node Tools** and **Log**.
+Open the tool from the `materialConvert` Shelf button, or start it manually as described in the [installation guide](../INSTALL.md). The main window title is `Material Builder & Converter v1.1.1`. A dark theme is applied and the tab strip contains, from left to right: **Converter**, **Material Builder**, **Batch Builder**, **Colorspace**, **Node Tools** and **Log**.
 
 [Converter](#converter) · [Material Builder](#material-builder) · [Batch Builder](#batch-builder) · [Colorspace](#colorspace) · [Node Tools](#node-tools) · [Log](#log)
 

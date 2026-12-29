@@ -198,7 +198,70 @@
 - 直接转换检查覆盖两种 Arnold 材质类型与 V-Ray 之间；它本身不能把验收扩展到任意其他方向或用户网络。
 - 所有计数和方向都绑定于记录的场景、材质配置与软件版本。配置或渲染器变化后需要重新测试。
 
-## 四、跨主题限制与非结论
+<a id="emission-conversion"></a>
+## 四、自发光转换验证
+
+### 4.1 范围、条件与证据类别
+
+- 验证日期：2026-12-29。覆盖发光倍率、权重折叠、场景设置快照、损失告警和 Glossiness 反转豁免。
+- 纯 Python 套件 973 项通过，其中 `tests/test_emission_scale.py` 69 项，覆盖配置、快照、倍率、折叠及动态权重告警。
+- Maya 集成非渲染套件：Maya 2027 `mayapy`（Python 3.13.9）运行 `mayapy -m unittest discover -s tests/mayapy -t tests -v` **174 项通过**；环境插件 Arnold 7.5.4.0 / MtoA 5.6.4、Redshift 2027.1.0、V-Ray 7.50.02、RenderMan 28.0 / RfM 28.0，使用 ACEScg 渲染空间与 OCIO ACES 配置。本轮未执行任何渲染，证据类别仅为转换器行为、属性/连接/回读、告警与撤销；见 4.5。
+
+### 4.2 配置声明、场景快照与异常读取
+
+| 材质 | 声明 | 场景属性与已验证默认除数 |
+|---|---|---|
+| `aiOpenPBRSurface` | `kind: "number"` | `defaultArnoldRenderOptions.nitsPerUnit`（`aiOptions`），节点缺失默认 `1000` |
+| `RedshiftOpenPBRMaterial` | `kind: "switch"` | `redshiftOptions.enableUnits`（`RedshiftOptions`），开启 `683` / 关闭 `1000`，节点缺失默认 `683` |
+| 其余五种材质 | 省略 | 固定 `1`；`VRayMtl` 保留现有 `fold_weight` |
+
+- 结构校验拒绝非有限值、非正除数、布尔/字符串、缺字段与不完整开关映射；`ConfigValidator` 在 Maya 2027 上通过 `attributeQuery(attr, type=node_type, ...)` 校验属性存在且类型为数值/布尔，并通过实时校验无 ERROR/WARN。
+- 纯 Python 与 `mayapy` 测试确认：干净场景中两个 OpenPBR 设置节点均不存在，转换使用已验证默认值且**不会创建**设置节点；已有节点存在非默认值时（如 Arnold `nitsPerUnit=250`）按实测值换算；节点读取失败、属性缺失、零/负数/`NaN`/字符串/开关非布尔等不可靠设置会跳过该材质发光写入并记录 WARN 与 `issues`，不回落到错误直通。每批次按需读取一次设置快照并在成功或异常后清理，独立转换重新读取；结束或异常后 `AttributeConverter._emission_snapshot is None`。
+- 端到端数值样例：`aiStandardSurface` 强度 5 → `aiOpenPBRSurface`（默认除数 1000）`emissionLuminance=5000` → `RedshiftOpenPBRMaterial` 开启 `3415` / 关闭 `5000` → `aiStandardSurface` `5`；权重 6 与 HDR 颜色写入 6000 不被钳制到 1；目标为 OpenPBR 时读取/换算方向与 `f = D_target / D_source` 一致。转换不切换 `enableUnits`、不设置 `nitsPerUnit`，不把场景单位或偏好写入磁盘。
+- 零权重/静态黑颜色按现有规则归零；连接颜色或动画当前帧为零时保留驱动；`VRayMtl` 折叠颜色连接转到独立目标时目标权重按孔径 `f` 推导且保留连接；共享 `emissionColor` CC 原地替换后旧 CC 保留且共享消费者跟随新 CC。
+
+### 4.3 四种表示组合、动态输入与损失告警
+
+- 独立 → 独立：颜色保留，静态权重写入 `W × f`（不钳制）；动态权重保留连接，`f ≠ 1` 时逐材质 WARN issue 说明未应用倍率。
+- 独立 → 折叠：静态 `C × W × f` 直接写入；静态权重 0 置黑（即使颜色连接）；颜色有连接且有效权重 `W × f = 1` 时精确直传（含 CC）；其余情况保留可用颜色并逐材质报告未折叠权重、未应用倍率或丢失动态驱动。
+- 折叠 → 独立：颜色原样传递，静态纯黑权重 0，其他常量与连接权重 `f`；折叠 → 折叠：常量 `C × f`，连接颜色保留，`f ≠ 1` 时告警未应用倍率。
+- `PxrSurface → VRayMtl` 的三个丢权重用例（颜色连接 + 静态权重 0.5、颜色连接 + 动态权重、静态颜色 + 动态权重）在真实 Maya 2027 中均保留可用颜色与连接，分别产生对应损失 WARN，未创建 `multiplyDivide` 或其他辅助节点。
+- V-Ray 的 `useRoughness=0` 时，反射、涂层和 Sheen 的 Glossiness 常量按 `1 - x` 换算，有连接时在目标插槽前各接一个 `reverse`。`useRoughness=1` 时直传，漫反射粗糙度不反转。
+- 42 个跨材质方向的矩阵测试在 Maya 2027 全部可用插件下通过，覆盖静态权重/颜色与折叠目标，所有方向均无 `multiplyDivide`/`reverse`/`multDoubleLinear` 等禁止节点；结构化警告均进入 `result.issues` 与 WARN 日志，关键 CC/SG 事务与回滚语义未受影响，批次撤销可一次恢复。
+
+### 4.4 五轮连续往返、节点创建记录与场景差异
+
+在 `mayapy` 非渲染测试中对动态权重、双贴图、V-Ray 折叠和 Glossiness 反转分别连续执行 5 轮转换（共 5 个场景、25 轮），自首次转换起用包装记录所有 `shadingNode`/`createNode`/`delete` 调用（包含临时创建后删除的节点），并逐轮核对节点集合差异、SG 接线和共享上游状态：
+
+| 场景 | 结果类别 | 五轮表现 |
+|---|---|---|
+| `aiStandardSurface ↔ aiOpenPBRSurface` 动态权重连接 | 告警妥协 | 每轮保留权重连接与静态颜色；1000 / 0.001 倍率无法无节点应用，逐轮 WARN 说明未应用倍率；源上游与原材质不变 |
+| `aiStandardSurface ↔ RedshiftMaterial` 双贴图（颜色/权重各一张 `file`） | 精确转换 | 每轮两条连接均指向原贴图插口，无发射倍率告警；两张 `file` 节点属性/原连接不变 |
+| `VRayMtl ↔ aiOpenPBRSurface` 折叠颜色连接（含 1000 与 1/1000 倍率） | 精确转换 | 每轮连接与目标权重使有效发射倍率保持 1；无损失告警；共享贴图未变 |
+| `aiStandardSurface ↔ VRayMtl` 静态折叠常量 | 精确转换 | 逐轮比较有效发光 `(0.2, 0.3, 0.4)` 保持一致；折叠后无法恢复独立因子但不产生损失告警 |
+| `VRayMtl ↔ aiStandardSurface` | 精确 | 现有 `multiplyDivide` 输出 0.2，首次增加一个 `reverse` 输出 0.8。转回 V-Ray 时启用 Roughness，后续沿用同一连接。 |
+
+逐轮检查目标材质、SG 接线及共享上游原有属性和连接。仅 Glossiness 场景首次转换允许额外创建一个 `reverse`。其余轮次只允许目标材质，不允许创建后删除临时节点。
+
+### 4.5 自发光端到端实渲
+
+使用正式转换器生成目标材质并提交着色组，在隔离场景中分别渲染源和目标，比较线性 EXR 色块。25 组中有一组动画取两帧，共 26 对、52 个 EXR。精确通过要求非零 RGB 相对 L2 ≤ 0.1%，同时零值最大绝对误差 ≤ 0.00001。判定使用原始像素，不扣除高光基线。
+
+- **17 组精确通过**：包括 Arnold `nitsPerUnit` 为 1000 和 250、Redshift OpenPBR 单位开关两种状态，以及 V-Ray 静态发光折叠等用例。
+- **5 组预期妥协**：均有转换告警。两组 V-Ray 贴图折叠中，权重 0.5 的样本亮度约翻倍；两组 Arnold 动态或动画权重中，部分样本亮度降至约 1/1000；另一组 Arnold OpenPBR 转 `RedshiftMaterial` 还出现着色器权重被忽略。均不计入精确通过。
+- **3 组未通过**：下表列出原始误差。相对 L2 使用比值表示。
+
+| 方向 | 相对 L2 | 零值最大绝对误差 | 观察结果 |
+|---|---:|---:|---|
+| `PxrSurface → RedshiftOpenPBRMaterial`（单位开） | 0.000631 | 0.001948 | 默认高光使零值超限 |
+| `RedshiftOpenPBRMaterial → RedshiftMaterial` | 1.845 | 0.008719 | 非零基线与反射模型相关的衰减 |
+| `aiStandardSurface → RedshiftMaterial`（贴图） | 0.5322 | 0.001956 | 静态样本有基线和衰减，动态权重着色器连接被忽略 |
+
+Redshift 日志明确报告 `emission_weight` 不支持着色器连接。实渲后新增的 [配置告警](../reference/CONFIGURATION_zh.md) 已通过 Python 测试，保留 Maya 接线，不修正像素。上述结果仅覆盖所测场景，不能外推到任意灯光、极高输入或完整材质网络。
+
+52 次串行渲染均核验 CPU 线程：Arnold 27 次、V-Ray 7 次的 EXR 和 RenderMan 4 次的日志均记录 20 个渲染线程；Redshift CUDA 14 次均记录 CPU 辅助线程上限 20。GPU 初始化的 OptiX 编译池豁免，日志记录 24 个工作线程，峰值并发 6～10。
+
+## 五、跨主题限制与非结论
 
 - 正式金属度渲染是样本内的正向测量；112 次正式转换中的反向路径只验证接线，未验收渲染外观。
 - 原型参考结果不是正式转换器验收证据，不能与正式测量在数值上合并；其中包含 28/28 重开记录与五轮十个材质检查。
@@ -207,7 +270,7 @@
 - KB3D 回归证明记录场景中的转换、接线、参数、法线、撤销与保存值往返行为；不能证明像素等价，也没有覆盖全部原生搭建模式。
 - 本报告的任何结果都不证明任意参数组合、低金属度输入集、动画贴图、UDIM、任意贴图通道、带符号或独立变化的 Alpha、其他照明，或所列测试之外的场景与配置等价。
 
-## 五、相关文档
+## 六、相关文档
 
 - 项目首页： [English](../../README.md) · [简体中文](../README_zh.md)
 - 转换参考： [English](../reference/CONVERSION.md) · [简体中文](../reference/CONVERSION_zh.md)

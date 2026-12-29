@@ -210,6 +210,18 @@ class ColorCorrectionConfig:
         return tuple(result)
 
 
+@dataclass(frozen=True)
+class EmissionScaleConfig:
+    kind: str = "constant"
+    value: float = 1.0
+    node: str = ""
+    node_type: str = ""
+    attribute: str = ""
+    default: float = None
+    when_true: float = None
+    when_false: float = None
+
+
 class MaterialConfig:
     def __init__(self, data, filename, logger=None):
         mat_data = data.get("material", {})
@@ -227,6 +239,10 @@ class MaterialConfig:
         self.fold_weight = tuple(mat_data.get("fold_weight", ()))
         self.limitations = tuple(mat_data.get("limitations", ()))
         self.metallic_model = dict(mat_data.get("metallic_model", {}))
+        self.emission_scale = self._parse_emission_scale(
+            mat_data.get("emission_scale"))
+        self.emission_weight_connection_warning = mat_data.get(
+            "emission_weight_connection_warning", "")
 
         self.attr_map = {}
         self.prerequisites = {}
@@ -276,6 +292,39 @@ class MaterialConfig:
                 self.attr_prerequisites[attr_key] = prereq_val
 
         self._build_displacement_info(data)
+
+    @staticmethod
+    def _parse_emission_scale(raw):
+        if raw is None:
+            return EmissionScaleConfig()
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            return EmissionScaleConfig(kind="constant", value=float(raw))
+        if isinstance(raw, dict):
+            kind = raw.get("kind")
+            if kind == "number":
+                return EmissionScaleConfig(
+                    kind="number",
+                    value=None,
+                    node=raw["node"],
+                    node_type=raw["node_type"],
+                    attribute=raw["attribute"],
+                    default=float(raw["default"]),
+                )
+            if kind == "switch":
+                return EmissionScaleConfig(
+                    kind="switch",
+                    value=None,
+                    node=raw["node"],
+                    node_type=raw["node_type"],
+                    attribute=raw["attribute"],
+                    default=float(raw["default"]),
+                    when_true=float(raw["when_true"]),
+                    when_false=float(raw["when_false"]),
+                )
+        raise ValueError(f"invalid emission_scale declaration: {raw!r}")
+
+    def get_emission_scale(self):
+        return self.emission_scale
 
     def _build_displacement_info(self, data):
         disp_data = data.get("displacement", {})

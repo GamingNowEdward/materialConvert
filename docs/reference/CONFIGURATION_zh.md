@@ -199,6 +199,8 @@
 | `builder_prerequisites` | object | 否 | `{}` | **仅 Builder 路径**的逐通道前置开关，`{通用属性名: {"attribute": "...", "value": ...}}` |
 | `invert` | object | 否 | `{}` | 源属性反转声明，见下文 |
 | `fold_weight` | array of string | 否 | `[]` | 声明该材质把哪些颜色属性视为已与权重合并（权重不单独存在），见下文 |
+| `emission_scale` | 正数或 object | 否 | `1` | 原生自发光除数 `D` 声明；省略为固定 `1`，支持固定正数、读取场景数值和布尔开关二选一，见下文 |
+| `emission_weight_connection_warning` | 非空字符串 | 否 | 无 | 目标 `emissionWeight` 接线成功后记录 WARN 和 `issues`，保留连接。仅 `RedshiftMaterial` 声明：渲染时可能忽略着色器驱动。 |
 | `limitations` | array of object | 否 | `[]` | 通道限制声明，用于已知映射差异的显式提示，见下文 |
 | `metallic_model` | object | 否 | 无 | 联合金属模型，见[联合金属模型](#metallic-model) |
 
@@ -262,8 +264,8 @@
 
 - 仅对在源材质属性表中有非空映射的通用属性生效；未映射的声明记 DEBUG 并忽略。
 - 开关属性读取失败时记 WARN，并按保守假设（反转）处理。
-- 常量数值直接计算 `1 - x`。贴图或 CC 连接在连向目标插槽的边上串入 Maya `reverse` 节点，不改动源链；节点名为 `{目标材质}_{源属性名或通用属性名}_invert`。
-- 联合金属模型路径不插入 `reverse` 节点：有连接的反转通道保留原值并记 WARN issue。
+- 常量数值直接计算 `1 - x`。
+- V-Ray 的 `useRoughness=0` 时，反射、涂层和 Sheen 的 Glossiness 常量按 `1 - x` 换算，有连接时在目标插槽前各接一个 `reverse`。`useRoughness=1` 时直传，漫反射粗糙度不反转。反转作用于贴图、Ramp 或 CC 传递后的最终标量，使用 `inputX` 和 `outputX`，不修改 `file.invert`。创建或接线失败记录 WARN 和 `issues`。
 
 ### `fold_weight`：权重折叠声明
 
@@ -277,9 +279,33 @@
 
 | 源材质表示 | 目标材质表示 | 转换行为 |
 |---|---|---|
-| 颜色与权重分开 | 折叠 | 计算并传递颜色 × 权重；常量直接相乘，零权重输出黑色；需要动态乘法（如权重受驱动或连接颜色需缩放）时创建 `multiplyDivide` 辅助节点完成乘法 |
-| 折叠 | 颜色与权重分开 | 颜色正常传递；目标权重取源颜色信息：无颜色数据为 `0`，颜色有连接或非常量非黑时为 `1`，静态纯黑为 `0` |
-| 两端相同 | 同源 | 按普通映射直接传递 |
+| 颜色与权重分开 | 折叠 | 计算并传递颜色 × 权重；常量直接相乘，零权重输出黑色；不创建 `multiplyDivide` 或任何辅助节点。颜色有连接且有效权重（自发光含 `emission_scale` 倍率）等于 1 时原样直通；其他情况保留可用颜色并记 WARN issue，说明未折叠的权重、倍率或丢失的动态驱动 |
+| 折叠 | 颜色与权重分开 | 颜色正常传递；目标权重按源颜色信息推导：缺少颜色数据或静态纯黑为 `0`，连接或常量非黑为 `1`；自发光通道同时应用 `emission_scale` 倍率（见[转换参考](CONVERSION_zh.md#emission)） |
+| 两端相同 | 同源 | 按普通映射直接传递；自发光倍率仍按 `D_target / D_source` 应用一次 |
+
+### `emission_scale`：自发光除数声明
+
+<a id="material-emission-scale"></a>
+
+`material.emission_scale` 声明产生一个单位线性发光强度所需的目标原生自发光除数 `D`。令独立权重材质的有效发光为 `E = C × W / D`，折叠材质（`fold_weight`）为 `E = C / D`；转换倍率 `f = D_target / D_source`，只应用一次。渲染器专属节点、属性名和数值全部留在材质 JSON，Python 中不硬编码渲染器名或除数。省略该字段等效于固定 `1`。
+
+| 写法 | 必填字段 | 说明 |
+|---|---|---|
+| 正数 | — | 固定正有限除数；省略时为 `1` |
+| `{"kind": "number", ...}` | `node`、`node_type`、`attribute`、`default` | 直接读取数值属性（`float`/`double`/`long`/`short`/`byte`）；`default` 为设置节点不存在时的已验证默认除数 |
+| `{"kind": "switch", ...}` | 上述字段加 `when_true`、`when_false` | 读取布尔属性并选择两个正除数之一；`default` 必须等于 `when_true` 或 `when_false`，仅在节点不存在时使用 |
+
+离线结构校验拒绝非有限值、零或负除数、布尔/字符串、缺失 `node`/`node_type`/`attribute`/`default`、不完整开关映射（缺 `when_true`、`when_false` 或 `default`）、`default` 不属于开关两个除数、未知字段。`ConfigValidator` 通过 `attributeQuery(attribute, type=node_type, ...)` 校验节点类型上属性存在且类型匹配（数值或布尔），不要求场景中已创建设置节点。
+
+当前内置声明：
+
+| 材质 | 声明 | 场景读取与已验证默认值 |
+|---|---|---|
+| `aiOpenPBRSurface` | `kind: "number"` | `defaultArnoldRenderOptions.nitsPerUnit`（`aiOptions`）；节点缺失时默认 `1000` |
+| `RedshiftOpenPBRMaterial` | `kind: "switch"` | `redshiftOptions.enableUnits`（`RedshiftOptions`）；关闭 `1000`、开启 `683`；节点缺失时默认 `683` |
+| 其余材质 | 省略 | 固定 `1` |
+
+转换按需读取源、目标的当前场景值；设置节点未创建时使用已验证默认值并记录来源；节点存在但查询/读取失败、属性缺失或值非法时，跳过该材质不可靠的发光写入，记录 WARN 和 `issues`，避免错误直通。转换不主动初始化渲染器设置节点，也不切换全局单位。每个批次共享一次设置快照（同一设置只读取一次），独立转换重新读取，批次结束或异常时清理；详见[转换参考](CONVERSION_zh.md#emission)。
 
 ### `limitations`：限制声明
 
@@ -337,6 +363,7 @@
       "<commonAttr>": { "attribute": "<toggleAttr>", "value": 0 }
     },
     "fold_weight": ["<commonColorAttr>"],
+    "emission_scale": { "kind": "number", "node": "<settingsNode>", "node_type": "<settingsNodeType>", "attribute": "<divisorAttr>", "default": 1 },
     "limitations": [
       {
         "channel": "<group>",
@@ -463,7 +490,7 @@
 - **作为目标**：写入模型常量（模式、模型、能量、白色边缘），把 `baseColor` 写入漫反射颜色，目标 `baseColorWeight` 写入 `B × (1 - m)`，`face` 写入 `f0 × (1 - m) + C × m`，`exponent` 写入 `dielectric_power + (metal_power - dielectric_power) × m`。`m` 夹在 `[0, 1]`。只写目标材质属性，不创建辅助、算术或补偿节点，不修改源 `file` 节点与共享上游属性；每次近似、回退或精度损失都记 WARN issue。
 - **常量与贴图输入**：常量 `metallic` 直接按公式近似。金属度贴图只在满足静态、非交错 1/8 位灰度或 8 位 RGB PNG、单文件与解码扫描行不超过 64 MiB、像素总数不超过 4096×4096 等条件下读取统计均值；sRGB 先线性化后求均值，不做色域转换。仅当金属度插槽是已验证的 Raw 单通道灰度 `file.outColorR` 且 `baseColorWeight` 为常量 1 时，才使用反转透明度路径；其他情况以均值常量公式回退并上报。修改贴图后需重新转换以刷新统计。统计缓存仅属于单次批次/转换操作。
 - **作为源（反向推断）**：读取源材质的原生开关、边缘色、指数、正面反射、基色与权重控制。要求模式/模型/能量为与配置相符的常量、边缘色为常量白色，否则记 WARN 并拒绝推断；指数必须落在两指数端点范围内，再通过面颜色公式、基色、漫反射增益和贴图均值交叉校验恢复 `m` 与权重。推断被拒绝或存在歧义时不猜测金属度值，仅上报 WARN issue；`m = 1` 时权重因漫反射增益为零不可观测，按 1 还原并告警。
-- **联合路径附加提示**：有连接的 glossiness 反转在此路径上直接保留、不插 `reverse` 节点并记 WARN；非中性的 `opacity`、`transmissionWeight`、`coatWeight` 会提示与目标模型不等价；`baseColorWeight` 或 `metallic` 上游存在 CC 时不进行近似并上报。
+- **联合路径附加提示**：非中性的 `opacity`、`transmissionWeight`、`coatWeight` 会提示与目标模型不等价；`baseColorWeight` 或 `metallic` 上游存在 CC 时不进行近似并上报。
 - **Builder**：材质声明 `metallic_model` 时，Builder 构建 `baseColor` 与 `metallic` 纹理并交给同一模型；缺少 `metallic` 输入时默认 `m = 0`；金属度纹理用 `file.outColorR` 驱动模型；被模型消费的通道不再走普通直接映射，未消费的金属度纹理记构建 issue。模型未提供独立 `baseColorWeight` 输入时按常量权重 1 处理。
 
 ---
@@ -1144,7 +1171,7 @@ Batch Builder 的 **Custom Channel Names** 面板（默认折叠、不写盘）�
 | 范围 | 检查内容 |
 |---|---|
 | 渲染器注册表 | 文件存在/JSON、顶层与字段集合、重复 JSON 键、`renderers` 非空、ID 非空且非 `common`、字段类型/默认值、`short_name` 非空、布尔严格、插槽标识符与互不冲突、`native_patterns` 唯一标识符；注册表损坏时不级联 unknown renderer |
-| 材质文件 | 顶层对象、`material` 对象、`node_type` / `uiPanel_display_name` / `renderer` 非空字符串、渲染器已注册且非原生、`plugin` 字符串、`invert` 为对象、重复 `node_type`、`material.metallic_model` 字段集合/类型/数值范围/必需映射、`displacement.vector_inputs` 唯一合法标识符、`fold_weight` 引用与映射约束、`limitations` 通道/属性/启用条件/消息、属性段为对象且映射值为字符串（`vector_inputs` 例外）、段内 `prerequisites` 对象及 `attribute`/`value` 必填与属性名非空 |
+| 材质文件 | 顶层对象、`material` 对象、`node_type` / `uiPanel_display_name` / `renderer` 非空字符串、渲染器已注册且非原生、`plugin` 字符串、`invert` 为对象、重复 `node_type`、`material.metallic_model` 字段集合/类型/数值范围/必需映射、`material.emission_scale` 固定正数/`number`/`switch` 结构、非有限或非正除数与不完整开关映射、`displacement.vector_inputs` 唯一合法标识符、`fold_weight` 引用与映射约束、`limitations` 通道/属性/启用条件/消息、属性段为对象且映射值为字符串（`vector_inputs` 例外）、段内 `prerequisites` 对象及 `attribute`/`value` 必填与属性名非空 |
 | 材质交叉引用 | 属性段中非空通用属性键未在 `material/common.json` 声明报 WARN；`texture_channels.json` 的每个通道必须为对象且 `common_attr` 非空并存在于通用属性集合；`bumpNormal.json` 与 CC 中非原生渲染器必须有对应材质配置 |
 | `bumpNormal.json` | 顶层对象、`common` 对象、渲染器段必须注册且为对象、`bump`/`normal` 段对象、`is_material_attribute` 布尔、独立节点模式 `node_type`/`input`/`output` 非空字符串、可选字符串字段类型、`is_normal` 与 `is_normal_value` 成对且值非空、`normal_space` 为非空对象且值属于开关取值集合、`extra_nodes` 为数组且每项对象含非空 `node_type`/`path`、可选 `output`/`scale`/`file_source` 字符串 |
 | `colorCorrection/common.json` | 顶层只允许 `parameters` 对象；参数名非空、字段集合严格、`type` 为 `rgb`/`float`、`combine` 与类型兼容、`neutral` 形状与有限性、仅 `contrast_pivot` 允许 `null`；`period` 等未知字段报 ERROR |
@@ -1202,7 +1229,7 @@ cmds.delete(node)
 在现有通用转换能力内新增材质类型只需添加 `config/material/<NodeType>.json`：
 
 1. 在 Maya 中确认节点类型精确拼写及所在插件。
-2. 创建 JSON，填写必需的 `node_type`、`uiPanel_display_name`、已注册且非原生的 `renderer`；按需填写 `plugin`、`short_name`、`output`、`prerequisites`、`invert`、`fold_weight`、`limitations`、`builder_prerequisites`、`metallic_model` 和属性映射段。
+2. 创建 JSON，填写必需的 `node_type`、`uiPanel_display_name`、已注册且非原生的 `renderer`；按需填写 `plugin`、`short_name`、`output`、`prerequisites`、`invert`、`fold_weight`、`emission_scale`、`limitations`、`builder_prerequisites`、`metallic_model` 和属性映射段。
 3. 不需要在 Python 中注册，Builder 下拉框会自动出现该材质类型。
 4. 如果该材质需要 Builder 尚未实现的普通属性通道策略，仍需扩展 Python 与测试；颜色/标量/凹凸/置换已有策略可直接复用。
 
@@ -1232,7 +1259,7 @@ cmds.delete(node)
 ### 修改后检查清单
 
 - [ ] `renderers.json` 已注册目标渲染器且不是原生分组误用；插槽、缩写、Alpha Is Luminance、`native_patterns` 已按需设置。
-- [ ] 材质 JSON 必需字段完整；属性段键名与 `common.json` 完全一致；不支持项写 `""` 或省略；`invert`、`prerequisites`、`builder_prerequisites`、`fold_weight`、`limitations`、`metallic_model` 按实际语义填写。
+- [ ] 材质 JSON 必需字段完整；属性段键名与 `common.json` 完全一致；不支持项写 `""` 或省略；`invert`、`prerequisites`、`builder_prerequisites`、`fold_weight`、`emission_scale`、`limitations`、`metallic_model` 按实际语义填写。
 - [ ] `displacement` 的 `node_type`/`displacementTexture` 及其他字段符合目标节点；`vector_inputs` 已列全向量输入。
 - [ ] `bumpNormal.json` 的 bump/normal 模式判别、共享类型开关、`normal_space`、`extra_nodes`、`file_source` 与 Builder `default_scale` 已核对。
 - [ ] CC 节点文件名与 `node_type` 一致；每渲染器唯一默认目标；模式互斥；编码、算法、`range`、`accepts`、`derived`、`output_roles`、`input_mask` 语义已验证；未支持参数通过 `writable: false` 或 `unsupported_reason` 明确标记。

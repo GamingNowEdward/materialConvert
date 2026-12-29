@@ -217,7 +217,55 @@ class ConfigValidator:
                         self._check_attr(node, config.node_type, attr, scope,
                                          f"invert '{common_attr}' toggle -> '{attr}'")
 
+            self._validate_emission_scale(config, scope)
             self._validate_displacement(config, scope)
+
+    def _validate_emission_scale(self, config, scope):
+        spec = getattr(config, "emission_scale", None)
+        if spec is None or spec.kind == "constant":
+            return
+        sub = f"{scope}/emission_scale"
+        node_type = spec.node_type
+        attr = spec.attribute
+        try:
+            exists = bool(self.cmds.attributeQuery(attr, type=node_type, exists=True))
+        except Exception as exc:  # noqa: silent-fallback reported via _add
+            self._add(Level.ERROR, sub,
+                      f"emission_scale: attributeQuery failed for '{attr}' on "
+                      f"'{node_type}': {exc}")
+            return
+        if not exists:
+            self._add(Level.ERROR, sub,
+                      f"emission_scale: attribute '{attr}' NOT FOUND on "
+                      f"node type '{node_type}'")
+            return
+        try:
+            attr_type = self.cmds.attributeQuery(
+                attr, type=node_type, attributeType=True)
+        except Exception as exc:  # noqa: silent-fallback reported via _add
+            self._add(Level.ERROR, sub,
+                      f"emission_scale: failed to query attribute type for "
+                      f"'{attr}' on '{node_type}': {exc}")
+            return
+        if not isinstance(attr_type, str) or not attr_type:
+            self._add(Level.ERROR, sub,
+                      f"emission_scale: attribute type for '{attr}' on "
+                      f"'{node_type}' is unavailable")
+            return
+        if spec.kind == "number":
+            allowed = ("float", "double", "long", "short", "byte")
+            expected = "a numeric attribute"
+        else:
+            allowed = ("bool",)
+            expected = "a boolean attribute"
+        if attr_type not in allowed:
+            self._add(Level.ERROR, sub,
+                      f"emission_scale: attribute '{attr}' on '{node_type}' has "
+                      f"type '{attr_type}', expected {expected}")
+            return
+        self._add(Level.OK, sub,
+                  f"emission_scale: attribute '{attr}' on '{node_type}' -> "
+                  f"OK ('{attr_type}')")
 
     def _validate_displacement(self, config, scope):
         disp_scope = f"{scope}/displacement"

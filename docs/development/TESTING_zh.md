@@ -103,7 +103,7 @@ CI 没有多平台矩阵，不运行 mayapy 套件，也不打包或上传发行
 | 领域 | 文件 | 覆盖要点 |
 |---|---|---|
 | 配置、schema、架构 | `test_config_schema.py`、`test_config_loader.py`、`test_config_validator.py`、`test_core_architecture.py` | 离线 JSON 结构与跨引用校验、loader 原子性与注册表策略、假 Maya 命令下的运行期校验器、AST 依赖/导入守卫、旧扁平模块移除，以及证明离线导入和根 `config/` 解析的干净子进程 |
-| 转换与结果模型 | `test_converter.py`、`test_attribute_converter.py`、`test_bump_converter.py`、`test_bump_legacy.py`、`test_displacement_converter.py`、`test_conversion_results.py`、`test_sg_slot_transactions.py`、`test_builder_integration.py`、`test_metallic.py`、`test_texture_stats.py` | 属性传递与反转、黑色归零、凹凸/法线空间保持、旧内嵌路径法线、置换失败传播、结果分类、着色引擎插槽事务/回滚/冲突、构建器集成、配置驱动的金属度近似与 PNG 统计 |
+| 转换与结果模型 | `test_converter.py`、`test_attribute_converter.py`、`test_emission_scale.py`、`test_bump_converter.py`、`test_bump_legacy.py`、`test_displacement_converter.py`、`test_conversion_results.py`、`test_sg_slot_transactions.py`、`test_builder_integration.py`、`test_metallic.py`、`test_texture_stats.py` | 属性传递与反转、黑色归零、`emission_scale` 配置/读取/倍率/四组合/损失告警与快照生命周期、凹凸/法线空间保持、旧内嵌路径法线、置换失败传播、结果分类、着色引擎插槽事务/回滚/冲突、构建器集成、配置驱动的金属度近似与 PNG 统计 |
 | 颜色校正 | `test_cc_parameters.py`、`test_cc_mapping.py`、`test_cc_conversion.py`、`test_cc_topology.py`、`test_cc_output_roles.py`、`test_cc_renderman.py` | 纯参数契约、编解码与源/目标规划、模式应用与失败处理、原地拓扑与恢复、配置驱动输出角色、渲染器 CC 配置集成与守卫 |
 | 构建器与贴图 | `test_builder_context.py`、`test_material_builder.py`、`test_batch_builder.py`、`test_batch_builder_editing.py`、`test_batch_builder_tab.py`、`test_texture_candidates.py`、`test_texture_scanner.py`、`test_filename_match.py` | 命名/连接、构建链路与 issue、批量构建调度、可编辑扫描模型与 offscreen Qt 表格操作、候选项/分组/构建计划、扫描解析与共用文件名匹配 |
 | 色彩空间 | `test_colorspace.py`、`test_colorspace_tab.py` | Name/channel driver、角色解析、匹配状态、证据完整性、应用/重新验证、offscreen Colorspace 标签页行为 |
@@ -117,7 +117,7 @@ CI 没有多平台矩阵，不运行 mayapy 套件，也不打包或上传发行
 | 领域 | 文件 | 覆盖要点 |
 |---|---|---|
 | 配置、节点与前置条件 | `test_config_validator_live.py`、`test_node_utils_live.py`、`test_prerequisites_live.py`、`test_node_tools_live.py`、`test_builder_context_live.py` | 真实节点/属性校验与清理、节点识别/创建/选择、材质与属性前置条件、Node Tools 逻辑、构建命名/连接/layeredTexture |
-| 转换、CC 与往返 | `test_conversion_matrix_live.py`、`test_conversion_texture_live.py`、`test_conversion_complex_live.py`、`test_conversion_bump_normal_live.py`、`test_conversion_special_live.py`、`test_conversion_alpha_luminance_live.py`、`test_conversion_displacement_live.py`、`test_converter_flow_live.py`、`test_failure_reporting_live.py`、`test_cc_conversion_live.py`、`test_scene_roundtrip_live.py`、`test_pxrsurface_renderman_live.py` | 可用渲染器转换矩阵、贴图驱动网络、构建器生成的复杂网络、凹凸/法线与法线空间、glossiness 反转/黑色归零/emission/同渲染器复用、alphaIsLuminance、置换、SG 事务/失败流程、批次隔离/撤销/进度、关键失败与 issue 报告、真实 CC 转换（连接/常量输入、alpha 输出、模式/参数回读、派生/受守卫路径、失败注入、原地链、共享消费方、复用/回滚）、构建-保存-重开-转换往返及渲染器集成（含 RenderMan/PxrSurface） |
+| 转换、CC 与往返 | `test_conversion_matrix_live.py`、`test_conversion_texture_live.py`、`test_conversion_complex_live.py`、`test_conversion_bump_normal_live.py`、`test_conversion_special_live.py`、`test_conversion_alpha_luminance_live.py`、`test_conversion_displacement_live.py`、`test_converter_flow_live.py`、`test_failure_reporting_live.py`、`test_cc_conversion_live.py`、`test_scene_roundtrip_live.py`、`test_pxrsurface_renderman_live.py`、`test_emission_conversion_live.py`、`test_emission_roundtrip_live.py` | 可用渲染器转换矩阵、贴图驱动网络、构建器生成的复杂网络、凹凸/法线与法线空间、glossiness 反转/黑色归零/emission/同渲染器复用、alphaIsLuminance、置换、SG 事务/失败流程、批次隔离/撤销/进度、关键失败与 issue 报告、真实 CC 转换（连接/常量输入、alpha 输出、模式/参数回读、派生/受守卫路径、失败注入、原地链、共享消费方、复用/回滚）、构建-保存-重开-转换往返及渲染器集成（含 RenderMan/PxrSurface）；`emission_conversion_live` 覆盖 OpenPBR 除数/单位开关/读取失败/零值/HDR/贴图/动画/共享 CC/撤销与 PxrSurface→VRay 损失，`emission_roundtrip_live` 覆盖五轮往返的节点创建（含临时创建后删除）与场景差异记录 |
 | 构建器与工作流 | `test_material_builder_live.py`、`test_batch_builder_live.py`、`test_material_workflows_live.py` | 已加载渲染器的全部支持通道与链路模式、前置条件、批量构建顺序/进度/撤销、可编辑贴图选择/指派/构建计划与单步撤销 |
 | 色彩空间 | `test_colorspace_live.py` | 文件名与通道 driver、使用机器 OCIO 配置的预览/应用、忽略规则 |
 | 隔离渲染线程工具 | `test_isolated_render_threads_live.py` | 上限校验、命令/环境契约、hook 幂等与命令改写、证据解析器、保留源场景的场景准备与预检拒绝；不启动真实渲染 |
@@ -175,7 +175,7 @@ python scripts/isolated_render_threads.py run --report <report.json> --render-ex
 ```
 python scripts/build_release.py --validate-only
 python scripts/build_release.py --output dist
-python scripts/verify_release_package.py --archive dist/materialConvert_v1.1.0.zip
+python scripts/verify_release_package.py --archive dist/materialConvert_v1.1.1.zip
 ```
 
 `build_release.py --validate-only` 只审计不写文件：

@@ -250,11 +250,29 @@ def expected_target_value(src_value, target_attr_type):
     return src_value
 
 
-def assert_plug_equal(testcase, actual, expected, message):
+def assert_plug_equal(testcase, actual, expected, message, places=5):
     got = tuple(actual) if isinstance(actual, (tuple, list)) else (actual,)
     want = tuple(expected) if isinstance(expected, (tuple, list)) else (expected,)
     testcase.assertEqual(len(got), len(want), message)
     for got_channel, want_channel in zip(got, want):
         testcase.assertAlmostEqual(
-            float(got_channel), float(want_channel), places=5, msg=message)
+            float(got_channel), float(want_channel), places=places, msg=message)
+
+
+def emission_divisor(config):
+    """Read the current scene divisor declared by a material config."""
+    spec = getattr(config, "emission_scale", None)
+    if spec is None or spec.kind == "constant":
+        return float(getattr(spec, "value", 1.0)) if spec is not None else 1.0
+    if cmds.objExists(spec.node):
+        raw = cmds.getAttr("%s.%s" % (spec.node, spec.attribute))
+        if spec.kind == "number":
+            return float(raw)
+        flag = raw if isinstance(raw, bool) else bool(float(raw))
+        return float(spec.when_true if flag else spec.when_false)
+    return float(spec.default)
+
+
+def emission_scale_factor(source_config, target_config):
+    return emission_divisor(target_config) / emission_divisor(source_config)
 

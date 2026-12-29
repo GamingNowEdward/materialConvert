@@ -106,6 +106,10 @@
 
 ## 权重、取值与通道规则
 
+<a id="no-helper-rule"></a>
+
+除目标材质和真正的替换节点（Normal/Bump、Displacement、CC 等）外，Converter 仅允许为有连接的 Glossiness 转 Roughness 新建 `reverse`。禁止为自发光、权重折叠或其他效果补偿新增节点或改写共享上游。常量直接计算，无法准确表达的动态输入保留可用连接并逐材质记录 WARN 和 `issues`。旧节点保留，Builder 原始建链不变。
+
 ### 颜色/权重配对与黑色自动归零
 
 `config/material/common.json` 声明以下颜色/权重配对：
@@ -114,19 +118,19 @@
 
 某配对在源和目标两侧都有映射时，若源颜色与权重均无连接、颜色值恰为 `(0, 0, 0)` 且权重值大于 `0`，采集到的权重会在普通属性传递之前改为 `0`。这是对内存中源值的调整，不写回源材质，并记 INFO。金属度联合路径在该处理之前读取输入，因此被 `metallic_model` 消费的黑色颜色不会按本规则自动归零。
 
-### 独立颜色与权重、折叠颜色
+### 独立颜色与权重、折叠颜色与自发光倍率
 
-材质配置可用 `material.fold_weight` 声明某个通用颜色属性为折叠表示。结构校验要求该颜色有映射、配对的权重未映射，并且该配对在 `common.json` 中唯一存在。当前配置在 `VRayMtl` 上将 `emissionColor` 声明为折叠。只有一侧声明折叠、另一侧使用相反表示时，才会触发权重规则：
+材质配置可用 `material.fold_weight` 声明某个通用颜色属性为折叠表示。结构校验要求该颜色有映射、配对的权重未映射，并且该配对在 `common.json` 中唯一存在。当前配置在 `VRayMtl` 上将 `emissionColor` 声明为折叠。转换器不创建用于权重折叠的 `multiplyDivide` 或任何辅助节点；只有一侧声明折叠时按下列规则处理，自发光通道额外应用 `material.emission_scale` 除数倍率 `f = D_target / D_source`（见[自发光](#emission)与[配置参考的 `emission_scale`](CONFIGURATION_zh.md#material-emission-scale)）：
 
 | 源表示 | 目标表示 | 行为 |
 |---|---|---|
-| 独立颜色 + 权重 | 折叠颜色 | 按下述规则把权重折叠进目标颜色 |
-| 折叠颜色 | 独立颜色 + 权重 | 把颜色作为目标颜色传递，并派生常量权重 |
-| 两端表示相同 | 相同 | 正常传递已映射属性 |
+| 独立颜色 + 权重 | 独立颜色 + 权重 | 颜色原样保留；静态权重写入 `W × f`（不钳制到 1）；动态权重保留连接，`f ≠ 1` 时记录 WARN issue 报告未应用的倍率 |
+| 独立颜色 + 权重 | 折叠颜色 | 静态颜色与静态权重直接写入有限分量乘积 `C × W × f`；静态权重为 `0` 时置黑（即使颜色有连接）。颜色有连接且有效权重 `W × f = 1` 时精确传递颜色连接与 CC；其他情况保留可用颜色（静态颜色原样写入，或连接颜色/CC 向目标折叠插槽传递）并逐材质记录 WARN issue，说明未折叠的权重、未应用的倍率或丢失的动态驱动（静态颜色配动态权重时保留静态颜色并报告丢失驱动）。 |
+| 折叠颜色 | 独立颜色 + 权重 | 颜色原样传递；源静态纯黑时目标权重为 `0`，其他常量或连接颜色目标权重为 `f`（非自发光配对等效 `f = 1`）。连接在当前帧为零仍保留驱动。 |
+| 折叠颜色 | 折叠颜色 | 常量颜色写入 `C × f`；连接颜色保留连接，`f ≠ 1` 时记录 WARN issue 报告未应用倍率 |
+| 两端表示相同且无折叠 | 同源 | 普通映射直接传递；自发光权重或折叠颜色仍按 `f` 应用一次 |
 
-**独立 → 折叠。** 权重为常量 `0` 时，即使源颜色有连接，目标颜色属性也会被置为 `(0, 0, 0)`。颜色和权重都是常量且权重非零时，目标直接写入有限的分量乘积。颜色有连接且权重为常量 `1` 时走普通传递路径。其他情况创建一个 `multiplyDivide` 工具节点，命名为 `{target}_{color}_mul`：`input1` 走正常传递路径（含 CC 处理）接收颜色；`input2` 要么写入广播到 RGB 的常量权重，要么把转换后的标量权重接到 X 并复制到 Y/Z；节点输出强制接到目标颜色。任一步失败会记 WARN、删除该辅助节点、尽量把目标颜色置黑，并追加 issue。处于金属度联合路径时（`allow_helper=False`）不创建辅助节点：保留未加权颜色，并记录无法在无辅助节点情况下折叠权重的 issue。反向转换可保留有效颜色，但无法还原独立因子或原本被静音的贴图。当前 `VRayMtl` 折叠即通过本机制实现 `illumColor = emissionColor × emissionWeight`。
-
-**折叠 → 独立。** 已映射的折叠颜色传递到目标颜色。目标权重按源颜色数据推导为常量：缺少颜色数据时为 `0`；颜色有连接时为 `1`；颜色为常量时，任一有限通道非零则为 `1`，纯黑则为 `0`。因此连接会使目标通道保持启用，而静态纯黑折叠颜色会把权重置零。
+对非自发光颜色-权重对，倍率为 `1`：独立 → 折叠时静态常量直接相乘，静态权重 `0` 置黑，连接颜色且权重为 `1` 精确直通，其余情况保留可用颜色并报告未应用权重或动态驱动。折叠 → 独立时，缺少源颜色数据或静态纯黑派生权重 `0`，连接或非常量非黑派生权重 `1`。静态黑色归零规则先执行且不写回源材质；不得重复缩放已转换的材质。折叠往返无法还原原始独立颜色/权重因子或被静音的贴图，只保证记录的有效发光或降级告警。
 
 ### 取值与连接传递
 
@@ -204,7 +208,7 @@
 - 目标配置声明模型时，`apply_metallic` 只写目标材质属性、只连接场景已有插槽；不创建辅助、算术、预转换、混合或补偿节点，也不修改源 `file` 节点或共享上游属性。
 - 源 `baseColor` 若有 CC 链，会先转换该链，并用替换后的输出同时驱动漫反射颜色和反射正面。若 `metallic` 或 `baseColorWeight` 上游有 CC 链，该通道会从近似中移除并记 WARN `driven correction cannot be approximated safely`；随后普通传递循环在目标有映射时仍会处理该通道，未映射的非中性 metallic 会另行提示。
 - 联合路径上，非中性或有连接的 `opacity`、`transmissionWeight`、`coatWeight` 都会产生显式 WARN issue，说明镂空 presence 与 RGB 不透明度、玻璃反射与折射控制、独立清漆权重并不等价。
-- 联合路径激活期间，权重折叠不创建 `multiplyDivide` 辅助节点（记录 issue 并保留未加权颜色）；有连接的 glossiness 反转不插入 `reverse` 节点（记录 issue 并保留原始连接），常量标量仍执行反转。
+- 金属度联合路径同样允许 Glossiness 反转，权重折叠仍禁止辅助节点。
 - 从声明非空 `metallic_model` 的源配置跨渲染器转出时，跳过 Alpha Is Luminance 修正，避免修改被金属度统计读取的共享源贴图（见[纹理共享与 Alpha Is Luminance](#texture-sharing)）。
 
 ### 正向近似公式
@@ -316,9 +320,9 @@ WARN issue 会报告直接贴图族匹配、手工搭建无法区分，原始金
 
 `*` `VRayMtl` 在 `material.invert` 中为 `specularRoughness`、`coatRoughness` 与 `fuzzRoughness` 声明条件反转，均以 `useRoughness = 0` 为条件。`VRayMtl.roughness`（`roughnessAmount`）是真实 roughness，从不反转。目标 `VRayMtl` 以材质级前置条件设置 `useRoughness = 1`，使目标粗糙度属性按 roughness 解释。
 
-- **反转判定：** 源配置的 `material.invert` 条目可以是 `true`（总是反转）或 `{attribute, value}`（源材质开关属性等于 `value` 时反转）。未映射的通用属性在 DEBUG 忽略；格式不完整或不合法记 WARN 并跳过。读取源开关失败时记 WARN，并按 glossiness 保守启用反转。传递时仅数值执行反转，不修改源材质。
-- **有连接通道，普通路径：** 入向连接迁到目标插槽后，在接入目标插槽的边上串入 Maya `reverse` 工具节点，命名为 `{target_mat}_{source_attr}_invert`。断开目标边，经 smart 连接把上游插槽接到 `reverse.inputX`，再把 `reverse.outputX` 接到目标插槽。源链保持不动；失败记 WARN 并产生非关键 issue `{attribute}: inversion failed`。
-- **有连接通道，金属度联合路径：** 任一侧声明金属度模型时不插入 `reverse` 辅助节点，而是把原始上游连接保留在目标属性上，并记 WARN issue `{attribute}: connected glossiness kept without a helper node`。常量数值仍正常反转。
+- **反转判定：** 源配置的 `material.invert` 条目可以是 `true`（总是反转）或 `{attribute, value}`（源材质开关属性等于 `value` 时反转）。未映射的通用属性在 DEBUG 忽略；格式不完整或不合法记 WARN 并跳过。读取源开关失败时记 WARN，并按 glossiness 保守启用反转。传递时不修改源材质。
+- **常量数值：** 直接计算 `1 - x` 并写入目标。
+- V-Ray 的 `useRoughness=0` 时，反射、涂层和 Sheen 的 Glossiness 常量按 `1 - x` 换算，有连接时在目标插槽前各接一个 `reverse`。`useRoughness=1` 时直传，漫反射粗糙度不反转。反转作用于贴图、Ramp 或 CC 传递后的最终标量，使用 `inputX` 和 `outputX`，不修改 `file.invert`。创建或接线失败记录 WARN 和 `issues`。
 
 ---
 
@@ -398,13 +402,12 @@ WARN issue 会报告直接贴图族匹配、手工搭建无法区分，原始金
 | `emissionWeight` | `emissionLuminance` | `emission` | `emission_weight` | `emission_luminance` | `emission_weight` | `—`（折叠） | `glowGain` |
 | `emissionColor` | `emissionColor` | `emissionColor` | `emission_color` | `emission_color` | `emission_color` | `illumColor` | `glowColor` |
 
-`VRayMtl` 的 `material.fold_weight` 声明 `emissionColor`：`illumColor` 是折叠后的自发光颜色，没有独立的自发光权重映射。转换应用[权重、取值与通道规则](#weights)中的折叠规则：
+`VRayMtl` 的 `material.fold_weight` 声明 `emissionColor`：`illumColor` 是折叠后的自发光颜色，没有独立的自发光权重映射。两个 OpenPBR 材质通过 `material.emission_scale` 声明原生除数 `D`：`aiOpenPBRSurface` 读取 `defaultArnoldRenderOptions.nitsPerUnit`（节点缺失默认 `1000`），`RedshiftOpenPBRMaterial` 读取 `redshiftOptions.enableUnits`（开启 `683`、关闭 `1000`，节点缺失默认 `683`），其余材质固定为 `1`。转换读取源和目标的当前场景值并计算 `f = D_target / D_source`，只应用一次；相同渲染器的不同材质同样换算。节点未创建时使用已验证默认值并记录来源；已有节点查询/读取失败、属性缺失或值非法时跳过该材质的发光写入，并记录 WARN 和 `issues`，不把错误值直通；不主动初始化设置节点，也不切换全局单位。每批次共享一次按需读取的设置快照，独立转换重新读取，批次结束或异常时清理（见[配置参考](CONFIGURATION_zh.md#material-emission-scale)）。
 
-- 从独立颜色 + 权重源转到折叠 `VRayMtl`：权重为零时即使颜色有贴图也会把 `illumColor` 置黑；静态值直接相乘；颜色有连接且权重为 `1` 时直接传递；其余情况用 `multiplyDivide` 辅助节点组合传递后的颜色与权重（常量或受驱动，广播到 RGB）并输出到 `illumColor`。辅助节点失败时目标颜色置黑并报告 issue。
-- 从折叠 `VRayMtl` 转到独立颜色 + 权重目标：复制颜色，目标权重按连接或非黑静态颜色为 `1`、静态纯黑为 `0` 推导。无法从折叠颜色还原原始独立颜色/权重因子或被静音的贴图。
-- 两端都不声明折叠或表示相同时使用普通映射。金属度联合路径上，独立→折叠会记录无辅助节点警示并保留未加权颜色，而不是创建 `multiplyDivide`。
-
-`emissionColor/emissionWeight` 在两侧均有映射时也是黑色自动归零的颜色/权重配对。通用格式中没有其他自发光属性。
+- 四种表示组合按[权重、取值与通道规则](#weights)执行：独立 → 独立保留颜色并缩放静态权重（动态权重保留连接，`f ≠ 1` 时告警未应用倍率）；独立 → 折叠直接写入静态 `C × W × f`，权重为 0 置黑，连接颜色仅在有效权重 `W × f = 1` 时精确直通（含 CC），否则保留可用颜色并逐材质报告未折叠的权重、倍率或动态驱动；折叠 → 独立保留颜色，静态纯黑权重为 0，其他常量和连接权重为 `f`；折叠 → 折叠静态写入 `C × f`，连接颜色保留，`f ≠ 1` 时告警未应用倍率。不把强度钳制到 1，不修改共享上游，不重复缩放。
+- 不创建 `multiplyDivide` 或任何换算/折叠辅助节点。`PxrSurface → VRayMtl` 的三个丢权重用例（颜色连接 + 静态权重 `0.5`、颜色连接 + 动态权重、静态颜色 + 动态权重）均保留可用颜色和原连接，并记录 WARN `issues`。
+- 从折叠 `VRayMtl` 转出到独立目标时，复制颜色并派生目标权重；无法从折叠颜色还原原始独立颜色/权重因子或被静音的贴图。两端都不声明折叠或表示相同时使用普通映射，但仍应用自发光倍率 `f`。
+- `emissionColor/emissionWeight` 在两侧均有映射时也是黑色自动归零的颜色/权重配对；贴图或动画当前帧为零时保留驱动，不置黑。转换不对反射衰减、默认高光或极高输入饱和做固定补偿。通用格式中没有其他自发光属性。
 
 ---
 
@@ -600,19 +603,19 @@ Alpha Is Luminance 是提交后的非关键修正，仅当 `converted` 为 true�
 
 非关键 issue 追加到 `result.issues`、记 WARN；当 SG 提交成功时 `converted` 仍为 true，材质计入 `with_issues`。类别包括：
 
-- 未映射的非中性源值（`no target mapping; source value omitted`）、启用中的已声明限制，以及非关键属性失败（目标插槽缺失、查询/写入失败、非有限标量、不支持的值类型、反转失败、不支持的无辅助节点权重折叠）；
-- 金属度联合路径损失、金属度贴图回退、被拒绝的反向推断；联合路径保留无辅助节点的连接状态 glossiness；非中性 opacity/透射/清漆不等价提示；
+- 未映射的非中性源值（`no target mapping; source value omitted`）、启用中的已声明限制，以及非关键属性失败（目标插槽缺失、查询/写入失败、非有限标量、不支持的值类型）；
+- 自发光 `emission_scale` 设置读取失败/缺失/非法时跳过发光写入；未应用的静态/动态权重、自发光倍率或丢失的动态驱动；Glossiness 反转节点创建或接线失败；
 - 上游历史中发现其他渲染器的 `native_patterns`（`Native pattern ... may not evaluate in ...`）与无法检查的上游模式；有效源置换未转换、向量置换被省略、置换 scale 读取/写入失败、外来模式导致位移跳过、原生置换留在不同插槽、目标无空间开关时的物体空间法线，以及凹凸/法线缺少输入连接；
 - CC 源模式未知/读取失败/受驱动、源参数读取/解码/守卫/算法失败、普通目标参数写入/回读/范围失败、派生动作保护与 CC 输出旁路（`target_cc_missing`）、不支持的间接/串联 CC 链（保持未转换且目标通道未接线）；
 - Alpha Is Luminance 开启失败或修正过程异常。
 
 ### SKIP、DEBUG 与 INFO
 
-已知无操作时记 SKIP 或 DEBUG，而不转为 issue：批处理中已是目标材质、缺少凹凸/法线配置或映射、没有源凹凸/法线数据、内嵌法线路径为空、没有源置换、置换没有 SG、没有源映射数据、CC 中性参数（DEBUG）以及已连接且相同的连接。渲染器 `alpha_is_luminance=false` 与金属度跨渲染器守卫只记 DEBUG，不加 issue。未启用的限制提示每批记一次 INFO；开启 Alpha Is Luminance 及成功的 CC/SG/阶段切换记 INFO；逐属性成功值通常记 DEBUG。
+已知无操作时记 SKIP 或 DEBUG，而不转为 issue：批处理中已是目标材质、缺少凹凸/法线配置或映射、没有源凹凸/法线数据、内嵌法线路径为空、没有源置换、置换没有 SG、没有源映射数据、CC 中性参数（DEBUG）以及已连接且相同的连接。渲染器 `alpha_is_luminance=false` 与金属度跨渲染器守卫只记 DEBUG，不加 issue。未启用的限制提示每批记一次 INFO；自发光设置快照确认来源（场景值或节点缺失的已验证默认值）每快照记一次 INFO；开启 Alpha Is Luminance 及成功的 CC/SG/阶段切换记 INFO；逐属性成功值通常记 DEBUG。
 
 ### 去重与缓存
 
-CC issue 在单个材质内按 `(源 CC 节点, 目标渲染器, 参数或开关, 原因码)` 去重。`begin_material()` 清空单材质问题存储、源条目和事务状态，但保留批次 CC 复用；`begin_batch`/`end_batch`（以及 `reset`）清空复用与问题缓存。失败的目标 CC 不进入批次复用缓存。限制信息提示按批去重；启用中的材质问题按材质分别记录。批次贴图统计缓存以 `(路径, srgb)` 为键并在作用域结束时清空。批次汇总日志会针对 `unwired`、`partial_wired`、`with_issues`、`failed` 以及“先接线后回滚”的部分 SG 情况输出 WARN 计数。实测验证条件、误差和适用范围记录在[材质验证](../verification/MATERIALS_zh.md)与颜色校正参考中，不属于转换器行为。
+CC issue 在单个材质内按 `(源 CC 节点, 目标渲染器, 参数或开关, 原因码)` 去重。`begin_material()` 清空单材质问题存储、源条目和事务状态，但保留批次 CC 复用；`begin_batch`/`end_batch`（以及 `reset`）清空复用与问题缓存。失败的目标 CC 不进入批次复用缓存。限制信息提示按批去重；启用中的材质问题按材质分别记录。自发光场景设置按需读取，每批次共享一次快照（同一设置只读一次），独立转换重新读取；快照在批次/转换结束或异常时清理，设置错误按材质记录 issue 而不作为批次级缓存错误掩盖其他材质。批次贴图统计缓存以 `(路径, srgb)` 为键并在作用域结束时清空。批次汇总日志会针对 `unwired`、`partial_wired`、`with_issues`、`failed` 以及“先接线后回滚”的部分 SG 情况输出 WARN 计数。实测验证条件、误差和适用范围记录在[材质验证](../verification/MATERIALS_zh.md)与颜色校正参考中，不属于转换器行为。
 
 ---
 

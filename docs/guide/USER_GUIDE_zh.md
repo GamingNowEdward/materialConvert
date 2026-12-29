@@ -2,9 +2,9 @@
 
 [English](USER_GUIDE.md) | **简体中文** · [首页](../README_zh.md)
 
-本指南介绍 Material Builder & Converter v1.1.0：如何启动窗口、六个界面标签页以及各自的日常操作。相关文档：[安装、升级与手动卸载](../INSTALL_zh.md) · [兼容性](COMPATIBILITY_zh.md) · [转换参考](../reference/CONVERSION_zh.md) · [颜色校正参考](../reference/COLOR_CORRECTION_zh.md) · [配置参考](../reference/CONFIGURATION_zh.md)。
+本指南介绍 Material Builder & Converter v1.1.1：如何启动窗口、六个界面标签页以及各自的日常操作。相关文档：[安装、升级与手动卸载](../INSTALL_zh.md) · [兼容性](COMPATIBILITY_zh.md) · [转换参考](../reference/CONVERSION_zh.md) · [颜色校正参考](../reference/COLOR_CORRECTION_zh.md) · [配置参考](../reference/CONFIGURATION_zh.md)。
 
-可以通过 `materialConvert` Shelf 按钮打开工具，或按[安装指南](../INSTALL_zh.md)手动启动。主窗口标题为 `Material Builder & Converter v1.1.0`，使用暗色主题；标签栏从左到右为：**Converter**、**Material Builder**、**Batch Builder**、**Colorspace**、**Node Tools** 和 **Log**。
+可以通过 `materialConvert` Shelf 按钮打开工具，或按[安装指南](../INSTALL_zh.md)手动启动。主窗口标题为 `Material Builder & Converter v1.1.1`，使用暗色主题；标签栏从左到右为：**Converter**、**Material Builder**、**Batch Builder**、**Colorspace**、**Node Tools** 和 **Log**。
 
 [材质转换](#converter) · [材质构建](#material-builder) · [批量构建](#batch-builder) · [色彩空间](#colorspace) · [节点工具](#node-tools) · [日志与配置校验](#log)
 

@@ -255,16 +255,20 @@ def test_derived_weight_respects_target_prerequisite(monkeypatch, fail):
 def test_transfer_scalar_invert(monkeypatch):
     conv = _conv()
     calls = []
+    created = []
     monkeypatch.setattr(attribute_module.cmds, "objExists", lambda plug: True)
     monkeypatch.setattr(attribute_module.cmds, "getAttr",
                         lambda plug, type=None: "float")
     monkeypatch.setattr(attribute_module.cmds, "setAttr",
                         lambda plug, *v: calls.append((plug, v)))
+    monkeypatch.setattr(attribute_module.cmds, "shadingNode",
+                        lambda kind, **kw: created.append(kind) or "reverse")
     ok = conv._transfer_one("mat1", "specularRoughness", "reflectionGlossiness",
                             {"value": 0.25, "connection": None}, {}, "arnold",
                             invert=True)
     assert ok is True
     assert calls == [("mat1.specularRoughness", (0.75,))]
+    assert created == []
 
 
 def test_transfer_scalar_invert_false_keeps_value(monkeypatch):
@@ -281,52 +285,57 @@ def test_transfer_scalar_invert_false_keeps_value(monkeypatch):
     assert calls == [("mat1.specularRoughness", (0.25,))]
 
 
-def test_apply_inversions_inserts_reverse_node(monkeypatch):
+@pytest.mark.parametrize("channel", ["specularRoughness", "coatRoughness", "fuzzRoughness"])
+@pytest.mark.parametrize("fail", [False, True])
+def test_connected_glossiness_inverts_at_target(monkeypatch, channel, fail):
     loader = ConfigLoader()
     utils = FakeUtils()
-    conv = AttributeConverter(loader, utils, FakeCC(), Logger())
+    log = Logger()
+    conv = AttributeConverter(loader, utils, FakeCC(), log)
     source = loader.get_material_config("VRayMtl")
     target = loader.get_material_config("aiStandardSurface")
 
     created = []
-    cmds_calls = []
+    disconnected = []
+    writes = []
     monkeypatch.setattr(attribute_module.cmds, "objExists", lambda plug: True)
-    monkeypatch.setattr(attribute_module.cmds, "listConnections",
-                        lambda *a, **k: ["file1.outAlpha"])
-    monkeypatch.setattr(attribute_module.cmds, "disconnectAttr",
-                        lambda src, dst: cmds_calls.append(("disconnect", src, dst)))
-    monkeypatch.setattr(
-        attribute_module.cmds, "shadingNode",
-        lambda node_type, **k: created.append(node_type)
-        or "mat1_reflectionGlossiness_invert")
-    monkeypatch.setattr(attribute_module.cmds, "connectAttr",
-                        lambda src, dst, force=False: cmds_calls.append(("connect", src, dst)))
-
-    conv._apply_inversions("mat1", source, target, {"specularRoughness"})
-
-    # Node is named after the SOURCE glossiness attribute, not the target roughness plug.
-    assert created == ["reverse"]
-    assert ("disconnect", "file1.outAlpha", "mat1.specularRoughness") in cmds_calls
-    assert ("connect", "mat1_reflectionGlossiness_invert.outputX",
-            "mat1.specularRoughness") in cmds_calls
-    assert ("smart_connect", "file1.outAlpha",
-            "mat1_reflectionGlossiness_invert.inputX") in utils.calls
-
-
-def test_apply_inversions_skips_value_channel(monkeypatch):
-    loader = ConfigLoader()
-    utils = FakeUtils()
-    conv = AttributeConverter(loader, utils, FakeCC(), Logger())
-    source = loader.get_material_config("VRayMtl")
-    target = loader.get_material_config("aiStandardSurface")
-    created = []
-    monkeypatch.setattr(attribute_module.cmds, "objExists", lambda plug: True)
-    monkeypatch.setattr(attribute_module.cmds, "listConnections",
-                        lambda *a, **k: [])
+    monkeypatch.setattr(attribute_module.cmds, "getAttr",
+                        lambda plug, type=None: "float")
+    monkeypatch.setattr(attribute_module.cmds, "setAttr",
+                        lambda plug, *v: writes.append((plug, v)))
     monkeypatch.setattr(attribute_module.cmds, "shadingNode",
-                        lambda node_type, **k: created.append(node_type) or "rev")
-    conv._apply_inversions("mat1", source, target, {"specularRoughness"})
-    assert created == []
+                        lambda kind, **kw: created.append(kind) or "reverse")
+    monkeypatch.setattr(attribute_module.cmds, "disconnectAttr",
+                        lambda *a: disconnected.append(a))
+    edges = []
+    def connect(src, dst, **kwargs):
+        if fail:
+            raise RuntimeError("blocked")
+        edges.append((src, dst, kwargs.get("force", False)))
+
+    monkeypatch.setattr(attribute_module.cmds, "connectAttr", connect)
+    monkeypatch.setattr(attribute_module.cmds, "connectionInfo",
+                        lambda *a, **kw: "file1.outAlpha", raising=False)
+    attr = source.get_maya_attr(channel)
+    dest = "mat1." + target.get_maya_attr(channel)
+    attr_info = {
+        attr: {
+            "value": None,
+            "connection": {"node": "file1", "plug": "file1.outAlpha"},
+            "plug": "src." + attr,
+        },
+    }
+    report = conv.transfer_all(
+        "mat1", source, target, "arnold", attr_info, {},
+        invert_attrs={channel})
+
+    assert report.ok
+    assert created == ["reverse"]
+    assert disconnected == []
+    assert ("smart_connect", "file1.outAlpha", dest) in utils.calls
+    assert any("inversion failed" in issue for issue in report.issues) == fail
+    assert edges == ([] if fail else [
+        ("file1.outAlpha", "reverse.inputX", False), ("reverse.outputX", dest, True)])
 
 
 def test_trace_alpha_plug_follows_only_upstream(monkeypatch):
@@ -562,9 +571,12 @@ def vray_emission(monkeypatch):
     source = conv.config.get_material_config("aiStandardSurface")
     target = conv.config.get_material_config("VRayMtl")
     cmds = attribute_module.cmds
-    writes, outputs, deleted = {}, [], []
+    writes, outputs, deleted, created = {}, [], [], []
     monkeypatch.setattr(cmds, "objExists", lambda plug: True)
-    monkeypatch.setattr(cmds, "shadingNode", lambda kind, **kw: "mul" if kind == "multiplyDivide" else None)
+    monkeypatch.setattr(
+        cmds, "shadingNode",
+        lambda kind, **kw: created.append(kind)
+        or ("mul" if kind == "multiplyDivide" else None))
     monkeypatch.setattr(cmds, "setAttr", lambda plug, *values: writes.update({plug: values}))
     monkeypatch.setattr(cmds, "delete", deleted.append)
     monkeypatch.setattr(cmds, "connectAttr", lambda src, dst, force: outputs.append((src, dst)))
@@ -577,7 +589,7 @@ def vray_emission(monkeypatch):
             data["emission"] = weight
         return conv.transfer_all("mat1", source, target, "vray", data, cc_cache or {})
 
-    return transfer, conv, writes, outputs, deleted
+    return transfer, conv, writes, outputs, deleted, created
 
 
 def _connected(plug):
@@ -586,34 +598,37 @@ def _connected(plug):
 
 @pytest.mark.parametrize("weight", [0, 0.25, 1, 2.5])
 def test_weighted_vray_static_emission(vray_emission, weight):
-    transfer, _, writes, outputs, _ = vray_emission
+    transfer, _, writes, outputs, deleted, created = vray_emission
     rgb = (0.4, 0.6, 0.8)
     report = transfer({"value": rgb}, {"value": weight})
     assert report.ok and not report.issues
     assert writes == {"mat1.illumColor": tuple(x * weight for x in rgb)}
-    assert not outputs
+    assert not outputs and not deleted and not created
 
 
 @pytest.mark.parametrize("weight", [0, 0.5, 1])
 def test_weighted_vray_emission_texture(vray_emission, weight):
-    transfer, conv, writes, outputs, _ = vray_emission
+    transfer, conv, writes, outputs, deleted, created = vray_emission
     report = transfer(_connected("file1.outColor"), {"value": weight})
-    assert report.ok and not report.issues
+    assert report.ok and not created and not deleted and not outputs
     if weight == 0:
+        assert not report.issues
         assert writes == {"mat1.illumColor": (0, 0, 0)}
-        assert not outputs and not conv.utils.calls
+        assert not conv.utils.calls
     elif weight == 1:
+        assert not report.issues
         assert conv.utils.calls == [("smart_connect", "file1.outColor", "mat1.illumColor")]
-        assert not writes and not outputs
+        assert not writes
     else:
-        assert conv.utils.calls == [("smart_connect", "file1.outColor", "mul.input1")]
-        assert writes == {"mul.input2": (0.5, 0.5, 0.5)}
-        assert outputs == [("mul.output", "mat1.illumColor")]
+        assert conv.utils.calls == [("smart_connect", "file1.outColor", "mat1.illumColor")]
+        assert not writes
+        assert any("emissionWeight 0.5" in issue and "not folded" in issue
+                   for issue in report.issues)
 
 
-def test_dynamic_weight_uses_all_channels_and_preserves_converted_cc(vray_emission, monkeypatch):
+def test_dynamic_weight_keeps_converted_color_cc_and_reports_loss(vray_emission, monkeypatch):
     from material_convert.core.conversion.results import TransferOutcome
-    transfer, conv, writes, outputs, _ = vray_emission
+    transfer, conv, writes, outputs, deleted, created = vray_emission
     calls = []
 
     def convert_cc(entry, target, renderer):
@@ -624,12 +639,11 @@ def test_dynamic_weight_uses_all_channels_and_preserves_converted_cc(vray_emissi
     entry = {"cc_node": "cc1"}
     report = transfer(_connected("cc1.outColor"), _connected("remap.outValue"),
                       {"emissionColor": entry})
-    assert report.ok and not report.issues
-    assert calls == [(entry, "mul.input1", "vray")]
-    assert conv.utils.calls == [("smart_connect", "remap.outValue", "mul.input2X")]
-    assert outputs == [("remap.outValue", "mul.input2Y"), ("remap.outValue", "mul.input2Z"),
-                       ("mul.output", "mat1.illumColor")]
-    assert not writes
+    assert report.ok and not writes and not outputs and not created and not deleted
+    assert calls == [(entry, "mat1.illumColor", "vray")]
+    assert not conv.utils.calls
+    assert any("dynamic emissionWeight" in issue and "lost" in issue
+               for issue in report.issues)
 
 
 def test_cc_transfer_issues_reach_transfer_report(monkeypatch):
@@ -664,7 +678,7 @@ def test_cc_transfer_issues_reach_transfer_report(monkeypatch):
 def test_dynamic_weight_cc_issue_keeps_connection_and_reports_issue(
         vray_emission, monkeypatch):
     from material_convert.core.conversion.results import TransferOutcome
-    transfer, conv, writes, outputs, deleted = vray_emission
+    transfer, conv, writes, outputs, deleted, created = vray_emission
     cc_issue = "CC newCC.gamma: failed to set gamma to 2.5: locked"
 
     def convert_cc(entry, target, renderer):
@@ -676,37 +690,26 @@ def test_dynamic_weight_cc_issue_keeps_connection_and_reports_issue(
                       {"emissionColor": entry})
 
     assert report.ok
-    assert report.issues == [cc_issue]
-    assert outputs == [
-        ("remap.outValue", "mul.input2Y"),
-        ("remap.outValue", "mul.input2Z"),
-        ("mul.output", "mat1.illumColor"),
-    ]
-    assert not writes
-    assert not deleted
+    assert report.issues[0] == cc_issue
+    assert any("dynamic emissionWeight" in issue for issue in report.issues)
+    assert not outputs and not writes and not deleted and not created
+    assert not conv.utils.calls
 
 
 @pytest.mark.parametrize("weight", [None, {"value": None}, {"value": float("nan")},
                                      {"value": float("inf")}, {"value": "bad"}])
 def test_invalid_weight_warns_and_falls_back_to_black(vray_emission, weight):
-    transfer, conv, writes, outputs, _ = vray_emission
+    transfer, conv, writes, outputs, deleted, created = vray_emission
     report = transfer({"value": (1, 1, 1)}, weight)
-    assert report.issues and not outputs
+    assert report.issues and not outputs and not created and not deleted
     assert writes == {"mat1.illumColor": (0, 0, 0)}
     assert any(r.level == LogLevel.WARN and "emissionWeight" in r.message
                for r in conv.log.poll(0))
 
 
-@pytest.mark.parametrize("fail_on", ["shadingNode", "connectAttr"])
-def test_emission_helper_failure_cleans_up_and_stays_dark(vray_emission, monkeypatch, fail_on):
-    transfer, _, writes, outputs, deleted = vray_emission
-
-    def fail(*args, **kwargs):
-        raise RuntimeError("node boom")
-
-    monkeypatch.setattr(attribute_module.cmds, fail_on, fail)
+def test_folded_weight_loss_never_creates_or_deletes_nodes(vray_emission):
+    transfer, conv, writes, outputs, deleted, created = vray_emission
     report = transfer(_connected("file1.outColor"), {"value": 0.5})
-    assert any("node boom" in issue for issue in report.issues)
-    assert writes["mat1.illumColor"] == (0, 0, 0)
-    assert deleted == (["mul"] if fail_on == "connectAttr" else [])
-    assert not outputs
+    assert report.ok and report.issues
+    assert not created and not deleted and not outputs
+    assert conv.utils.calls == [("smart_connect", "file1.outColor", "mat1.illumColor")]

@@ -4,7 +4,16 @@
     "plugin": "redshift4maya",
     "short_name": "rsPBR",
     "uiPanel_display_name": "Redshift OpenPBR",
-    "renderer": "redshift"
+    "renderer": "redshift",
+    "emission_scale": {
+      "kind": "switch",
+      "node": "redshiftOptions",
+      "node_type": "RedshiftOptions",
+      "attribute": "enableUnits",
+      "when_true": 683,
+      "when_false": 1000,
+      "default": 683
+    }
   },
   "base": {
     "baseColor": "base_color",

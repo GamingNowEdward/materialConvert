@@ -6,7 +6,7 @@
 
 ## 快速开始
 
-1. 下载 `materialConvert_v1.1.0.zip` 及同名 `.sha256` 校验文件。
+1. 下载 `materialConvert_v1.1.1.zip` 及同名 `.sha256` 校验文件。
 2. 校验压缩包哈希，并解压完整的顶层 `materialConvert/` 文件夹。
 3. 在 Maya 中把 `materialConvert/install.py` 拖入视口，按安装窗口提示操作。
 
@@ -20,6 +20,7 @@
 
 - [用户指南](guide/USER_GUIDE_zh.md) — 启动工具、六个界面标签页与日常操作
 - [兼容性](guide/COMPATIBILITY_zh.md) — 支持的 Maya 版本、渲染器、材质类型与限制
+- [已知限制](KNOWN_LIMITATIONS_zh.md) — 按源材质和目标材质查询转换损失与告警
 
 ### 参考
 

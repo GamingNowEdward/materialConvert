@@ -40,6 +40,9 @@
 
 ### Maya API 与节点铁律
 
+- **材质转换禁止为匹配效果新增节点，允许效果妥协。** 允许目标材质和承担原节点职责的替换节点（如 Normal/Bump、Displacement、CC）。唯一额外豁免：V-Ray Glossiness 转 Roughness 时，源 `material.invert` 生效且 `specularRoughness`、`coatRoughness` 或 `fuzzRoughness` 有连接，可在对应目标插槽前各串入一个 Maya `reverse`。不得改 `file.invert`，不得在 Roughness 模式重复反转。发光、权重折叠和其他补偿仍禁止新增节点。
+- 常量直接计算并写入目标属性；动态输入优先保留可用连接，不将当前帧烘成常量，不为补偿改写共享上游。无法准确表达时接受近似，逐材质记录 WARN 和 `issues`，说明未应用的换算或丢失的驱动。多轮往返须验证豁免节点不累积、其他效果匹配节点零新增。此规则适用于 Converter，Material Builder 和 Batch Builder 的原始建链不受影响。
+
 - 全部使用 `maya.cmds`（plug 一律 `"node.attr"`），不依赖 pymel（Maya 2027 起不再支持）。
 - **必须使用 `cmds.shadingNode(asShader=True)` 或 `cmds.shadingNode(asUtility=True)`**；禁止 `cmds.createNode()`（不会注册到 Hypershade）。
 - JSON `node_type` 必须与 Maya 精确一致（区分大小写）。添加前可用 `cmds.createNode("...")` 临时验证确切类型名（验证后删除），不能用来创建最终节点。
@@ -89,7 +92,7 @@ from . import QtWidgets, shiboken    # main_window.py
 
 ### 转换模块
 
-- `attribute.py`：属性收集与传递 + 黑色颜色自动归零 + Alpha Is Luminance 自动开启（按目标配置实际属性名扫描、递归上游追踪、opacity 豁免；是否执行取目标渲染器在 `renderers.json` 的 `alpha_is_luminance`，缺省 `true`，Redshift 显式 `false` 跳过）+ 源属性反转（`material.invert` 声明的通道按 `1 - x` 反转；贴图/CC 连接在目标插槽前串入 Maya `reverse` 节点，源链不动）。
+- `attribute.py`：属性收集与传递 + 黑色颜色自动归零 + Alpha Is Luminance 自动开启（按目标配置实际属性名扫描、递归上游追踪、opacity 豁免；是否执行取目标渲染器在 `renderers.json` 的 `alpha_is_luminance`，缺省 `true`，Redshift 显式 `false` 跳过）+ 源属性反转（常量按 `1 - x` 计算，Glossiness 连接按上述豁免在 CC 传递后反转）。
 - `bump.py`：凹凸/法线节点检测与转换（独立节点 / 共享类型 / 材质内嵌）。
 - `displacement.py`：置换节点转换（Redshift ↔ 原生 `displacementShader`）；逐 shadingEngine 转换；一次性枚举源材质全部 SG 传入，源置换相同的 SG 复用同一目标节点。
 - `cc.py` + `cc_mapping.py` + `cc_parameters.py`（后两者为纯 Python，可离线单测）：

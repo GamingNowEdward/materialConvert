@@ -2,7 +2,7 @@
 
 [English](COMPATIBILITY.md) | **简体中文** · [首页](../README_zh.md)
 
-本指南说明 materialConvert 当前配置支持的全部渲染器、材质、节点链和纹理功能的兼容性与已知限制，对应版本标识 `v1.1.0`。内容依据仓库内 `config/` 中的实际配置、转换与构建代码，以及当前已有的验证记录；验证记录只证明其明确列出的条件、资产和组合，不代表所有未被测组合的外观或像素等价。本指南没有新增或重新执行渲染。
+本指南说明 materialConvert 当前配置支持的全部渲染器、材质、节点链和纹理功能的兼容性与已知限制，对应版本标识 `v1.1.1`。内容依据仓库内 `config/` 中的实际配置、转换与构建代码，以及当前已有的验证记录；验证记录只证明其明确列出的条件、资产和组合，不代表所有未被测组合的外观或像素等价。本指南没有新增或重新执行渲染。
 
 ## 一、范围与图例
 
@@ -24,7 +24,7 @@
 
 ### 2.1 运行环境
 
-- **工具版本：** `VERSION` 为 `v1.1.0`；主窗口标题显示 `Material Builder & Converter v1.1.0`。
+- **工具版本：** `VERSION` 为 `v1.1.1`；主窗口标题显示 `Material Builder & Converter v1.1.1`。
 - **Maya：** Windows 上的 Maya 2024 及更高版本，使用 Maya 自带 PySide。工具运行时零外部依赖，只使用 `maya.cmds`。
 - **RenderMan：** `PxrSurface` 的转换与构建仅面向 **Maya 2027 上的 RenderMan for Maya 28.0**（插件 `RenderMan_for_Maya`）；`PxrColorCorrect`、`PxrBump`、`PxrNormalMap`、`PxrDisplace` 使用同一环境。其他 RenderMan 材质（例如 Radiance 或 PxrLayer 材质）未配置，其他 RenderMan 版本未验证。
 - **渲染器插件：** 转换或构建到某渲染器时需要该渲染器插件已安装且可加载。转换需要使用目标材质/节点类型；配置校验对未安装插件整组标为 SKIP，不误报拼写错误。
@@ -136,6 +136,8 @@
 | `displacementScale` | `scale` | `scale` | `dispAmount` | `scale` | `scale` | `scale` | `scale` |
 | `displacementTexture` | `displacement` | `displacement` | `dispScalar` | `texMap` | `texMap` | `texMap` | `displacement` |
 
+**自发光除数与倍率。** `material.emission_scale` 定义产生单位线性发光强度所需的原生除数 `D`；独立权重材质 `E = C × W / D`，折叠材质 `E = C / D`，转换倍率 `f = D_target / D_source` 只应用一次，同渲染器不同材质也换算。当前声明：`aiOpenPBRSurface` 读取 `defaultArnoldRenderOptions.nitsPerUnit`（`aiOptions`，节点缺失默认 `1000`），`RedshiftOpenPBRMaterial` 按 `redshiftOptions.enableUnits`（`RedshiftOptions`）开启选 `683`、关闭选 `1000`（节点缺失默认 `683`），其余材质固定 `1`，`VRayMtl` 保留折叠权重。转换只读取实际场景节点或使用已验证默认值并记录来源；已有节点读取失败、属性缺失或值非法时跳过该材质发光写入并记 WARN 与 `issues`，不错误直通，也不初始化设置节点或切换场景单位；每批次共享设置快照，独立转换重新读取，结束或异常清理。典型链路 `aiStandardSurface` 强度 5（Arnold 默认）→ `aiOpenPBRSurface` `5000` → `RedshiftOpenPBRMaterial` 开启 `3415` / 关闭 `5000` → `aiStandardSurface` `5`；高权重不钳制到 1。
+
 `*` VRayMtl 的 `reflectionGlossiness`、`coatGlossiness`、`sheenGlossiness` 存储 glossiness（与 roughness 互为 `1 - x`）。作为源时按 `useRoughness` 判定：`useRoughness=0` 时反转，`useRoughness=1` 时这些属性即 roughness、不反转；`roughnessAmount` 是真实 roughness，不反转。目标 VRayMtl 强制 `useRoughness=1`。
 
 ### 4.5 权重、前置条件、反转与限制
@@ -143,26 +145,28 @@
 **颜色-权重配对。** 配置在 `config/material/common.json` 中声明 7 对：`baseColor/baseColorWeight`、`specularColor/specularWeight`、`transmissionColor/transmissionWeight`、`subsurfaceColor/subsurfaceWeight`、`coatColor/coatWeight`、`fuzzColor/fuzzWeight`、`emissionColor/emissionWeight`。
 
 - 源颜色为纯黑 `(0,0,0)`、无连接，且对应权重静态 `> 0` 时，属性传递前自动把源侧权重视为 `0`；颜色有连接或权重本身有连接时不触发。
-- **独立权重 ↔ 折叠权重。** 当前只有 VRayMtl 声明 `fold_weight: ["emissionColor"]`：
-  - 独立颜色+权重 → 折叠颜色：按 `illumColor = emissionColor × emissionWeight` 计算。固定权重 0 时即使有贴图也输出黑色；权重 1 时保留颜色连接；其他常量直接相乘；权重由接线驱动或贴图需要缩放时在目标侧创建 `multiplyDivide`。
-  - 折叠颜色 → 独立颜色+权重：传递颜色；静态纯黑把目标权重设为 0，非黑色或有接线设为 1。无法还原原始权重、原始颜色或已关闭的贴图。
-  - 两端表示相同则直接传递。
+- 除目标材质和真正的替换节点（Normal/Bump、Displacement、CC 等）外，Converter 仅允许为有连接的 Glossiness 转 Roughness 新建 `reverse`。禁止为自发光、权重折叠或其他效果补偿新增节点或改写共享上游。常量直接计算，无法准确表达的动态输入保留可用连接并逐材质记录 WARN 和 `issues`。旧节点保留，Builder 原始建链不变。
+- **独立权重 ↔ 折叠权重。** 当前只有 VRayMtl 声明 `fold_weight: ["emissionColor"]`，不创建 `multiplyDivide` 或任何辅助节点：
+  - 独立颜色+权重 → 折叠颜色：按 `illumColor = emissionColor × emissionWeight × f` 计算。静态值直接相乘，零权重输出黑色（即使颜色有贴图）；颜色有连接且有效权重（`W × f`）为 1 时保留颜色连接并精确传递（含 CC）；其他常量或连接情况保留可用颜色（静态颜色原样写入，或连接颜色直传）并逐材质告警未折叠的权重、未应用的倍率或丢失的动态驱动。无法还原原始独立因子或已静音的贴图。
+  - 折叠颜色 → 独立颜色+权重：传递颜色；静态纯黑把目标权重设为 0，其他常量或有接线设为 `f`。无法还原原始权重、原始颜色或已关闭的贴图。
+  - 独立 ↔ 独立：保留颜色；静态权重写入 `W × f`（不钳制），动态权重保留连接，`f ≠ 1` 时告警未应用倍率。折叠 ↔ 折叠：静态写入 `C × f`，动态颜色保留连接，`f ≠ 1` 时告警未应用倍率。
+  - 两端表示相同或均不折叠则走普通传递，仍应用 `f` 一次。
 - **材质级前置条件与反转：**
 
 | 材质类型 | 目标前置条件 | 源反转 | 折叠/限制 |
 |---|---|---|---|
-| `aiOpenPBRSurface` | 无 | 无 | 无缺失映射 |
+| `aiOpenPBRSurface` | 无 | 无 | 无缺失映射；`emission_scale` 读取 Arnold `nitsPerUnit`（默认 1000） |
 | `aiStandardSurface` | 无 | 无 | 无缺失映射 |
 | `PxrSurface` | 联合金属度模型设置 `specularFresnelMode=0`、`specularModelType=1`、`specularEnergyCompensation=1`，边缘色常量白色；见第五章 | 无 | `metallic` 走联合近似；缺 `specularWeight` / `specularColor` / `coatWeight` / `coatColor` / `coatIor` / `subsurfaceRadius` / `subsurfaceScale` / `fuzzRoughness`；限制消息见下 |
 | `RedshiftMaterial` | `refl_brdf=1`、`coat_brdf=1`；metallic 通道设置 `refl_fresnel_mode=2` | 无 | 无缺失映射 |
-| `RedshiftOpenPBRMaterial` | 无 | 无 | 无缺失映射 |
+| `RedshiftOpenPBRMaterial` | 无 | 无 | 无缺失映射；`emission_scale` 按 `enableUnits` 选 683/1000（默认 683） |
 | `RedshiftStandardMaterial` | 无 | 无 | 无缺失映射 |
-| `VRayMtl` | `useRoughness=1`、`reflectionColor=(1,1,1)`；SSS 权重或 Builder SSS 通道设置 `translucencyMode=6` | `useRoughness=0` 时反转 `specularRoughness` / `coatRoughness` / `fuzzRoughness` | `fold_weight: emissionColor`；缺 `emissionWeight`、`subsurfaceRadius`、`subsurfaceScale`；不修改 `sssOn`，不创建 FastSSS 材质 |
+| `VRayMtl` | `useRoughness=1`、`reflectionColor=(1,1,1)`；SSS 权重或 Builder SSS 通道设置 `translucencyMode=6` | `useRoughness=0` 时反转 `specularRoughness` / `coatRoughness` / `fuzzRoughness` | `fold_weight: emissionColor`（无 `multiplyDivide`；动态权重/不可缩放连接保留颜色并告警）；缺 `emissionWeight`、`subsurfaceRadius`、`subsurfaceScale`；不修改 `sssOn`，不创建 FastSSS 材质 |
 
 - **限制消息 (`limitations`)。** 仅两端映射有差异时报告；关闭时每批记一次提示，启用/有连接/即将丢失时按材质 WARN：V-Ray `subsurface` 的 `subsurfaceRadius`/`subsurfaceScale` 消息为 `Limited SSS support. Review scattering settings.`；PxrSurface `subsurface` 的 `subsurfaceRadius`/`subsurfaceScale` 为 `Review mean free path and scene units.`，`fuzz` 的 `fuzzRoughness` 为 `Cone angle and roughness are not interchangeable.`。这些缺失参数不会中转，目标使用材质默认值或保持目标默认值。
 - **未映射源值。** 目标无该映射且不属于上述声明限制时，非零标量、非黑颜色或有连接的源值记 `no target mapping; source value omitted`（WARN `issues`）；声明限制的属性另按限制消息处理，不重复为普通缺失映射。PxrSurface 联合路径中，对特定条件下可视为中性的源值（例如 `specularColor` 为白色、`specularWeight` 为 1，或 `coatWeight=0` 时的 `coatColor`/`coatIor`）不会误报缺失映射。
 - **值规则。** 标量/颜色直接复制；非有限标量（NaN/Inf）拒写并记 WARN `issues`；目标属性为 `float3`/`double3` 时标量按 `(v,v,v)` 广播；颜色写入目标 float 失败时回退取第一个通道；颜色/标量写入失败记 WARN，不静默。循环跳过 `normal_bump`、`displacementScale`、`displacementTexture`，它们由专门模块处理。
-- **反转连接。** 源反转只发生在源侧判定反转时；数值直接 `1 - x`，贴图或 CC 连接在连向目标插槽的边上串入 Maya `reverse` 节点，不改源链。联合金属度路径上若反转通道有连接，则直接保留连接、不插入 `reverse`，并记 WARN issue。
+- V-Ray 的 `useRoughness=0` 时，反射、涂层和 Sheen 的 Glossiness 常量按 `1 - x` 换算，有连接时在目标插槽前各接一个 `reverse`。`useRoughness=1` 时直传，漫反射粗糙度不反转。
 - **各向异性符号。** Arnold（`specularRoughnessAnisotropy`/`specularAnisotropy`）与 RedshiftOpenPBR 为无符号 `[0,1]`；V-Ray 与 RedshiftMaterial 为有符号 `[-1,1]`。负值源转到无符号目标按非关键失败记 WARN `issues`，方向信息丢失；`rotation` 在所有材质间均不参与转换。
 
 ### 4.6 Alpha Is Luminance 策略
@@ -440,15 +444,16 @@ Maya 没有对应材质目标，因此 `colorCorrect` 仅作为源 CC 识别（�
 | `RedshiftStandardMaterial` | 3/44 | 44/44 | 关闭自发光颜色变化 + SSS 差异 |
 | `VRayMtl` | 同类型跳过 | 44/44 | — |
 
-1,320 次转换中 1,109 例往返核对项全部一致，其余 211 例差异只涉及已关闭通道：205 例自发光颜色差异（权重为 0 时源白色转回为黑色；AtlasBanners、AtlasBannersB、LightsTA 保留发光贴图）与 88 例 SSS 差异有 82 例重叠。全部 1,320 例的有效发光效果一致；SSS 权重均为 0，缩放从 `(1,1,1)` 恢复为目标默认 `(1,0.5,0.25)`。透明度方面，AtlasBanners、AtlasBannersB、LeafAtlas 在 Arnold OpenPBR 与 V-Ray 间共享同一贴图的 `outAlpha` 或 `outColor`，往返后恢复原插口。
+1,320 次转换中 1,109 例往返核对项全部一致，其余 211 例差异只涉及已关闭通道：205 例自发光颜色差异（权重为 0 时源白色转回为黑色；AtlasBanners、AtlasBannersB、LightsTA 保留发光贴图）与 88 例 SSS 差异有 82 例重叠。全部 1,320 例的有效发光效果一致；SSS 权重均为 0，缩放从 `(1,1,1)` 恢复为目标默认 `(1,0.5,0.25)`。透明度方面，AtlasBanners、AtlasBannersB、LeafAtlas 在 Arnold OpenPBR 与 V-Ray 间共享同一贴图的 `outAlpha` 或 `outColor`，往返后恢复原插口。上述 KB3D 数值是 `emission_scale` 倍率换算与无辅助节点整改之前的历史实测，未在本次规则下重跑；新规则的非渲染验证见[材质验证](../verification/MATERIALS_zh.md#emission-conversion)。
 
 ### 10.2 损失与近似机制
 
 | 功能/通道 | 损失、近似或行为 | 后果/边界 |
 |---|---|---|
-| 自发光（V-Ray 折叠） | 转入 V-Ray 时颜色×权重合成，关闭的静态发光颜色可能变为黑色；转出时仅能按静态纯黑/非黑或连接恢复权重 0/1。 | 往返不能恢复独立颜色/权重、关闭的贴图或原始权重；有效发光效果保持（KB3D 实测）。 |
+| 自发光（V-Ray 折叠） | 转入 V-Ray 时按颜色×有效权重合成，不创建 `multiplyDivide`；静态常量与有效权重为 1 的连接颜色精确，静态权重 0 置黑；动态权重或需缩放的其他连接保留可用颜色并逐材质 WARN。转出时仅能按静态纯黑/非黑或连接恢复权重 0 / 目标除数 `f`。 | 往返不能恢复独立颜色/权重、关闭的贴图或原始权重；满足精确条件的有效发光保持，其余情况保留颜色并记录损失告警（KB3D 旧数据见 10.1）。 |
+| 自发光除数（OpenPBR / 场景设置） | `aiOpenPBRSurface` 读取 `defaultArnoldRenderOptions.nitsPerUnit`（默认 1000），`RedshiftOpenPBRMaterial` 按 `enableUnits` 取 683/1000（默认 683）；动态权重无法乘倍率时保留连接并告警。设置节点读取失败/属性缺失/非法值时跳过发光写入并告警，不初始化节点或改全局单位。 | 不改变场景单位、灯光或偏好；默认值只用于节点缺失；动态连接倍率丢失；`nitsPerUnit`/`enableUnits` 组合外的设置或自定义渲染器需配置声明；未验证像素级外观保证。 |
 | 次表面散射（V-Ray） | 不映射 `subsurfaceRadius` / `subsurfaceScale`；转出到其他目标时使用目标默认值，转向 V-Ray 时目标不写这些属性；即使 SSS 关闭也报告限制，启用/有连接时 WARN。 | 缩放/半径丢失（KB3D 中 SSS 权重为 0 仍产生差异）；不创建 FastSSS 材质。 |
-| 粗糙度/Glossiness | 源 VRayMtl `useRoughness=0` 时将 glossiness 按 `1-x` 反转；目标 VRayMtl 强制 `useRoughness=1`；有连接的通道串入 `reverse` 节点。 | 视觉粗糙度语义保留，但目标 V-Ray 属性的存储语义/native `useRoughness` 状态不还原；联合金属度路径有连接时不插 `reverse` 只 WARN。 |
+| Roughness/Glossiness | V-Ray 的 `useRoughness=0` 时，反射、涂层和 Sheen 的 Glossiness 常量按 `1 - x` 换算，有连接时在目标插槽前各接一个 `reverse`。`useRoughness=1` 时直传，漫反射粗糙度不反转。 | 转回 V-Ray 时设置 `useRoughness=1`，保留已反转的连接。 |
 | 各向异性符号与旋转 | Arnold / RedshiftOpenPBR 无符号 `[0,1]`，V-Ray / RedshiftMaterial 有符号 `[-1,1]`；负值转无符号只 WARN；`rotation` 不转换。 | 方向信息丢失；不阻止转换。 |
 | PxrSurface 未映射通道 | 转入目标时 `specularWeight` / `specularColor` / `coatWeight` / `coatColor` / `coatIor` / `subsurfaceRadius` / `subsurfaceScale` / `fuzzRoughness` 无目标映射；转出 PxrSurface 时这些字段使用目标默认值。 | 非中性/有连接值记 WARN `no target mapping` 或 limitations，不阻止转换；不能逐值往返。 |
 | PxrSurface 金属度近似 | 常量/贴图正向写入、反向推断、透明度路径、色域不转换、静态统计等见第五章。 | 近似参数、纹理统计静态、被拒绝的反向推断不写金属度；往返纹理通道可恢复但外观不保证，必须复核。 |
@@ -482,8 +487,8 @@ Maya 没有对应材质目标，因此 `colorCorrect` 仅作为源 CC 识别（�
 
 ### 11.3 配置边界
 
-- **配置校验层级：** JSON 结构、字段/类型/未知字段、注册表与跨引用先离线校验；Maya 实体校验用临时节点核对 `node_type` 与属性（含前置条件、反转、置换、金属度模型属性、CC 输入遮罩与输出角色）。失败整目录拒绝。重复 `node_type` 保留首个并记 ERROR；注册表重复 JSON 键一律报错并拒绝整个注册表。
-- **扩展边界：** 在现有通用能力内新增材质 = 在 `config/material/` 添加 JSON（须有注册且非 `native` 渲染器、`node_type`、`uiPanel_display_name`、`renderer`、属性映射等）；新增渲染器 = 在 `config/renderers.json` 注册并添加材质及可选 bumpNormal/CC JSON；新增 Builder 通道策略、CC 编解码/算法、渲染器自带纹理节点仍需扩展 Python 与测试。已注册但未使用的条目不报错，`native` 分组可无材质但不能作为 `material.renderer`，非原生 CC/bumpNormal 段须有对应材质配置。JSON `material` 字段或 CC 字段的错误校验会在配置指南/参考中说明；本指南只列用户兼容性结论。
+- **配置校验层级：** JSON 结构、字段/类型/未知字段、注册表与跨引用先离线校验；Maya 实体校验用临时节点核对 `node_type` 与属性（含前置条件、反转、置换、金属度模型属性、CC 输入遮罩与输出角色），并通过节点类型上的 `attributeQuery(attribute, type=node_type, ...)` 校验 `emission_scale` 设置属性存在且类型为数值/布尔。失败整目录拒绝。重复 `node_type` 保留首个并记 ERROR；注册表重复 JSON 键一律报错并拒绝整个注册表。
+- **扩展边界：** 在现有通用能力内新增材质 = 在 `config/material/` 添加 JSON（须有注册且非 `native` 渲染器、`node_type`、`uiPanel_display_name`、`renderer`、属性映射等；渲染器专属自发光除数通过 `material.emission_scale` 声明）；新增渲染器 = 在 `config/renderers.json` 注册并添加材质及可选 bumpNormal/CC JSON；新增 Builder 通道策略、CC 编解码/算法、渲染器自带纹理节点仍需扩展 Python 与测试。已注册但未使用的条目不报错，`native` 分组可无材质但不能作为 `material.renderer`，非原生 CC/bumpNormal 段须有对应材质配置。JSON `material` 字段或 CC 字段的错误校验会在配置指南/参考中说明；本指南只列用户兼容性结论。
 - **CLI/GUI 操作状态：** 批量处理期间 UI `OperationGuard` 拒绝跨标签页重复提交并禁用提交控件；场景命令仍留在 Maya 主线程，不引入后台线程或并行场景操作。`processEvents()` 期间不会启动第二批次；这与转换/构建结果兼容语义无关，但影响批量操作预期。
 - **日志：** 所有失败/警告写入统一结构化 Logger（环形缓冲上限与 UI 模型一致），Log 标签页可筛选；带节点日志可右键选择节点（`nodes` 为一次性快照；不解析消息文本）。配置校验的插件缺失整组 SKIP 不算 ERROR/WARN。
 
@@ -493,6 +498,7 @@ Maya 没有对应材质目标，因此 `colorCorrect` 仅作为源 CC 识别（�
 
 - **KitBash3D Storefronts（2026-12-16，Maya 2024，MtoA 5.5.6.2，Redshift 2026，V-Ray 7）：** 原场景 447 个网格、44 个 Arnold Standard Surface 材质、44 个着色组、185 个文件节点。30 个跨材质方向共 1,320 次转换全部成功；6 组同类型转换共 264 例全部按预期跳过；1,109 例往返核对项全部恢复，211 例差异仅为关闭通道的自发光颜色和 SSS 半径/缩放（见第十章）。核对 27,450 项共有静态参数和 5,550 条贴图输入，路径、色彩空间和 Alpha Is Luminance 未变；44 组法线链路的来源、接线、切线空间模式和强度符合预期；62 个批次均可一次撤销；额外 176 例 Arnold Standard/OpenPBR ↔ V-Ray 直接转换与主批次一致。
 - **覆盖边界：** 该报告的 5 种非 Arnold 源材质由 44 个材质在内存中转换生成，因此反向测试不能覆盖原生 Redshift 或 V-Ray 工程的所有写法；该报告不包含 RenderMan，也不验证原生 Redshift/V-Ray 外观差异。详细报告见 [Material verification](../verification/MATERIALS.md)（[简体中文](../verification/MATERIALS_zh.md)）。
+- 自发光及 Glossiness 往返测试分别核对零新增补偿节点和反转节点不累积，详见[材质验证](../verification/MATERIALS_zh.md#emission-conversion)。
 - **RenderMan PxrSurface 正式转换器验收：** 七套参考贴图各含四个主体，连续两轮 Arnold → PxrSurface → Arnold，共 112 次转换。文件路径、色彩空间和 `alphaIsLuminance` 保持，金属度恢复为原文件 `outColorR`；新增节点仅有目标材质和法线节点。首次正向结果进行 XPUCPU 实渲（480×270、粗糙度 0.3、最大采样 128、串行、每次日志确认 20 个线程）：相对已有 Arnold 参考，在 48,524 个主体像素上仅分析时对 RenderMan 乘标定增益 1.021517，Metal022、023、026、024、021、032、029 的主体平均亮度偏差依次为 `+0.62%`、`+1.94%`、`+0.93%`、`−0.01%`、`+0.80%`、`−3.30%`、`−0.37%`；单物体最大平均亮度偏差 `+6.57%`（Metal023 圆柱），Metal023 红通道均值偏高 `20.77%`，Metal029 方块亮度 P99 偏高 `36.92%`。反向仅验证接线，未做反向渲染验收。
 - **RenderMan 参考渲染的其他边界：** 七套 ambientCG 参考对比和 m=0.5 常数基色贴图对比均由正式转换器之外的脚本产生，不是正式转换器整批往返；不含工作流、反转、数学、色域转换或烘焙纹理辅助节点。表内均为样本内实测结果，0.8 分界与 3.15/4.5 指数不是通用物理标定；详见 [Material verification](../verification/MATERIALS.md)（[简体中文](../verification/MATERIALS_zh.md)）。
 

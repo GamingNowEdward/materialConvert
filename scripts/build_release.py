@@ -1065,7 +1065,7 @@ def write_release_notes(repo_root: Path, tag, output_path=None) -> tuple:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Validate and build the materialConvert release ZIP.")
     parser.add_argument("--output", default=str(REPO_ROOT / "dist"), help="output directory (default: dist)")
-    parser.add_argument("--tag", default=None, help="expected release tag, for example v1.1.0")
+    parser.add_argument("--tag", default=None, help="expected release tag, for example v1.1.1")
     parser.add_argument("--force", action="store_true", help="replace existing build outputs atomically")
     parser.add_argument("--validate-only", action="store_true", help="audit the source tree without writing files")
     parser.add_argument("--release-notes", action="store_true", help="extract CHANGELOG release notes for --tag/VERSION")

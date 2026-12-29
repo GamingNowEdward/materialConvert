@@ -170,12 +170,11 @@ class ComplexConversionLive(support.MayaTestCase):
         self.assertTrue(result.converted, result.reason)
         target = result.new_material
 
+        src_up = support.upstream_plug("%s.reflectionGlossiness" % mat)
+        self.assertIsNotNone(src_up)
         up = support.upstream_plug("%s.specularRoughness" % target)
-        self.assertIsNotNone(up)
         rev = up.split(".")[0]
         self.assertEqual(cmds.nodeType(rev), "reverse")
-        # the ramp (source chain) is reused behind the reverse node
-        rev_in = support.upstream_plug(rev + ".inputX")
-        self.assertEqual(cmds.nodeType(rev_in.split(".")[0]), "ramp")
+        self.assertEqual(support.upstream_plug(rev + ".inputX"), src_up)
         # source chain untouched
         self.assertIsNotNone(support.upstream_plug("%s.reflectionGlossiness" % mat))

@@ -37,6 +37,8 @@ class CrossConversionMatrix(support.MayaTestCase):
                 with self.subTest(src=src.node_type, tgt=tgt.node_type):
                     self._check_pair(src, tgt)
                 pairs += 1
+        if len(self.configs) == 7:
+            self.assertEqual(pairs, 42)
         self.assertGreater(pairs, 0)
 
     def _check_pair(self, src, tgt):
@@ -51,12 +53,18 @@ class CrossConversionMatrix(support.MayaTestCase):
             cmds.setAttr(mat + ".useRoughness", 1)
 
         source_values = support.populate_material(mat, src, self.loader.get_common_attrs())
-        self.assertTrue(source_values, "no source attributes set for %s" % src.node_type)
+        self.assertTrue(source_values, "no source material attributes set for %s" % src.node_type)
+        factor = support.emission_scale_factor(src, tgt)
 
         result = converter.convert(mat, tgt.node_type)
         self.assertTrue(result.created, result.reason)
         self.assertTrue(result.converted, result.reason)
         target = result.new_material
+        for forbidden in ("multiplyDivide", "reverse", "multDoubleLinear"):
+            self.assertEqual(
+                cmds.ls(type=forbidden) or [], [],
+                "converter created forbidden %s node for %s -> %s"
+                % (forbidden, src.node_type, tgt.node_type))
 
         checked = 0
         for common_attr, (src_value, _src_type) in source_values.items():
@@ -74,14 +82,34 @@ class CrossConversionMatrix(support.MayaTestCase):
             if (common_attr == "emissionColor" and tgt.node_type == "VRayMtl"
                     and "emissionWeight" in source_values):
                 weight, _ = source_values["emissionWeight"]
-                src_value = tuple(channel * weight for channel in src_value)
+                src_value = tuple(channel * weight * factor for channel in src_value)
+            elif common_attr == "emissionWeight":
+                src_value = src_value * factor
+            places = 4 if common_attr in ("emissionColor", "emissionWeight") else 5
             expected = support.expected_target_value(src_value, tgt_type)
             actual = support.read_plug_value(tgt_plug)
             support.assert_plug_equal(
                 self, actual, expected,
                 "%s -> %s | %s (%s): got %r want %r"
-                % (src.node_type, tgt.node_type, common_attr, tgt_attr, actual, expected))
+                % (src.node_type, tgt.node_type, common_attr, tgt_attr, actual, expected),
+                places=places)
             checked += 1
+
+        if (src.folds_weight("emissionColor")
+                and not tgt.folds_weight("emissionColor")):
+            weight_attr = tgt.get_maya_attr("emissionWeight")
+            color_attr = tgt.get_maya_attr("emissionColor")
+            if weight_attr and color_attr:
+                source_color = source_values["emissionColor"][0]
+                pure_black = all(float(channel) == 0.0 for channel in source_color)
+                expected_weight = 0.0 if pure_black else factor
+                actual_weight = support.read_plug_value(
+                    "%s.%s" % (target, weight_attr))
+                support.assert_plug_equal(
+                    self, actual_weight, (expected_weight,),
+                    "folded emission weight %s -> %s" % (src.node_type, tgt.node_type),
+                    places=4)
+                checked += 1
 
         self.assertGreater(
             checked, 0,

@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from .rules import (
     FOLDED_TO_INDEPENDENT,
     INDEPENDENT_TO_FOLDED,
+    EmissionScaleSnapshot,
+    emission_ratio,
     folded_weight_keys,
     resolve_weight_rules,
     target_weight_for_folded_color,
@@ -39,6 +41,108 @@ class AttributeConverter:
         self.utils = utils
         self.cc_converter = cc_converter
         self.log = logger or get_logger()
+        self._emission_snapshot = None
+
+    def begin_emission_batch(self):
+        """Start one shared, lazily populated scene-settings snapshot."""
+        self.end_emission_batch()
+        self._emission_snapshot = EmissionScaleSnapshot(
+            self._probe_emission_setting,
+            on_resolved=self._log_emission_resolution,
+        )
+
+    def end_emission_batch(self):
+        snapshot = self._emission_snapshot
+        self._emission_snapshot = None
+        if snapshot is not None:
+            snapshot.clear()
+
+    def _probe_emission_setting(self, node, attribute):
+        try:
+            exists = cmds.objExists(node)
+        except Exception as exc:
+            self.log.debug(
+                f"Failed to query emission setting node {node}: {exc}",
+                source=_SOURCE, nodes=(node,))
+            return "error", f"failed to query node: {exc}"
+        if not exists:
+            return "missing", None
+        plug = f"{node}.{attribute}"
+        try:
+            return "value", cmds.getAttr(plug)
+        except Exception as exc:
+            self.log.debug(
+                f"Failed to read emission setting {plug}: {exc}",
+                source=_SOURCE, nodes=(node,))
+            return "error", f"failed to read {plug}: {exc}"
+
+    def _log_emission_resolution(self, spec, resolution):
+        if not resolution.ok:
+            return
+        if resolution.origin in ("default", "scene"):
+            self.log.info(
+                f"Emission scale: {resolution.detail}",
+                source=_SOURCE,
+            )
+
+    @staticmethod
+    def _scale_is_one(value):
+        return math.isclose(float(value), 1.0, rel_tol=1e-12, abs_tol=0.0)
+
+    @staticmethod
+    def _is_unit_weight(value):
+        return math.isclose(float(value), 1.0, rel_tol=1e-9, abs_tol=1e-12)
+
+    @staticmethod
+    def _scale_text(value):
+        return f"{float(value):.12g}"
+
+    def _resolve_emission_transfer(self, source_config, target_config):
+        snapshot = self._emission_snapshot
+        if snapshot is None:
+            raise RuntimeError("emission snapshot is not active")
+        source_res = snapshot.resolve(getattr(source_config, "emission_scale", None))
+        target_res = snapshot.resolve(getattr(target_config, "emission_scale", None))
+        problems = []
+        if not source_res.ok:
+            problems.append(f"source {source_res.error}")
+        if not target_res.ok:
+            problems.append(f"target {target_res.error}")
+        if problems:
+            return None, (
+                "emissionColor: skipped emission transfer; emission scale "
+                "setting is unreliable (" + "; ".join(problems) + ")"
+            )
+        try:
+            scale = emission_ratio(source_res.divisor, target_res.divisor)
+        except ValueError as exc:
+            self.log.debug(
+                f"Emission scale ratio rejected: {exc}",
+                source=_SOURCE,)
+            return None, f"emissionColor: skipped emission transfer; {exc}"
+        return scale, None
+
+    def _static_rgb(self, color_data):
+        if not color_data:
+            raise ValueError("missing color data")
+        rgb = color_data.get("value")
+        if self._is_finite_number(rgb):
+            rgb = (rgb, rgb, rgb)
+        if (not isinstance(rgb, (tuple, list)) or len(rgb) != 3
+                or not all(self._is_finite_number(v) for v in rgb)):
+            raise ValueError("invalid static color")
+        return tuple(float(v) for v in rgb)
+
+    def _set_black(self, target_plug, target_mat):
+        try:
+            cmds.setAttr(target_plug, 0, 0, 0)
+            return True
+        except Exception as exc:
+            self.log.warn(
+                f"Could not set {target_plug} to black: {exc}",
+                source=_SOURCE, nodes=(target_mat,),
+            )
+            return False
 
     def collect_attrs(self, mat, source_config):
         attrs_to_collect = set()
@@ -215,104 +319,174 @@ class AttributeConverter:
         return (isinstance(value, (int, float)) and not isinstance(value, bool)
                 and math.isfinite(value))
 
+    def _transfer_scaled_weight(self, target_mat, target_attr, src_attr_name,
+                                src_data, cc_cache, target_renderer, report,
+                                scale, connection_warning=""):
+        """Transfer an independent scalar emission weight with ``W * scale``."""
+        if not src_data:
+            message = f"{src_attr_name}: missing weight data"
+            self.log.warn(message, source=_SOURCE, nodes=(target_mat,))
+            report.issues.append(message)
+            return False
+        if src_data.get("connection"):
+            unsupported_before = len(report.unsupported)
+            ok = self._transfer_one(
+                target_mat, target_attr, src_attr_name, src_data,
+                cc_cache, target_renderer, report=report)
+            if ok and len(report.unsupported) == unsupported_before and connection_warning:
+                report.issues.append(
+                    f"emissionWeight ({target_mat}.{target_attr}): {connection_warning}")
+            if ok and not self._scale_is_one(scale):
+                report.issues.append(
+                    f"emissionWeight: retained connected weight through "
+                    f"{src_attr_name}; emission scale x{self._scale_text(scale)} "
+                    f"was not applied")
+            return ok
+        value = src_data.get("value")
+        if not self._is_finite_number(value):
+            return self._transfer_one(
+                target_mat, target_attr, src_attr_name, src_data,
+                cc_cache, target_renderer, report=report)
+        scaled = float(value) * float(scale)
+        if not math.isfinite(scaled):
+            message = (
+                f"emissionWeight: scaled value from {src_attr_name} is non-finite "
+                f"(scale x{self._scale_text(scale)})")
+            self.log.warn(message, source=_SOURCE, nodes=(target_mat,))
+            report.issues.append(message)
+            return False
+        scaled_data = dict(src_data)
+        scaled_data["value"] = scaled
+        scaled_data["connection"] = None
+        return self._transfer_one(
+            target_mat, target_attr, src_attr_name, scaled_data,
+            cc_cache, target_renderer, report=report)
+
+    def _transfer_folded_color_scaled(self, target_mat, target_attr,
+                                      src_attr_name, color_data,
+                                      cc_cache, target_renderer, report,
+                                      scale):
+        """Transfer a folded-to-folded color, scaling static values by ``scale``."""
+        if color_data and color_data.get("connection"):
+            ok = self._transfer_one(
+                target_mat, target_attr, src_attr_name, color_data,
+                cc_cache, target_renderer, report=report)
+            if ok and not self._scale_is_one(scale):
+                report.issues.append(
+                    f"emissionColor: retained connected folded color; emission "
+                    f"scale x{self._scale_text(scale)} was not applied")
+            return ok
+        target_plug = f"{target_mat}.{target_attr}"
+        try:
+            rgb = self._static_rgb(color_data)
+            effective = tuple(channel * float(scale) for channel in rgb)
+            if not all(math.isfinite(channel) for channel in effective):
+                raise ValueError("non-finite scaled color")
+        except Exception as exc:
+            message = f"emissionColor: {exc}"
+            self.log.warn(message, source=_SOURCE, nodes=(target_mat,))
+            report.issues.append(message)
+            self._set_black(target_plug, target_mat)
+            return False
+        return self._transfer_one(
+            target_mat, target_attr, src_attr_name,
+            {"value": effective, "connection": None},
+            cc_cache, target_renderer, report=report)
+
     def _transfer_weighted_color(self, target_mat, target_attr,
                                  src_attr_name, color_data,
                                  rule, weight_data,
-                                 cc_cache, target_renderer, report, allow_helper=True):
-        """Fold a color and its universal weight into one target color.
+                                 cc_cache, target_renderer, report,
+                                 scale=1.0):
+        """Fold color and weight into one target color without helper nodes.
 
-        Keep a live product when either factor can change. Connect its output
-        last so a failed input can never leave unweighted color on the target.
+        Static constants are computed directly. A connected color can only be
+        passed through exactly when its effective weight ``W * scale`` is one;
+        otherwise the live color is retained and every unapplied weight, scale
+        or driver is reported as a non-critical issue.
         """
         target_plug = f"{target_mat}.{target_attr}"
         color_key = rule.color
         weight_key = rule.weight
-        weight_attr_name = rule.source_weight
-        mul = None
         try:
             if not weight_data:
                 raise ValueError(f"missing {weight_key} data")
             driven = weight_data.get("connection")
             weight = weight_data.get("value")
-            if not driven:
-                if not self._is_finite_number(weight):
-                    raise ValueError(f"invalid {weight_key} value {weight!r}")
-                if weight == 0:
-                    cmds.setAttr(target_plug, 0, 0, 0)
-                    return True
+            if not driven and not self._is_finite_number(weight):
+                raise ValueError(f"invalid {weight_key} value {weight!r}")
+            if not driven and weight == 0:
+                cmds.setAttr(target_plug, 0, 0, 0)
+                return True
 
             if not color_data:
                 raise ValueError(f"missing {color_key} data")
-            if not color_data.get("connection"):
-                rgb = color_data.get("value")
-                if self._is_finite_number(rgb):
-                    rgb = (rgb, rgb, rgb)
-                if (not isinstance(rgb, (tuple, list)) or len(rgb) != 3
-                        or not all(self._is_finite_number(v) for v in rgb)):
-                    raise ValueError("invalid static color")
-                if not driven:
-                    effective = tuple(v * weight for v in rgb)
-                    if not all(math.isfinite(v) for v in effective):
-                        raise ValueError("non-finite weighted color")
-                    cmds.setAttr(target_plug, *effective)
-                    return True
-            elif not driven and weight == 1:
-                return self._transfer_one(
+            color_driven = color_data.get("connection")
+            rgb = None if color_driven else self._static_rgb(color_data)
+
+            if not color_driven and not driven:
+                effective_weight = float(weight) * float(scale)
+                effective = tuple(channel * effective_weight for channel in rgb)
+                if not all(math.isfinite(channel) for channel in effective):
+                    raise ValueError("non-finite weighted color")
+                cmds.setAttr(target_plug, *effective)
+                return True
+
+            if color_driven and not driven:
+                effective_weight = float(weight) * float(scale)
+                if self._is_unit_weight(effective_weight):
+                    return self._transfer_one(
+                        target_mat, target_attr, src_attr_name, color_data,
+                        cc_cache, target_renderer, report=report)
+                ok = self._transfer_one(
                     target_mat, target_attr, src_attr_name, color_data,
                     cc_cache, target_renderer, report=report)
+                if not ok:
+                    return False
+                if not self._is_unit_weight(weight):
+                    report.issues.append(
+                        f"{color_key}: retained connected color; {weight_key} "
+                        f"{self._scale_text(weight)} was not folded")
+                if not self._scale_is_one(scale):
+                    report.issues.append(
+                        f"{color_key}: emission scale x{self._scale_text(scale)} "
+                        f"was not applied to the connected folded color")
+                return True
 
-            if not allow_helper:
+            if not color_driven and driven:
+                ok = self._transfer_one(
+                    target_mat, target_attr, src_attr_name,
+                    {"value": rgb, "connection": None},
+                    cc_cache, target_renderer, report=report)
+                if not ok:
+                    return False
                 report.issues.append(
-                    f"{color_key}: retained unweighted color; {weight_key} cannot be folded without a helper")
-                return self._transfer_one(
-                    target_mat, target_attr, src_attr_name, color_data,
-                    cc_cache, target_renderer, report=report)
-            mul = cmds.shadingNode("multiplyDivide", asUtility=True,
-                                   name=f"{target_mat}_{color_key}_mul")
-            if not mul:
-                raise RuntimeError("failed to create weight multiplyDivide")
-            # Reuse the regular transfer path, including CC conversion. An
-            # unsupported CC reports an issue but leaves its input unwired;
-            # non-critical CC parameter issues leave a valid connection.
-            def wire(attr, data, dest):
-                previous = len(report.unsupported)
-                if (not self._transfer_one(mul, dest, attr, data, cc_cache,
-                                           target_renderer, report=report)
-                        or len(report.unsupported) != previous):
-                    raise RuntimeError(f"failed to connect {attr} to {mul}.{dest}")
+                    f"{color_key}: retained static color; dynamic {weight_key} "
+                    f"was lost because it cannot be folded")
+                if not self._scale_is_one(scale):
+                    report.issues.append(
+                        f"{color_key}: emission scale x{self._scale_text(scale)} "
+                        f"was not applied to the dynamic folded weight")
+                return True
 
-            if color_data.get("connection"):
-                wire(src_attr_name, color_data, "input1")
-            else:
-                cmds.setAttr(f"{mul}.input1", *rgb)
-            if driven:
-                wire(weight_attr_name, weight_data, "input2X")
-                # Reuse the converted scalar instead of converting a CC three times.
-                scalar = (cmds.listConnections(
-                    f"{mul}.input2X", plugs=True, source=True, destination=False) or [None])[0]
-                if not scalar:
-                    raise RuntimeError(f"no connected {weight_key}")
-                for axis in "YZ":
-                    cmds.connectAttr(scalar, f"{mul}.input2{axis}", force=True)
-            else:
-                cmds.setAttr(f"{mul}.input2", weight, weight, weight)
-            cmds.connectAttr(f"{mul}.output", target_plug, force=True)
+            ok = self._transfer_one(
+                target_mat, target_attr, src_attr_name, color_data,
+                cc_cache, target_renderer, report=report)
+            if not ok:
+                return False
+            report.issues.append(
+                f"{color_key}: retained connected color; dynamic {weight_key} "
+                f"was lost because it cannot be folded")
+            if not self._scale_is_one(scale):
+                report.issues.append(
+                    f"{color_key}: emission scale x{self._scale_text(scale)} "
+                    f"was not applied to the dynamic folded weight")
             return True
         except Exception as exc:
             message = f"{color_key}: {exc}"
             self.log.warn(message, source=_SOURCE, nodes=(target_mat,))
             report.issues.append(message)
-            if mul:
-                try:
-                    cmds.delete(mul)
-                except Exception as cleanup_exc:
-                    self.log.warn(f"Could not remove {mul}: {cleanup_exc}",
-                                  source=_SOURCE, nodes=(target_mat, mul))
-            try:
-                cmds.setAttr(target_plug, 0, 0, 0)
-            except Exception as black_exc:
-                self.log.warn(f"Could not set {target_plug} to black: {black_exc}",
-                              source=_SOURCE, nodes=(target_mat,))
+            self._set_black(target_plug, target_mat)
             return False
 
     def apply_alpha_luminance(self, target_mat, target_renderer, target_config):
@@ -407,6 +581,20 @@ class AttributeConverter:
 
     def transfer_all(self, target_mat, source_config, target_config, target_renderer,
                      attr_info, cc_cache, invert_attrs=None, source_mat=None):
+        owned = self._emission_snapshot is None
+        if owned:
+            self.begin_emission_batch()
+        try:
+            return self._transfer_all_impl(
+                target_mat, source_config, target_config, target_renderer,
+                attr_info, cc_cache, invert_attrs=invert_attrs,
+                source_mat=source_mat)
+        finally:
+            if owned:
+                self.end_emission_batch()
+
+    def _transfer_all_impl(self, target_mat, source_config, target_config, target_renderer,
+                           attr_info, cc_cache, invert_attrs=None, source_mat=None):
         invert_attrs = invert_attrs or set()
         report = TransferReport()
         self._check_patterns(source_config, target_renderer, attr_info, report)
@@ -430,6 +618,13 @@ class AttributeConverter:
                 if entry.get("connection") or any(v is not None and v != neutral for v in values):
                     report.issues.append(f"{name}: {detail}")
         self._zero_black_colors(attr_info, source_config)
+        emission_scale, emission_issue = self._resolve_emission_transfer(
+            source_config, target_config)
+        emission_blocked = emission_scale is None
+        if emission_blocked:
+            report.issues.append(emission_issue)
+        source_emission_folded = source_config.folds_weight("emissionColor")
+        target_emission_folded = target_config.folds_weight("emissionColor")
         weight_rules = resolve_weight_rules(
             source_config, target_config, self.config.get_color_weight_pairs())
         to_folded = {rule.color: rule for rule in weight_rules
@@ -442,6 +637,8 @@ class AttributeConverter:
         transferred = 0
         skipped = 0
         skip_attrs = {"normal_bump", "displacementScale", "displacementTexture"} | set(consumed)
+        if emission_blocked:
+            skip_attrs.update(("emissionColor", "emissionWeight"))
         declared = {a for rule in getattr(target_config, "limitations", ())
                     for a in rule["attributes"]}
         for common_attr in self.config.get_common_attrs():
@@ -486,7 +683,11 @@ class AttributeConverter:
             weighted_rule = to_folded.get(common_attr)
             src_data = overrides.get(common_attr, attr_info.get(src_maya_attr))
             if derived:
-                src_data = {"value": target_weight_for_folded_color(src_data)}
+                derived_weight = target_weight_for_folded_color(src_data)
+                if common_attr == "emissionWeight":
+                    src_data = {"value": derived_weight * emission_scale}
+                else:
+                    src_data = {"value": derived_weight}
             if not src_data and not weighted_rule:
                 self.log.debug(f"{common_attr}: no source data for {src_maya_attr}", source=_SOURCE, nodes=(target_mat,))
                 skipped += 1
@@ -504,29 +705,43 @@ class AttributeConverter:
             crit_before = len(report.critical)
             issues_before = len(report.issues)
             if weighted_rule:
+                factor = (emission_scale if weighted_rule.color == "emissionColor"
+                          else 1.0)
                 ok = self._transfer_weighted_color(
                     target_mat, tgt_maya_attr, src_maya_attr, src_data,
                     weighted_rule,
                     attr_info.get(weighted_rule.source_weight),
-                    cc_cache, target_renderer, report, allow_helper=not joint)
+                    cc_cache, target_renderer, report, scale=factor)
+            elif (common_attr == "emissionWeight" and not derived
+                  and not source_emission_folded and not target_emission_folded):
+                ok = self._transfer_scaled_weight(
+                    target_mat, tgt_maya_attr, src_maya_attr, src_data,
+                    cc_cache, target_renderer, report, emission_scale,
+                    getattr(target_config, "emission_weight_connection_warning", ""))
+            elif (common_attr == "emissionColor"
+                  and source_emission_folded and target_emission_folded):
+                ok = self._transfer_folded_color_scaled(
+                    target_mat, tgt_maya_attr, src_maya_attr, src_data,
+                    cc_cache, target_renderer, report, emission_scale)
             else:
+                reverse_gloss = (
+                    common_attr in invert_attrs
+                    and common_attr in ("specularRoughness", "coatRoughness", "fuzzRoughness")
+                    and bool(src_data.get("connection"))
+                )
+                unsupported_before = len(report.unsupported)
                 ok = self._transfer_one(
                     target_mat, tgt_maya_attr, src_maya_attr, src_data, cc_cache,
-                    target_renderer, invert=common_attr in invert_attrs, report=report)
+                    target_renderer, invert=common_attr in invert_attrs and not reverse_gloss,
+                    report=report)
+                if ok and reverse_gloss and len(report.unsupported) == unsupported_before:
+                    self._reverse_glossiness(target_mat, tgt_maya_attr, src_maya_attr, report)
             if ok:
                 transferred += 1
             else:
                 skipped += 1
                 if len(report.critical) == crit_before and len(report.issues) == issues_before:
                     report.issues.append(f"{common_attr}: transfer failed")
-
-        if joint:
-            for name in invert_attrs:
-                if attr_info.get(source_config.get_maya_attr(name), {}).get("connection"):
-                    report.issues.append(f"{name}: connected glossiness kept without a helper node")
-        elif invert_attrs:
-            for failed in self._apply_inversions(target_mat, source_config, target_config, invert_attrs):
-                report.issues.append(f"{failed}: inversion failed")
 
         self.log.info(
             f"Attribute transfer finished: {transferred} transferred, {skipped} skipped, "
@@ -549,93 +764,24 @@ class AttributeConverter:
         report.ok = not report.critical
         return report
 
-    def _apply_inversions(self, target_mat, source_config, target_config, invert_attrs):
-        """Flip connected roughness-style channels through a Maya ``reverse`` node.
-
-        Values were already inverted in ``_transfer_one``; only connected channels
-        (plain texture, CC chain, or shared CC output) are handled here. The node is
-        inserted on the edge into the target plug, so the source network is untouched.
-        Returns the common attrs that could not be inverted.
-        """
-        failed = []
-        for common_attr in invert_attrs:
-            target_attr = target_config.get_maya_attr(common_attr)
-            if not target_attr:
-                continue
-            src_attr = source_config.get_maya_attr(common_attr)
-
-            target_plug = f"{target_mat}.{target_attr}"
-            try:
-                if not cmds.objExists(target_plug):
-                    continue
-                upstream = cmds.listConnections(
-                    target_plug, source=True, destination=False, plugs=True) or []
-            except Exception as exc:
-                self.log.warn(
-                    f"Failed to trace upstream of {target_plug} for inversion: {exc}",
-                    source=_SOURCE, nodes=(target_mat,),
-                )
-                failed.append(common_attr)
-                continue
-
+    def _reverse_glossiness(self, target_mat, target_attr, source_attr, report):
+        """Invert the final transferred scalar, including any replaced CC output."""
+        target = f"{target_mat}.{target_attr}"
+        try:
+            upstream = cmds.connectionInfo(target, sourceFromDestination=True)
             if not upstream:
-                self.log.debug(
-                    f"{common_attr}: no connection on {target_plug} to invert "
-                    f"(value already inverted)",
-                    source=_SOURCE, nodes=(target_mat,),
-                )
-                continue
-
-            if not self._insert_invert_node(target_mat, common_attr, src_attr, upstream[0], target_plug):
-                failed.append(common_attr)
-        return failed
-
-    def _insert_invert_node(self, target_mat, common_attr, src_attr, src_plug, target_plug):
-        try:
-            cmds.disconnectAttr(src_plug, target_plug)
+                raise RuntimeError("no incoming connection")
+            node = cmds.shadingNode("reverse", asUtility=True,
+                                    name=f"{target_mat}_{source_attr}_invert")
+            if not node:
+                raise RuntimeError("reverse creation failed")
+            # Keep the direct connection until the replacement input is ready.
+            cmds.connectAttr(upstream, f"{node}.inputX")
+            cmds.connectAttr(f"{node}.outputX", target, force=True)
         except Exception as exc:
-            self.log.warn(
-                f"Failed to disconnect {src_plug} -> {target_plug} for inversion: {exc}",
-                source=_SOURCE, nodes=(target_mat,),
-            )
-            return False
-
-        # Name after the SOURCE attribute (e.g. reflectionGlossiness): the node turns
-        # a glossiness value into roughness, so naming it after the target roughness
-        # plug would read as "invert roughness" and mislead later.
-        node_name = f"{target_mat}_{src_attr or common_attr}_invert"
-        try:
-            rev_node = cmds.shadingNode("reverse", asUtility=True, name=node_name)
-        except Exception as exc:
-            self.log.warn(
-                f"Failed to create reverse node {node_name}: {exc}",
-                source=_SOURCE, nodes=(target_mat,),
-            )
-            self.utils.smart_connect(src_plug, target_plug, logger=self.log)
-            return False
-
-        if not self.utils.smart_connect(src_plug, f"{rev_node}.inputX", logger=self.log):
-            self.log.warn(
-                f"Failed to connect {src_plug} -> {rev_node}.inputX for inversion",
-                source=_SOURCE, nodes=(rev_node, target_mat),
-            )
-            self.utils.smart_connect(src_plug, target_plug, logger=self.log)
-            return False
-
-        try:
-            cmds.connectAttr(f"{rev_node}.outputX", target_plug, force=True)
-        except Exception as exc:
-            self.log.warn(
-                f"Failed to connect {rev_node}.outputX -> {target_plug} for inversion: {exc}",
-                source=_SOURCE, nodes=(rev_node, target_mat),
-            )
-            return False
-
-        self.log.info(
-            f"Inverted {common_attr}: {src_plug} -> {rev_node}.outputX -> {target_plug}",
-            source=_SOURCE, nodes=(rev_node, target_mat),
-        )
-        return True
+            message = f"{source_attr}: glossiness inversion failed on {target}: {exc}"
+            report.issues.append(message)
+            self.log.warn(message, source=_SOURCE, nodes=(target_mat,))
 
     def _transfer_one(self, target_mat, target_attr, src_attr_name,
                       src_data, cc_cache, target_renderer, invert=False, report=None):
@@ -653,7 +799,7 @@ class AttributeConverter:
         connection = src_data.get("connection")
         value = src_data.get("value")
 
-        if invert and isinstance(value, (int, float)):
+        if not connection and invert and isinstance(value, (int, float)) and not isinstance(value, bool):
             value = 1.0 - value
             self.log.debug(
                 f"{src_attr_name}: inverted scalar value -> {value}",
@@ -661,6 +807,14 @@ class AttributeConverter:
             )
 
         if connection:
+            if invert:
+                message = (
+                    f"{src_attr_name}: connected value kept without 1 - x inversion "
+                    f"(no helper nodes allowed)")
+                if report is not None:
+                    report.issues.append(message)
+                else:
+                    self.log.warn(message, source=_SOURCE, nodes=(target_mat,))
             cc_entry = cc_cache.get(src_attr_name)
 
             if cc_entry:

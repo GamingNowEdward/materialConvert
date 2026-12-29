@@ -18,6 +18,7 @@ def make_fake_cmds(plugin_loaded=False, plugin_error=None,
                 "multiply": "float3", "add": "float3",
                 "xsiMode": "bool", "updatedMode": "bool",
                 "lightness_mode": "enum", "adv_exposure_mode": "enum",
+                "nitsPerUnit": "float", "enableUnits": "bool",
             }
             self.attr_enums = {
                 "lightness_mode": ["Standard:Advanced"],
@@ -212,3 +213,54 @@ def test_cc_validator_skips_missing_plugin_without_errors():
     validator.validate_color_correction()
     assert all(r.level != LogLevel.ERROR for r in validator._results)
     assert any(r.level == LogLevel.SKIP for r in validator._results)
+
+
+def test_emission_scale_validator_checks_maya_attribute_types():
+    fake = make_fake_cmds(plugin_loaded=True)
+    validator = ConfigValidator(cmds_module=fake, logger=Logger())
+    loader = ConfigLoader()
+    ai = loader.get_material_config("aiOpenPBRSurface")
+    rs = loader.get_material_config("RedshiftOpenPBRMaterial")
+    standard = loader.get_material_config("aiStandardSurface")
+
+    validator._results = []
+    validator._validate_emission_scale(ai, "material/aiOpenPBRSurface")
+    validator._validate_emission_scale(rs, "material/RedshiftOpenPBRMaterial")
+    assert [r.level for r in validator._results] == [LogLevel.OK, LogLevel.OK]
+    validator._results = []
+    validator._validate_emission_scale(standard, "material/aiStandardSurface")
+    assert validator._results == []
+
+    fake.attr_types["nitsPerUnit"] = "string"
+    fake.attr_types["enableUnits"] = "float"
+    validator._results = []
+    validator._validate_emission_scale(ai, "material/aiOpenPBRSurface")
+    validator._validate_emission_scale(rs, "material/RedshiftOpenPBRMaterial")
+    errors = [r for r in validator._results if r.level == LogLevel.ERROR]
+    assert any("numeric attribute" in r.detail for r in errors)
+    assert any("boolean attribute" in r.detail for r in errors)
+
+    fake.attr_types["nitsPerUnit"] = "float"
+    fake.missing_attrs.add("nitsPerUnit")
+    validator._results = []
+    validator._validate_emission_scale(ai, "material/aiOpenPBRSurface")
+    errors = [r for r in validator._results if r.level == LogLevel.ERROR]
+    assert any("NOT FOUND" in r.detail and "aiOptions" in r.detail
+               for r in errors)
+
+
+def test_emission_scale_validator_reports_query_failure():
+    fake = make_fake_cmds(plugin_loaded=True)
+    original = fake.attributeQuery
+
+    def broken(attr, node=None, **kwargs):
+        if kwargs.get("type") == "aiOptions":
+            raise RuntimeError("query failed")
+        return original(attr, node=node, **kwargs)
+
+    fake.attributeQuery = broken
+    validator = ConfigValidator(cmds_module=fake, logger=Logger())
+    config = ConfigLoader().get_material_config("aiOpenPBRSurface")
+    validator._validate_emission_scale(config, "material/aiOpenPBRSurface")
+    errors = [r for r in validator._results if r.level == LogLevel.ERROR]
+    assert any("attributeQuery failed" in r.detail for r in errors)

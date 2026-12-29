@@ -2,6 +2,7 @@
   "material": {
     "node_type": "RedshiftMaterial",
     "plugin": "redshift4maya",
+    "emission_weight_connection_warning": "RedshiftMaterial does not support shader connections to emission_weight. Maya retains the connection, but Redshift may ignore the driver at render time.",
     "prerequisites": {
       "refl_brdf": {
         "attribute": "refl_brdf",
